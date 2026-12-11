@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "source_file": "lists.md",
+  "lecture_stem": "2026-09-15_python_lists",
+  "date": "2026-09-15",
+  "brick_count": 3,
+  "bricks": [
+    {
+      "brick_id": "2026-09-15_python_lists#b001",
+      "lecture_stem": "2026-09-15_python_lists",
+      "date": "2026-09-15",
+      "section": "2. 切片",
+      "kind": "method",
+      "title": "列表切片的半开区间",
+      "body_md": "`xs[a:b]` 取下标 $a$ 到 $b-1$；负下标从末尾计数；切片会创建新列表。",
+      "body_tex": "\\texttt{xs[a:b]} 取半开区间。",
+      "kp_hints": [
+        "列表切片"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_lists.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    },
+    {
+      "brick_id": "2026-09-15_python_lists#b002",
+      "lecture_stem": "2026-09-15_python_lists",
+      "date": "2026-09-15",
+      "section": "3. 别名与浅拷贝",
+      "kind": "pitfall",
+      "title": "别名赋值不是拷贝",
+      "body_md": "`ys = xs` 只是别名，修改 `ys` 会影响 `xs`；需要独立副本时用 `xs[:]` 或 `list(xs)`（浅拷贝）。",
+      "body_tex": "别名赋值不是拷贝；副本用 \\texttt{xs[:]}。",
+      "kp_hints": [
+        "列表拷贝"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_lists.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": [
+        {
+          "label": "嵌套列表",
+          "sample_note": "浅拷贝后内层列表仍共享",
+          "guard_tip": "需要深拷贝时使用 copy.deepcopy。"
+        }
+      ]
+    },
+    {
+      "brick_id": "2026-09-15_python_lists#b003",
+      "lecture_stem": "2026-09-15_python_lists",
+      "date": "2026-09-15",
+      "section": "1. 列表基础",
+      "kind": "analysis",
+      "title": "append 的均摊复杂度",
+      "body_md": "`list.append` 单次最坏 $O(n)$，但均摊为 $O(1)$：动态数组按倍数扩容。",
+      "body_tex": "append 均摊 $O(1)$。",
+      "kp_hints": [
+        "复杂度"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_lists.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    }
+  ]
+}

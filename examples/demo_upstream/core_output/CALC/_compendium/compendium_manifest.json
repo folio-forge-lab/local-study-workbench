@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "pipeline_version": "0.1",
+  "prefix": "CALC",
+  "generated_at": "2026-09-15T20:30:00+08:00",
+  "lectures": [
+    {
+      "order": 1,
+      "session_id": "2026-09-07_limits",
+      "lecture_date": "2026-09-07",
+      "title": "极限与连续（演示讲义）",
+      "markdown": "../2026-09-07_limits/limits.md",
+      "tex": "../2026-09-07_limits/limits.tex"
+    },
+    {
+      "order": 2,
+      "session_id": "2026-09-14_derivatives",
+      "lecture_date": "2026-09-14",
+      "title": "导数规则（演示讲义）",
+      "markdown": "../2026-09-14_derivatives/derivatives.md",
+      "tex": "../2026-09-14_derivatives/derivatives.tex"
+    }
+  ],
+  "outputs": {
+    "markdown": "CALC_compendium.md",
+    "tex": null,
+    "pdf": "CALC_compendium.pdf",
+    "log": "CALC_compendium.log",
+    "manifest": "compendium_manifest.json"
+  },
+  "tex_generated": false,
+  "compile": {
+    "status": "skipped",
+    "pdf_present": false,
+    "pdf_bytes": 0,
+    "rounds": 0,
+    "log_fatal": false,
+    "warnings": [],
+    "preserved_previous_pdf": false
+  },
+  "warnings": [
+    "演示快照未执行 XeLaTeX 编译，因此不包含 PDF。"
+  ]
+}

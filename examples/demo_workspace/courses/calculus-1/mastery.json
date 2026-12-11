@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-15T22:00:00+08:00",
+  "bricks": {
+    "2026-09-07_limits#b001": {
+      "status": "green",
+      "lookup_count": 6,
+      "wrong_count": 0,
+      "updated_at": "2026-09-15T21:30:00+08:00",
+      "course_id": "DEMO-CALC",
+      "interval_days": 7.0,
+      "ease_factor": 2.6,
+      "reps": 3,
+      "due_at": "2026-09-22",
+      "last_reviewed_at": "2026-09-15T21:30:00+08:00"
+    },
+    "2026-09-07_limits#b003": {
+      "status": "red",
+      "lookup_count": 4,
+      "wrong_count": 2,
+      "updated_at": "2026-09-15T21:40:00+08:00",
+      "course_id": "DEMO-CALC",
+      "interval_days": 1.0,
+      "ease_factor": 2.3,
+      "reps": 1,
+      "due_at": "2026-09-16",
+      "last_reviewed_at": "2026-09-15T21:40:00+08:00"
+    },
+    "2026-09-14_derivatives#b002": {
+      "status": "yellow",
+      "lookup_count": 3,
+      "wrong_count": 1,
+      "updated_at": "2026-09-15T21:50:00+08:00",
+      "course_id": "DEMO-CALC",
+      "interval_days": 2.0,
+      "ease_factor": 2.4,
+      "reps": 2,
+      "due_at": "2026-09-17",
+      "last_reviewed_at": "2026-09-15T21:50:00+08:00"
+    }
+  }
+}

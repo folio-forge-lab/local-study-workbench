@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-21T09:00:00+08:00",
+  "courses": [
+    {
+      "course_slug": "calculus-1",
+      "display_name": "Calculus I (Demo)",
+      "domain": "math",
+      "prefix": "CALC",
+      "semester": "2026-fall",
+      "sources": [
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "layout": "core_output",
+          "root": "../demo_upstream/core_output",
+          "prefix": "CALC",
+          "file_glob": "*.md",
+          "enabled": true
+        },
+        {
+          "source_id": "calc-recitation",
+          "kind": "recitation",
+          "layout": "flat_dir",
+          "root": "../demo_upstream/recitation_notes",
+          "prefix": "",
+          "file_glob": "*.md",
+          "enabled": true
+        }
+      ],
+      "textbook": {
+        "title": "Calculus Made Fictional (Demo)",
+        "page_offset": 12
+      },
+      "exam": {
+        "date": "2027-01-08",
+        "kind": "final"
+      }
+    },
+    {
+      "course_slug": "intro-cs",
+      "display_name": "Introduction to Computer Science (Demo)",
+      "domain": "cs",
+      "prefix": "ICS",
+      "semester": "2026-fall",
+      "sources": [
+        {
+          "source_id": "ics-lecture",
+          "kind": "lecture",
+          "layout": "core_output",
+          "root": "../demo_upstream/core_output",
+          "prefix": "ICS",
+          "file_glob": "*.md",
+          "enabled": true
+        }
+      ],
+      "textbook": {
+        "title": "Bits, Bytes and Beyond (Demo)",
+        "page_offset": 0
+      },
+      "exam": {
+        "date": "2027-01-12",
+        "kind": "final"
+      }
+    }
+  ]
+}

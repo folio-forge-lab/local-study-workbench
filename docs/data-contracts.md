@@ -1,0 +1,1269 @@
+# 数据契约（v1.3）
+
+本文件是 FolioForge 复习工作台的**唯一事实来源**。所有生成器、消费端与
+第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
+
+- 契约版本：`schema_version = "1.0"`（各 JSON 文件顶层字段）
+- 对应实现：`src/contracts/models.py`、`src/common/workspace.py`、`src/ingest/`
+- 可运行样例：`examples/demo_workspace/`（全部为虚构数据）
+
+---
+
+## 0. 通用约定
+
+### 0.1 时间与路径
+
+| 约定 | 说明 |
+| --- | --- |
+| 时间戳 | 清单/契约文件用 ISO 8601 带时区（`2026-09-07T21:30:00+08:00`）；DDL 与 notify 队列沿用上游的 `YYYY-MM-DD HH:MM[:SS]` |
+| 日期 | `YYYY-MM-DD` |
+| 路径 | 一律 **POSIX 风格相对路径**（`/` 分隔）；禁止写入本机绝对路径 |
+| 编码 | UTF-8（无 BOM）；加载时兼容 `utf-8-sig` |
+
+### 0.2 写入与并发
+
+- 所有 JSON / Markdown 落盘必须使用 `src/common/atomic.py`：
+  同目录临时文件 + `fsync` + `os.replace`（原子覆盖，读者永远看到完整文件）。
+- 需要互斥的读改写场景使用 `src/common/locking.py` 的 `FileLock`
+  （Windows `msvcrt` / POSIX `fcntl`），锁文件不入库。
+- `cheatsheets/` 下的固定文件名同样是**原子覆盖**语义：不保留历史版本，
+  需要历史请依赖 git 或外部备份。
+
+### 0.3 向后兼容原则
+
+- 加载上游 JSON 时：**未知字段忽略、缺失字段回填默认值**，不得因字段增减而崩溃；
+- 写回（仅限本工作区文件）时：只输出本契约定义字段，但 `courses.json`
+  重写时会保留原条目的未知字段（merge 更新，不整体替换）；
+- 合并规则：`courses.json` 按 `course_slug` 唯一；`bricks` 按 `brick_id` 唯一；
+  `notify_queue` 按 `id` 唯一；`question_bank` 按 `question_id` 唯一。
+
+### 0.4 隐私红线
+
+仓库与示例数据中**禁止**出现：真实高校名、校内域名、真实课程号、教师/学生
+姓名、学号、Cookie、令牌或私有账号内容。示例域名统一使用 `example.edu`。
+
+---
+
+## 1. 工作区存放规范
+
+### 1.1 根目录解析
+
+```text
+优先级：--data-dir 参数 > 环境变量 STUDY_WORKBENCH_DATA_DIR > ./data
+```
+
+标准布局（`<data_dir>` 以下简称 `~`）：
+
+```text
+~/
+├─ workspace.json                  全局工作区配置
+├─ courses.json                    课程绑定（含多上游讲义源）
+├─ ddls.json                       DDL / 日程
+├─ notify_queue.json               消息发送队列
+├─ watch_rules.json                网页通知监控规则
+├─ watch_events.json               网页通知事件
+├─ calendar.ics                    RFC 5545 日历导出（原子覆盖）
+├─ briefs/                         晨间简报快照
+│  └─ morning_brief_<YYYY-MM-DD>.{md,txt,html}
+├─ state/                          运行期状态（不入库）
+│  ├─ watch_state.json             监控轮询/去重状态
+│  ├─ notify_pending_confirm.json  待确认通知记录
+│  ├─ calendar_sync.json           Gist 同步内容指纹
+│  ├─ pending_actions.json         网关自然语言待确认动作
+│  ├─ web_token.txt                局域网 Web 访问 Token
+│  └─ web_chat_history.json        隔离问答历史
+└─ courses/
+   └─ <course_slug>/               每门课程一个隔离目录
+      ├─ course_meta.json
+      ├─ sessions_index.json
+      ├─ bricks/
+      │  ├─ <lecture_stem>.bricks.json
+      │  └─ bricks_index.json
+      ├─ mastery.json
+      ├─ cheatsheets/              （全部为固定文件名、原子覆盖）
+      │  ├─ <course_slug>_cheatsheet.md
+      │  ├─ <course_slug>_cheatsheet.tex
+      │  ├─ <course_slug>_cheatsheet.pdf
+      │  ├─ <course_slug>_weak_pack.md
+      │  ├─ <course_slug>_weak_pack.tex
+      │  └─ <course_slug>_weak_pack.pdf
+      ├─ knowledge_map/
+      │  └─ kp_sources.json
+      └─ bank/
+         ├─ question_bank.json
+         ├─ wrong_book.json
+         ├─ exams/                 （模拟试卷快照 <exam_id>.json/.md）
+         └─ kb_fts.sqlite          （FTS5 索引；运行期产物，不入库）
+```
+
+### 1.2 课程隔离
+
+- `course_slug` 规则：`^[a-z0-9][a-z0-9._-]{0,63}$`（小写字母/数字开头，
+  可含 `.` `_` `-`，长度 1–64）。
+- 不同课程的数据**绝不混写**：任何写入只能发生在
+  `~/courses/<course_slug>/` 或工作区根目录的全局文件内。
+- 跨课程引用（如统一 DDL 列表）通过 `course` 字段关联 `course_slug`。
+
+### 1.3 只读上游（绝不回写）
+
+一门课程可绑定多个上游讲义源，每个源是以下两种布局之一：
+
+| layout | 结构 | 说明 |
+| --- | --- | --- |
+| `core_output` | `<root>/<prefix>/<session_id>/session_manifest.json` | 对齐上游 `local-study-core` 归档布局；`_compendium/compendium_manifest.json` 为跨讲合订本清单 |
+| `flat_dir` | `<root>/<任意>_<YYYY-MM-DD>_<节次>_<标题>.md`（glob 可配） | 兼容扁平讲义目录；同名 `.tex` / `.bricks.json` / `PDF/<stem>.pdf` 为伴生文件 |
+
+**硬性约束**：
+
+1. 上游目录（`root` 指向的位置）是**只读挂载**：扫描只允许读文件，
+   禁止写入、移动、删除、改权限；扫描失败只记 `warnings`，不改上游。
+2. 工作区只保存**索引与指针**（`sessions_index.json` 等），不复制上游大文件。
+3. 上游清单字段对齐（`session_manifest.json`，schema 1.0）：
+   `session.{session_id,title,lecture_date,section,domain,notes_prefix,media_kind}`、
+   `artifacts.{notes_markdown,notes_tex,notes_pdf,...}.{path,sha256,size_bytes}`、
+   `compile.status`、`generated_at`、`pipeline_version`。
+   `_compendium/compendium_manifest.json` 对齐
+   `{schema_version,pipeline_version,prefix,generated_at,lectures[],outputs{},compile,warnings}`。
+
+### 1.4 flat_dir 文件名解析
+
+`<任意>_<YYYY-MM-DD>_<节次>_<标题>.md`，按 `_` 分段：
+
+- 第 2 段为日期 → `lecture_date`；第 3 段 → `section`；其余 → `title`；
+- 不匹配时全文搜索首个 `YYYY-MM-DD` 作为日期，`title` 回退为文件名 stem；
+- `session_id` 恒等于文件名 stem。
+
+---
+
+## 2. 全局配置与课程绑定
+
+### 2.1 `workspace.json`
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `schema_version` | str | `"1.0"` | 契约版本 |
+| `workspace_name` | str | 目录名 | 工作区显示名 |
+| `timezone` | str | `"UTC"` | 展示用时区（不改变存储格式） |
+| `layout` | str | `"courses/<course_slug>"` | 布局标识，固定值 |
+| `upstream_policy` | str | `"read_only"` | 固定 `read_only`，写入端必须遵守 |
+| `sync_dir` | str | `""` | 可选；成功编译后把最新速查表 PDF 原子复制到该目录（相对工作区根） |
+| `llm` | obj | 关闭 | 可选 LLM 回调：`{enabled, command[], timeout}`；未启用时全部本地规则 |
+| `tex` | obj | — | 可选：`{xelatex}` 指定 XeLaTeX 可执行文件路径 |
+| `notifier` | obj | — | 可选：`{default, timeout_sec, channels:{bark,webhook,telegram,smtp}}`（见 4.4） |
+| `calendar` | obj | — | 可选：`{out, sync_path, gist:{enabled,gist_id,filename,api_url}}`（见 4.5） |
+| `brief` | obj | — | 可选：`{weather_command:[...], recent_events}`（见 4.5） |
+| `gateway` | obj | — | 可选：`{token}` HTTP 网关 Bearer Token（环境变量优先，见 6.1） |
+| `vision` | obj | — | 可选：`{command:[...], timeout}` 图片转写钩子（见 6.2） |
+| `created_at` / `updated_at` | str | — | ISO 8601 |
+
+```json
+{
+  "schema_version": "1.0",
+  "workspace_name": "demo-study-workspace",
+  "timezone": "Asia/Shanghai",
+  "layout": "courses/<course_slug>",
+  "upstream_policy": "read_only",
+  "sync_dir": "",
+  "llm": { "enabled": false, "command": [], "timeout": 60 },
+  "created_at": "2026-09-01T09:00:00+08:00",
+  "updated_at": "2026-09-21T09:00:00+08:00"
+}
+```
+
+### 2.2 `courses.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-21T09:00:00+08:00",
+  "courses": [
+    {
+      "course_slug": "calculus-1",
+      "display_name": "Calculus I (Demo)",
+      "domain": "math",
+      "prefix": "CALC",
+      "semester": "2026-fall",
+      "sources": [
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "layout": "core_output",
+          "root": "../demo_upstream/core_output",
+          "prefix": "CALC",
+          "file_glob": "*.md",
+          "enabled": true
+        },
+        {
+          "source_id": "calc-recitation",
+          "kind": "recitation",
+          "layout": "flat_dir",
+          "root": "../demo_upstream/recitation_notes",
+          "prefix": "",
+          "file_glob": "*.md",
+          "enabled": true
+        }
+      ],
+      "textbook": { "title": "Calculus Made Fictional (Demo)", "page_offset": 12 },
+      "exam": { "date": "2027-01-08", "kind": "final" }
+    }
+  ]
+}
+```
+
+课程绑定字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `course_slug` | str | ✔ | 目录名与全局唯一键，见 1.2 规则 |
+| `display_name` | str | 建议 | 展示名（虚构名） |
+| `domain` | str | — | 学科域，如 `math` / `cs` |
+| `prefix` | str | — | 默认笔记前缀；缺省为 slug 大写 |
+| `semester` | str | — | 学期标识，如 `2026-fall` |
+| `sources` | list | ✔（≥1 个启用） | 上游讲义源列表 |
+| `textbook` | obj | — | `{title, page_offset}`；`page_offset` 为整数 |
+| `exam` | obj | — | `{date, kind}` |
+
+上游源字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `source_id` | str | 课程内唯一 |
+| `kind` | `lecture` \| `recitation` | 讲义 / 习题课 |
+| `layout` | `core_output` \| `flat_dir` | 见 1.3 |
+| `root` | str | 相对工作区根的路径或绝对路径（只读） |
+| `prefix` | str | `core_output` 必填；其他布局可空 |
+| `file_glob` | str | `flat_dir` 扫描 glob，默认 `*.md` |
+| `enabled` | bool | 默认 `true` |
+
+> 同一门课程可绑定**任意多个** lecture / recitation 源（例如主讲课
+> `core_output` + 习题课 `flat_dir`），`sessions_index.json` 的
+> `source_id` 用于区分条目来源。
+
+---
+
+## 3. 课程隔离目录 `courses/<course_slug>/`
+
+### 3.1 `course_meta.json`
+
+课程自述文件：字段与 `courses.json` 的单个课程条目一致，另加：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `created_at` / `updated_at` | str | ISO 8601，init-course 写入 |
+
+加载时 `created_at` / `updated_at` 视为扩展字段（绑定模型不消费）。
+
+### 3.2 `sessions_index.json`
+
+由 `src/common/workspace.py` 只读扫描上游生成；是下游消费讲次列表的唯一入口。
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "sources": [
+    {
+      "source_id": "calc-lecture",
+      "kind": "lecture",
+      "layout": "core_output",
+      "root": "../demo_upstream/core_output",
+      "prefix": "CALC",
+      "file_glob": "",
+      "session_count": 2,
+      "compendium": {
+        "manifest_path": "CALC/_compendium/compendium_manifest.json",
+        "generated_at": "2026-09-15T20:30:00+08:00",
+        "prefix": "CALC",
+        "lecture_count": 2,
+        "markdown": "CALC/_compendium/CALC_compendium.md",
+        "pdf": "CALC/_compendium/CALC_compendium.pdf",
+        "manifest_sha256": "<64 hex>"
+      }
+    }
+  ],
+  "counts": { "total": 3, "by_source": { "calc-lecture": 2, "calc-recitation": 1 } },
+  "sessions": [
+    {
+      "session_id": "2026-09-07_limits",
+      "source_id": "calc-lecture",
+      "source_kind": "lecture",
+      "layout": "core_output",
+      "title": "极限与连续（演示讲义）",
+      "lecture_date": "2026-09-07",
+      "section": "1-1",
+      "domain": "math",
+      "media_kind": "video",
+      "notes_prefix": "CALC",
+      "manifest_path": "CALC/2026-09-07_limits/session_manifest.json",
+      "notes_markdown": "CALC/2026-09-07_limits/limits.md",
+      "notes_tex": "CALC/2026-09-07_limits/limits.tex",
+      "notes_pdf": "",
+      "bricks_file": "",
+      "manifest_sha256": "<64 hex>",
+      "generated_at": "2026-09-07T21:30:00+08:00",
+      "pipeline_version": "0.1",
+      "status": "skipped",
+      "warnings": []
+    }
+  ],
+  "warnings": []
+}
+```
+
+`sessions[]` 条目字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `session_id` | str | 讲次唯一 ID（`core_output` 取清单，`flat_dir` 取文件名 stem） |
+| `source_id` / `source_kind` / `layout` | str | 来源溯源 |
+| `title` / `lecture_date` / `section` / `domain` / `media_kind` / `notes_prefix` | str | 对齐 `session_manifest.session` |
+| `manifest_path` | str | 相对源根的清单（`core_output`）或 Markdown（`flat_dir`）路径 |
+| `notes_markdown` / `notes_tex` / `notes_pdf` | str | 相对源根的产物路径；缺失为空串 |
+| `bricks_file` | str | `flat_dir` 同名 `.bricks.json` 伴生文件（如有） |
+| `manifest_sha256` | str | 清单内容指纹；`flat_dir` 为空串 |
+| `generated_at` / `pipeline_version` | str | 上游生成时间与版本 |
+| `status` | str | 上游 `compile.status`；`flat_dir` 恒为 `ok` |
+| `warnings` | list[str] | 上游编译警告 |
+
+扫描结果按 `(lecture_date, session_id, source_id)` 升序；缺失清单 /
+空堂 / `skipped` 的会话被跳过并记录在顶层 `warnings`。
+
+### 3.3 `bricks/`：知识砖块
+
+`bricks/<lecture_stem>.bricks.json`（对齐上游 `*.bricks.json`，schema 1.0）：
+
+```json
+{
+  "schema_version": "1.0",
+  "source_file": "limits.md",
+  "lecture_stem": "2026-09-07_limits",
+  "date": "2026-09-07",
+  "brick_count": 1,
+  "bricks": [
+    {
+      "brick_id": "2026-09-07_limits#b001",
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "section": "2. ε-δ 定义",
+      "kind": "definition",
+      "title": "ε-δ 极限定义的三个量词",
+      "body_md": "对任意 ε>0，存在 δ>0……",
+      "body_tex": "……",
+      "kp_hints": ["ε-δ 定义"],
+      "video_ref": {
+        "original_name": "demo_lecture_limits.mp4",
+        "original_sha256": "<64 hex>",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [
+        { "brick_id": "2026-09-07_limits#b004", "title": "四步模板", "kind": "method", "relation": "extension" }
+      ],
+      "corner_cases": [
+        { "label": "去心邻域", "sample_note": "定义不要求 f 在 a 点有定义", "guard_tip": "不要代入 x=a" }
+      ]
+    }
+  ]
+}
+```
+
+校验规则：
+
+- `brick_count` 必须等于 `bricks` 长度；`brick_id` 文件内唯一且非空；
+- `kind` 现用取值：`definition` / `theorem` / `method` / `pitfall` / `analysis`
+  （自由字符串，消费端不得硬编码拒绝未知值）；
+- `related_bricks[].relation`：`extension` / `contrast` 等自由字符串。
+
+`bricks/bricks_index.json`（课程级索引，可由 bricks 文件重建）：
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "counts": { "lectures": 2, "bricks": 7 },
+  "lectures": [
+    {
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "bricks_file": "2026-09-07_limits.bricks.json",
+      "brick_count": 4,
+      "bricks": [
+        { "brick_id": "2026-09-07_limits#b001", "kind": "definition", "title": "ε-δ 极限定义的三个量词" }
+      ]
+    }
+  ]
+}
+```
+
+> `python -m src.bricks build` 会从 `sessions_index.json` 指向的讲义 Markdown
+> **确定性**重建各讲 `.bricks.json`（同一输入产生相同的 `brick_id` 与内容），
+> 并在总索引中附加 `title` / `source_id` / `source_kind`（来自 sessions_index）；
+> 正课与习题课（`lecture` / `recitation`）统一聚合。
+
+### 3.4 `mastery.json`
+
+对齐上游 `brick_mastery.json`（schema 1.0）。记录以 `brick_id` 为键：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-15T22:00:00+08:00",
+  "bricks": {
+    "2026-09-07_limits#b001": {
+      "status": "green",
+      "lookup_count": 6,
+      "wrong_count": 0,
+      "updated_at": "2026-09-15T21:30:00+08:00",
+      "course_id": "DEMO-CALC",
+      "interval_days": 7.0,
+      "ease_factor": 2.6,
+      "reps": 3,
+      "due_at": "2026-09-22",
+      "last_reviewed_at": "2026-09-15T21:30:00+08:00"
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `status` | `""` \| `red` \| `yellow` \| `green` | `""` | 加载时接受中文别名（红/黄/绿/不会/模糊/掌握…）并规范化 |
+| `lookup_count` / `wrong_count` / `reps` | int | `0` | 非负 |
+| `interval_days` | float | `0.0` | 非负，保留 3 位小数 |
+| `ease_factor` | float | `2.5` | 下限 `1.3` |
+| `due_at` / `last_reviewed_at` | str \| null | `null` | 到期 / 最近复习 |
+| `updated_at` / `course_id` | str | `""` | — |
+
+### 3.5 `cheatsheets/`：固定文件名原子覆盖
+
+| 文件名 | 用途 |
+| --- | --- |
+| `<course_slug>_cheatsheet.md` | 主速查表 Markdown（KaTeX 公式原样保留） |
+| `<course_slug>_cheatsheet.tex` | 主速查表 LaTeX（深度安全双栏） |
+| `<course_slug>_cheatsheet.pdf` | 主速查表 PDF（编译成功时原子覆盖） |
+| `<course_slug>_weak_pack.md` | 薄弱点汇编 Markdown（红/黄 + 错题联动砖块） |
+| `<course_slug>_weak_pack.tex` | 薄弱点汇编 LaTeX |
+| `<course_slug>_weak_pack.pdf` | 薄弱点汇编 PDF |
+
+编译语义（`python -m src.compendium build`）：
+
+1. 读取 `bricks_index.json`、`mastery.json`、`wrong_book.json` 与上游
+   `compendium_manifest.json`（只读），支持 `--only-kinds` 与 `--weak-only`；
+2. 先渲染并原子写出 `.md` / `.tex`；PDF 在**临时目录**编译，成功后经
+   `src/common/atomic.py` 原子覆盖固定文件名；
+3. 无 TeX 环境或编译失败时：**保留原有可用 PDF**，Markdown/TeX 降级版照常更新，
+   编译状态写入命令输出的 `pdf.status`（`ok` / `missing_xelatex` /
+   `compile_failed` / `skipped`）；
+4. LaTeX 正文经过净化器（危险命令移除、环境/分组/花括号平衡校验），
+   不平衡的砖块降级为纯文本提示，双栏切分以砖块为原子单元，杜绝跨栏断组；
+5. `workspace.json` 配置了非空 `sync_dir` 时，构建结束自动把最新 PDF
+   原子复制到该目录（同名覆盖）。
+
+- 文件名固定，不做多版本目录；任何一次构建都整体原子覆盖（不保留历史，
+  历史请依赖 git 或外部备份）；
+- 允许未来增加新的固定名，但必须登记在本表。
+
+### 3.6 `knowledge_map/kp_sources.json`
+
+知识点 → 多源页码映射骨架；`init-course` 会生成空 `by_kp_id` 的骨架，
+页面映射由后续（或人工）填充。
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "textbook_page_offset": 12,
+  "offset_formula": "printed_page = physical_page + 12",
+  "sources": {
+    "textbook": {
+      "kind": "textbook",
+      "path": "textbook.pdf",
+      "title": "Calculus Made Fictional (Demo)",
+      "page_offset": 12
+    },
+    "bindings": [
+      { "source_id": "calc-lecture", "kind": "lecture", "layout": "core_output", "prefix": "CALC", "file_glob": "*.md" }
+    ]
+  },
+  "by_kp_id": {
+    "kp-calc-limits-01": {
+      "kp_id": "kp-calc-limits-01",
+      "name": "ε-δ 极限定义",
+      "exam_priority": 1,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 39,
+          "physical_page_end": 41,
+          "printed_page_start": 51,
+          "printed_page_end": 53,
+          "page_offset": 12
+        },
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-07_limits",
+          "notes_markdown": "CALC/2026-09-07_limits/limits.md"
+        }
+      ]
+    }
+  },
+  "coverage_summary": { "total_kps": 3, "with_textbook": 3, "with_lecture": 3, "with_recitation": 1 }
+}
+```
+
+关键语义：
+
+- `textbook_page_offset`：**印刷页码 = PDF 物理页码 + offset**；
+  每个 `textbook` 引用同时记录物理/印刷起止页，并以 `page_offset` 固化当时的
+  offset，避免日后修改课程配置导致历史映射漂移；
+- `by_kp_id` 的键必须等于条目内 `kp_id`；`sources[]` 可混合
+  `textbook` / `lecture` / `recitation` 引用；
+- `coverage_summary` 是派生统计：`total_kps` 与各来源覆盖数。
+
+### 3.7 `bank/question_bank.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "updated_at": "2026-09-15T22:10:00+08:00",
+  "next_id": 4,
+  "questions": [
+    {
+      "question_id": "q-0001",
+      "title": "用 ε-δ 定义证明线性函数的极限",
+      "chapter": "limits",
+      "stem_md": "设 f(x)=3x+1。用 ε-δ 定义证明 ……",
+      "answer_md": "对任意 ε>0，取 δ=ε/3 ……",
+      "hints": [
+        "先展开 |f(x)-7|，提取 |x-2| 的因子。",
+        "令 3|x-2|<ε，得到 |x-2|<ε/3。",
+        "取 δ=ε/3，回代验证量词顺序。"
+      ],
+      "tags": ["limits", "epsilon-delta"],
+      "brick_ids": ["2026-09-07_limits#b001"],
+      "difficulty": 2,
+      "source": { "kind": "import", "file": "limits_drills.md", "ref": "" },
+      "created_at": "2026-09-07T22:00:00+08:00",
+      "updated_at": "2026-09-07T22:00:00+08:00"
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `question_id` | str | 唯一；缺省导入时分配 `q-%04d` |
+| `title` | str | 显示标题；缺省取题干首行前 60 字 |
+| `chapter` | str | 可选章节标识（如 `limits`），模拟考按章节抽题 |
+| `stem_md` / `answer_md` | str | Markdown 题干 / 答案（支持 KaTeX） |
+| `hints` | list[str] | **恰好 3 级渐进提示**（可空串占位，顺序由浅入深） |
+| `tags` | list[str] | 自由标签（OJ 模式识别 `oj/programming/code/编程/机试`） |
+| `brick_ids` | list[str] | 可选；关联知识砖块，答错时联动降低掌握度权重 |
+| `difficulty` | int | 1–5 |
+| `source` | obj | `{kind, file, ref}` 溯源 |
+| `created_at` / `updated_at` | str | ISO 8601 |
+
+`next_id` 为下一个自动编号候选值（只增不减）。
+
+#### 3.7.1 导入源格式
+
+Markdown 题集（`import-questions --input *.md`）：
+
+```markdown
+## 题目 1：标题
+tags: limits, epsilon-delta
+chapter: limits
+bricks: 2026-09-07_limits#b001, 2026-09-07_limits#b004
+difficulty: 2
+
+题干 Markdown……
+
+### 答案
+
+答案 Markdown……
+
+### 提示 1
+……
+### 提示 2
+……
+### 提示 3
+……
+```
+
+- 题目块以二级标题 `## ` 开始（`###` 为块内小节）；
+- `tags:` / `chapter:` / `bricks:` / `难度:` 元数据行必须紧跟标题
+  （`bricks:` 兼容别名 `砖块:` / `brick_ids:`）;
+- 答案标题别名：`答案` / `参考答案` / `解析` / `Answer` / `Solution`；
+- 提示标题：`### 提示 N` / `### Hint N`（`N` 可为 1–3 或 一/二/三）。
+
+JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项字段：
+`question_id|id`、`title`、`chapter`、`stem|stem_md|question`、
+`answer|answer_md|solution`、`hints[]`（或 `hint1..3`）、
+`tags`（数组或逗号分隔字符串）、`brick_ids`、`difficulty`、`source_ref`。
+导入时逐题校验，不合格条目跳过并计入 `warnings`。
+
+幂等性：**没有显式 `question_id` 的条目每次导入都会分配新 ID**（内容相同的
+重复导入会产生新题）；需要幂等时请提供显式 `question_id`，冲突默认跳过，
+`--replace` 覆盖旧题（保留 `created_at`）。
+
+#### 3.7.2 FTS5 索引 `bank/kb_fts.sqlite`
+
+- 由 `import-questions` 重建；临时库构建成功后 `os.replace` 原子替换；
+- 表 `questions_fts(question_id UNINDEXED, title, stem, answer, tags)`，
+  另附 `meta_kv(key, value)` 记录 `schema_version` 与 `tokenizer`；
+- 分词器：优先 `trigram`（对中文子串友好，查询 ≥3 字符），不支持时回退
+  `unicode61`；
+- 索引为运行期产物：`.gitignore` 已排除，不得提交。
+
+### 3.8 `bank/wrong_book.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "updated_at": "2026-09-15T22:10:00+08:00",
+  "items": [
+    {
+      "question_id": "q-0002",
+      "wrong_count": 2,
+      "last_wrong_at": "2026-09-15 21:10",
+      "due_at": "2026-09-17",
+      "status": "red",
+      "note": "放缩时忘记说明 n>0。"
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `question_id` | str | 指向 `question_bank.json` |
+| `wrong_count` | int | 累计错误次数 |
+| `last_wrong_at` | str | `YYYY-MM-DD HH:MM` |
+| `due_at` | str | 下次重练日期 |
+| `status` | str | 掌握度（同 mastery 三色） |
+| `note` | str | 错因备注 |
+
+### 3.9 `bank/exams/`：模拟试卷快照
+
+`python -m src.exam paper` 生成 `<exam_id>.json`（机器可读）与
+`<exam_id>.md`（不含答案与提示的笔试卷面）：
+
+```json
+{
+  "schema_version": "1.0",
+  "exam_id": "calculus-1-written-20261211-090000-82758f",
+  "course_slug": "calculus-1",
+  "mode": "written",
+  "generated_at": "2026-12-11T09:00:00+08:00",
+  "seed": 42,
+  "filters": { "chapters": ["limits"], "tags": [], "limit": null },
+  "duration_min": 120,
+  "counts": { "questions": 2, "points_total": 100 },
+  "questions": [
+    {
+      "question_id": "q-0001",
+      "title": "用 ε-δ 定义证明线性函数的极限",
+      "chapter": "limits",
+      "tags": ["limits", "epsilon-delta"],
+      "difficulty": 2,
+      "points": 50,
+      "stem_md": "……"
+    }
+  ],
+  "warnings": []
+}
+```
+
+- `mode`：`written`（笔试卷，默认 8 题 / 120 分钟，总分 100）或
+  `oj`（限时编程模式，默认 4 题 / 90 分钟，优先选带 `oj/programming/code/编程/机试`
+  标签的题目）；
+- 抽题使用 `seed` 控制的确定性加权采样：红/黄掌握度与错题会提高权重，
+  相同 `seed` 与题库产生相同题目序列；
+- `exams/` 为快照目录，可随时清理；不会影响 `question_bank.json`。
+
+### 3.10 掌握度 SRS 与每日冲刺
+
+`mastery.json` 的 `due_at` 建议使用 ISO 8601 时间（加载时兼容 `YYYY-MM-DD`）。
+`python -m src.bricks review` 与模拟考联动都遵循同一调度：
+
+| 评分 | 间隔 | ease | 状态 |
+| --- | --- | --- | --- |
+| `again`（忘） | 0.5 天 | −0.2（下限 1.3） | red |
+| `hard`（模糊） | `max(1, interval×1.2)` 天 | −0.15 | yellow |
+| `good`（会） | 首次 1 天、第二次 3 天，之后 `interval×ease` | 不变 | green |
+
+- 每次评分 `lookup_count + 1`；答题错误的联动评分额外 `wrong_count + 1`；
+- 每日冲刺（`python -m src.bricks sprint`）按
+  **到期红 > 到期黄 > 未复习 pitfall/theorem > 其余未复习** 抽取，
+  `reason` 取值 `red_due` / `yellow_due` / `new_key_brick` / `new_brick`；
+- 输出的 `days_left` 来自 `course_meta.json` 的 `exam.date`。
+
+---
+
+## 4. 监控与消息
+
+### 4.1 `watch_rules.json`
+
+兼容上游 `web_watch_rules.example.json`（无 `schema_version` 也能加载），
+并扩展为通用公开数据源规则（`rss` / `github_release` / `html_selector`）。
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `schema_version` | str | `"1.0"` | 可省略 |
+| `enabled` | bool | `false` | 总开关；停用时 `run` 只返回提示（可用 `--target` 强制） |
+| `notify` | bool | `true` | 预留：命中后是否自动入通知队列 |
+| `timeout_sec` | int | `10` | 单次抓取超时 |
+| `min_interval_sec` | int | `900` | 同一目标最小轮询间隔 |
+| `allow_past` | bool | `false` | 是否保留截止时间已过的事件 |
+| `keywords` | list[str] | `[]` | 全局关键词白名单（与目标关键词取并集） |
+| `targets` | list | `[]` | 数据源列表（字段见下） |
+
+`targets[]` 公共字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `name` | str | 目标唯一名（事件去重/状态键） |
+| `type` | str | `rss` / `github_release` / `html_selector`；缺省按 URL 推断 |
+| `course` | str | 事件关联的 `course_slug`（DDL 归并使用） |
+| `url` | str | 公开页面 / 订阅源 / API 地址 |
+| `keywords` | list[str] | 目标级关键词（与全局并集；为空则不过滤） |
+| `min_interval_sec` / `allow_past` / `timeout_sec` | — | 覆盖全局设置 |
+
+各类型专属字段：
+
+| type | 专属字段 |
+| --- | --- |
+| `rss` | 无（支持 RSS 2.0 与 Atom） |
+| `github_release` | `repo: "owner/name"`；`kind: "releases"`（默认）或 `"tags"`；`url` 可覆盖 API 地址 |
+| `html_selector` | `selector`（必填，如 `li.notice`）；`link_selector`（默认 `a`）；`title_selector`；`date_selector`；`published_selector`；`base_url` |
+
+引擎行为（`python -m src.watchers run`）：
+
+1. **关键词白名单**：标题+摘要命中任一关键词才保留；未配置关键词时全部保留；
+2. **日期提取**：支持 `2026-09-28`、`2026/9/28`、`2026年9月28日`、
+   `9月28日`、`Sep 28, 2026`、`28 Sep 2026 11:59 PM` 等，可带 `HH:MM`；
+   优先取「截止/考试/报名/due/deadline」提示词之后的日期；无年份的月日
+   按今年推断，已过去则顺延明年（最多 180 天）；
+3. **过期跳过**：提取出的截止时间早于当前时间且未开 `allow_past` → 丢弃；
+4. **去重**：`event_id = evt-<sha1(source_type|target|uid/url)[:12]>`，
+   与既有 `watch_events.json` 及同批事件比对；
+5. **DDL 归并**：带 `due` 的事件按 `(course,title,due)` 或 `link` 幂等匹配
+   `ddls.json`，命中则只回填 `ddl_id`，未命中才新增（`status=pending`，
+   `source_label=watch:<target>`）；事件状态置为 `queued`；
+6. **状态**：`state/watch_state.json` 记录每个目标的 `last_run_at`、
+   `last_status`、`recent_event_ids`；轮询间隔内未 `--force` 则跳过。
+
+```json
+{
+  "schema_version": "1.1",
+  "enabled": false,
+  "notify": false,
+  "timeout_sec": 10,
+  "min_interval_sec": 900,
+  "allow_past": false,
+  "keywords": ["exam", "deadline", "取消"],
+  "targets": [
+    {
+      "name": "Demo RSS Notices",
+      "type": "rss",
+      "course": "calculus-1",
+      "url": "https://example.edu/feeds/notices.xml",
+      "keywords": ["deadline", "exam"]
+    },
+    {
+      "name": "Demo Public Releases",
+      "type": "github_release",
+      "course": "intro-cs",
+      "repo": "example/demo-course-tools",
+      "kind": "releases"
+    },
+    {
+      "name": "Demo Course Notices",
+      "type": "html_selector",
+      "course": "calculus-1",
+      "url": "https://example.edu/notices/calculus-1",
+      "selector": "li.notice",
+      "link_selector": "a",
+      "date_selector": ".date"
+    }
+  ]
+}
+```
+
+### 4.2 `watch_events.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-21T09:00:00+08:00",
+  "events": [
+    {
+      "event_id": "evt-demo-0001",
+      "target": "Demo Course Notices",
+      "course": "calculus-1",
+      "title": "Problem Set 2 released (Demo)",
+      "url": "https://example.edu/notices/calculus-1/ps2",
+      "summary": "Problem Set 2 已发布，截止 2026-09-28 23:59。",
+      "published_at": "2026-09-21",
+      "detected_at": "2026-09-21 09:00:00",
+      "status": "confirmed",
+      "matched_keywords": ["deadline"],
+      "ddl_id": 2,
+      "due": "2026-09-28 23:59",
+      "source_type": "html_selector"
+    }
+  ]
+}
+```
+
+- `event_id` 唯一；加载兼容 `id` 别名；
+- `status`：`new` / `queued` / `confirmed` / `ignored` / `dropped`；
+- `due`：自动提取的截止时间（`YYYY-MM-DD[ HH:MM]`），可为空串；
+- `source_type`：`rss` / `github_release` / `html_selector`；
+- `ddl_id`：已归并进 `ddls.json` 后指向其 `id`（事件同时置为 `queued`），
+  否则 `null`。
+
+### 4.3 `ddls.json`
+
+顶层为**数组**（兼容 `{"items": [...]}` 包裹）。
+
+```json
+[
+  {
+    "id": 2,
+    "course": "calculus-1",
+    "title": "Problem Set 2（演示）",
+    "due": "2026-09-28 23:59",
+    "status": "pending",
+    "time_precision": "exact",
+    "source_label": "demo site 09-21",
+    "due_confirmed": true,
+    "confirmed_at": "2026-09-21 09:10"
+  }
+]
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | int | 正整数，全局唯一 |
+| `course` | str | 关联 `course_slug`（或上游课程别名） |
+| `title` | str | 必填 |
+| `due` | str | `YYYY-MM-DD[ HH:MM]` |
+| `status` | str | `pending` / `completed` / `dropped` / `cancelled` / `archived` |
+| `completed_at` / `completed_by` | str | 完成时间 / `manual`、`auto-sweep` 等 |
+| `time_precision` | str | `exact` / `date_only` / `""` |
+| `source_label` / `source` | str | 来源标签（邮件、网页通知、录播…） |
+| `kind` | str | `homework` / `event` / …（自由字符串） |
+| `place` | str | 地点（考试/活动） |
+| `link` / `published_at` | str | 来源链接与发布日期 |
+| `due_confirmed` / `confirmed_at` / `last_action_at` | bool\|null / str / str | 确认状态 |
+| `summary` / `note` / `quote` | str | 摘要 / 备注 / 原文引用 |
+| `lecture_date` / `timestamp` | str | 音频/录播溯源 |
+| `category` / `inferred_due` / `early_lecture` | str / bool\|null / bool\|null | 分类与推断标记 |
+| `source_notes` / `sources` | list[str] | 多来源备注 / 来源类型 |
+
+> 上游 `ddls.json` 中的其余字段（见真实样例）均被加载器容忍；缺失字段取
+> 上表默认值。未知 `status` 视为契约错误。
+
+### 4.4 `notify_queue.json`
+
+对齐上游队列（version 1）：
+
+```json
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "20260913080000-demo00000001",
+      "target": "demo-channel",
+      "content": "【演示】今日复习提醒……",
+      "file_path": "",
+      "image_path": "",
+      "fallback_text": "",
+      "priority": "normal",
+      "webhook_sent_at": "",
+      "webhook_type": "",
+      "webhook_error": "",
+      "timestamp": "2026-09-13 08:00:00",
+      "status": "sent",
+      "attempts": 1,
+      "sent_at": "2026-09-13 08:00:05",
+      "last_error": "",
+      "last_cause": "",
+      "origin": "demo",
+      "tag": "Demo_Brief",
+      "key": "demo:brief:2026-09-13",
+      "sender_opts": {},
+      "updated": "",
+      "reused": false,
+      "archived": false,
+      "archived_at": "",
+      "archive_reason": ""
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | str | 唯一（时间戳+随机后缀） |
+| `target` / `content` | str | 收件目标 / 正文 |
+| `file_path` / `image_path` / `fallback_text` | str | 附件路径 / 图片 / 降级文本 |
+| `priority` | str | 规范值 `urgent` / `normal` / `digest`；兼容别名 `crit/high→urgent`、`low/info→digest` |
+| `webhook_sent_at` / `webhook_type` / `webhook_error` | str | webhook 结果 |
+| `timestamp` | str | 入队时间 |
+| `status` | str | `pending` / `queued` / `sending` / `sent` / `dropped` / `failed` / `skipped` |
+| `attempts` / `sent_at` | int / str\|null | 尝试次数 / 发送时间 |
+| `last_error` / `last_cause` | str | 最近错误与原因码 |
+| `origin` / `tag` / `key` | str | 来源 / 标签 / 幂等键 |
+| `sender_opts` | obj | 发送器选项（`timeout` 等） |
+| `updated` / `reused` | str / bool | 复用与更新时间 |
+| `archived` / `archived_at` / `archive_reason` | bool / str / str | 归档信息 |
+
+队列语义（`python -m src.notifier`）：
+
+1. **入队状态**：普通入队为 `queued`；`--confirm` 入队为 `pending` 并写入
+   待确认记录；`flush` 只发送 `queued`；
+2. **去重键防抖**：同 `key` 已存在 `pending/queued/sending/sent` 条目时跳过
+   （`--force` 绕过）；
+3. **digest 折叠**：新条目为 `digest` 且同 `(target, tag)` 已有待发 digest 时，
+   内容以 `\n\n---\n\n` 合并进原条目（`reused=true`）；`queue fold` 可手动
+   合并所有待发 digest；
+4. **发送与重试**：按 `urgent > normal > digest` 顺序发送；失败累计
+   `attempts`，达到 3 次置 `failed`；通道未配置时不增加尝试次数，保留
+   `queued` 并记录 `last_cause=channel_unavailable`；
+5. **通道**：`bark`（GET/POST）、`webhook`（JSON POST）、`telegram`（Bot API）、
+   `smtp`；凭证可用环境变量或 `workspace.json.notifier.channels` 配置
+   （环境变量优先），不含任何桌面客户端 UI 自动化。
+
+待确认状态 `state/notify_pending_confirm.json`：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-11T09:00:00+08:00",
+  "pending": [
+    {
+      "confirm_id": "confirm-demo0001",
+      "item_id": "20261211090000-demo0001",
+      "tag": "Demo",
+      "summary": "前 120 字摘要",
+      "created_at": "2026-12-11T09:00:00+08:00",
+      "expires_at": "2026-12-11T09:05:00+08:00"
+    }
+  ]
+}
+```
+
+- 批准 → 对应条目 `pending→queued`；拒绝 → `dropped`（`last_cause=user_cancelled`）；
+- 过期未处理 → 条目自动 `dropped`（`last_cause=confirm_expired`）。
+
+### 4.5 日历与晨间简报输出
+
+**`calendar.ics`**（`python -m src.planner ics`）：
+
+- RFC 5545 文本，CRLF 行尾、75 字节折行（续行前导空格）；
+- 事件来源：未完成 DDL（`UID: ddl-<id>@folioforge.local`）与各课程
+  `course_meta.json` 的考试日期（`UID: exam-<slug>@folioforge.local`）；
+- 时间：带钟点的 DDL 用浮动本地时间，仅日期用全天事件（`VALUE=DATE`，
+  `DTEND` 为次日）；
+- 可选同步：`workspace.json.calendar.sync_path`（外部文件/目录，原子复制）；
+  `calendar.gist`（GitHub Gist PATCH，凭证只读环境变量
+  `STUDY_WORKBENCH_GIST_TOKEN` 或 `GITHUB_TOKEN`；内容指纹见
+  `state/calendar_sync.json`，未变化时跳过推送）。
+
+**`briefs/morning_brief_<YYYY-MM-DD>.{md,txt,html}`**（`python -m src.planner brief`）：
+
+- 汇总各课程每日冲刺砖块数与掌握度分布（调用 `src.bricks.daily_sprint`）、
+  逾期/24h/7 天 DDL 分档、最新 `watch_events`、可选天气文本钩子；
+- 天气钩子：`workspace.json.brief.weather_command`（字符串数组，标准输出作为
+  纯文本）；失败仅提示，不阻断简报；
+- HTML 预览：存在可选 `markdown` 依赖时渲染表格，否则降级为转义 `<pre>`。
+
+---
+
+## 5. CLI 命令与输出规范
+
+统一以 `python -m src.<模块>` 调用；所有命令支持 `--data-dir`（缺省见 1.1），
+写命令均原子覆盖，错误退出码为 `2`。
+
+```bash
+# 资料入库
+python -m src.ingest init-course --data-dir <dir> --slug <slug> --name "<名>" \
+  --source "source_id=..;kind=lecture;layout=core_output;root=..;prefix=.."
+python -m src.ingest import-questions --data-dir <dir> --course <slug> --input <file.md|json>
+
+# 确定性知识砖块
+python -m src.bricks build   --data-dir <dir> --course <slug> [--dry-run]
+python -m src.bricks search  --data-dir <dir> --course <slug> \
+  --query "<关键词>" [--kind theorem,pitfall] [--section "<章节>"] [--semantic]
+python -m src.bricks sprint  --data-dir <dir> --course <slug> [--limit 12]
+python -m src.bricks review  --data-dir <dir> --course <slug> \
+  --brick-id <id> --rating again|hard|good
+python -m src.bricks feynman --data-dir <dir> --course <slug> \
+  --brick-id <id> --answer "<费曼解释>" [--no-llm]
+python -m src.bricks stats   --data-dir <dir> --course <slug>
+
+# 浓缩速查表
+python -m src.compendium build --data-dir <dir> --course <slug> \
+  [--only-kinds theorem,pitfall] [--weak-only] [--no-pdf] [--timeout 600]
+
+# 模拟自测
+python -m src.exam paper --data-dir <dir> --course <slug> \
+  [--chapter limits --chapter derivatives] [--tags a,b] [--limit N] \
+  [--mode written|oj] [--duration 90] [--seed 42]
+python -m src.exam hint  --data-dir <dir> --course <slug> --question q-0001 --level 1..3
+python -m src.exam grade --data-dir <dir> --course <slug> --question q-0001 \
+  --result wrong|correct [--note "<错因>"]
+python -m src.exam stats --data-dir <dir> --course <slug>
+
+# 公开网页监控
+python -m src.watchers list --data-dir <dir>
+python -m src.watchers run  --data-dir <dir> [--target "<名称>" ...] \
+  [--force] [--dry-run]
+
+# 日程与晨间简报
+python -m src.planner ddl list   --data-dir <dir> [--bucket all|pending|overdue|24h|7d]
+python -m src.planner ddl add    --data-dir <dir> --title "<标题>" --due "2026-12-20 23:59" \
+  [--course <slug> --kind --place --link --note]
+python -m src.planner ddl update --data-dir <dir> --id 5 [--title --due --status ...]
+python -m src.planner ddl complete --data-dir <dir> --id 5 [--by manual]
+python -m src.planner ddl delete --data-dir <dir> --id 5 --yes
+python -m src.planner ics --data-dir <dir> [--out <path>] [--no-sync] [--force-sync]
+python -m src.planner brief --data-dir <dir> [--date 2026-12-11]
+
+# 多通道通知
+python -m src.notifier queue add --data-dir <dir> --content "<正文>" \
+  [--priority urgent|normal|digest] [--target webhook] [--tag <标签>] \
+  [--key <去重键>] [--confirm] [--title <标题>]
+python -m src.notifier queue list --data-dir <dir> [--status queued]
+python -m src.notifier queue fold --data-dir <dir>
+python -m src.notifier confirm --data-dir <dir> --id <confirm_id>
+python -m src.notifier reject  --data-dir <dir> --id <confirm_id>
+python -m src.notifier flush   --data-dir <dir> [--channel webhook] [--limit 10] [--dry-run]
+python -m src.notifier channels --data-dir <dir>
+
+# 指令网关与 Web 控制台
+python -m src.gateway --data-dir <dir> --cmd "/today"
+python -m src.gateway --data-dir <dir> --serve [--host 127.0.0.1] [--port 8766] \
+  [--token <token>] [--print-token]
+python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
+```
+
+关键输出约定：
+
+| 命令 | 主要产物 |
+| --- | --- |
+| `bricks build` | `bricks/<session_id>.bricks.json` + `bricks/bricks_index.json`（确定性、可复现） |
+| `bricks sprint` | 终端输出；`--json` 输出结构化冲刺清单 |
+| `bricks feynman` | `--json` 输出评级/命中/遗漏；无 LLM 或 LLM 故障时自动本地规则兜底 |
+| `compendium build` | `cheatsheets/<course_slug>_cheatsheet.{md,tex,pdf}` 与 `_weak_pack.{md,tex,pdf}`（见 3.5） |
+| `exam paper` | `bank/exams/<exam_id>.json|.md`（见 3.9） |
+| `exam grade` | 更新 `wrong_book.json`，联动 `mastery.json`（错误→`again`） |
+| `watchers run` | 更新 `watch_events.json`、`ddls.json` 与 `state/watch_state.json`（见 4.1） |
+| `planner ics` | `calendar.ics`（可选外部路径 / Gist 同步，见 4.5） |
+| `planner brief` | `briefs/morning_brief_<date>.{md,txt,html}`（见 4.5） |
+| `notifier flush` | 更新 `notify_queue.json` 状态与 `sent_at/attempts`（见 4.4） |
+| `gateway --serve` | `POST /api/bot/command`（见 6.1） |
+| `web` | 五标签页控制台、聊天历史与动作触发（见 6.2） |
+
+---
+
+## 6. HTTP 网关与 Web 控制台契约
+
+### 6.1 `POST /api/bot/command`
+
+网关命令：`python -m src.gateway --data-dir <dir> --serve [--host --port --token]`；
+命令行调试：`python -m src.gateway --data-dir <dir> --cmd "/today"`。
+
+- 默认监听 `127.0.0.1:8766`；非本机监听必须配置 Token；
+- Token 解析顺序：`--token` > 环境变量 `STUDY_GATEWAY_TOKEN` >
+  `workspace.json.gateway.token` > `state/gateway_token.txt`；
+  配置了 Token 时要求 `Authorization: Bearer <token>`（或 `X-Gateway-Token`），
+  否则返回 401；
+- 请求体 JSON 上限 64KB；`GET /health` 无鉴权返回服务状态；
+- 响应 `message` 为可直接转发到 IM 的纯文本；`confirm` 在自然语言写操作
+  待确认时返回 `{id, summary, expires_at}`。
+
+请求支持三种形态：
+
+```json
+{"request_id": "req-1", "text": "/today"}
+{"request_id": "req-2", "command": "/ddl list 24h"}
+{"request_id": "req-3", "command": "add_ddl",
+ "args": {"course": "calculus-1", "title": "演示任务",
+          "due": "2026-12-20 23:59"}}
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-1",
+  "command": "/today",
+  "message": "今日冲刺\n- Calculus I (Demo)：…",
+  "result": { "courses": [] },
+  "error": null,
+  "warnings": [],
+  "confirm": null
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ok` | bool | 业务成功 / 失败（失败仍返回 200） |
+| `request_id` | str | 回显，便于对账 |
+| `command` | str | 原始输入回显 |
+| `message` | str | 人类可读文本（IM 转发直接使用） |
+| `result` | obj | 结构化结果 |
+| `error` | `{code,message}` \| null | 失败原因 |
+| `warnings` | list[str] | 非致命提示 |
+| `confirm` | obj \| null | 待确认动作摘要 |
+
+确定性斜杠指令（零模型依赖）：
+
+| 指令 | 说明 |
+| --- | --- |
+| `/status` | 课程 / 砖块 / DDL / 通知 / 事件总览 |
+| `/today` | 各课程今日冲刺 + 临近 DDL |
+| `/brick <关键词或 brick_id>` | 检索；精确 ID 返回详情 |
+| `/brick <brick_id> red\|yellow\|green` | 标记掌握度 |
+| `/brick mark <课程> <brick_id> <评级>` | 显式标记 |
+| `/mock <课程> [题量]` | 生成笔试练习卷 |
+| `/mock oj <课程> [题量]` | OJ 限时练习卷 |
+| `/mock hint <课程> <题目ID> [1-3]` | 展开渐进提示 |
+| `/ddl [list] [pending\|overdue\|24h\|7d\|all]` | DDL 列表 |
+| `/ddl add <课程> <截止> <标题…>` | 新增 DDL（截止可加引号含时间） |
+| `/ddl update <id> 字段=值 …` | 更新 DDL |
+| `/ddl done <id>` / `/ddl delete <id>` | 完成 / 删除 |
+| `/help` | 指令帮助 |
+
+兼容旧版结构化命令：`status`、`list_ddls`、`add_ddl`、`complete_ddl`、
+`queue_notify`、`refresh_sessions`（`command` 字段不带斜杠 + `args` 对象）。
+
+自然语言与多轮确认：
+
+- 未配置 LLM 时，非斜杠输入返回斜杠指令引导（`result.handled=false`）；
+- 配置 `workspace.json.llm` 后，LLM 只输出 JSON 意图
+  `{action, args, reply}`；只读动作直接执行，写入动作写入
+  `state/pending_actions.json`，60 秒内回复「确认」执行、「取消」放弃，
+  过期自动失效；
+- 待确认状态文件：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-11T09:00:00+08:00",
+  "pending": {
+    "id": "act-demo0001",
+    "action": "ddl_add",
+    "args": { "course": "calculus-1", "title": "演示任务",
+              "due": "2026-12-20 23:59" },
+    "summary": "新增 DDL「演示任务」截止 2026-12-20 23:59",
+    "created_at": "2026-12-11T09:00:00+08:00",
+    "expires_at": "2026-12-11T09:01:00+08:00"
+  }
+}
+```
+
+所有写命令必须走原子写 + 文件锁；失败时不得产生半写文件。
+
+### 6.2 Web 控制台
+
+```bash
+python -m src.web --data-dir <dir> --port 8765           # 仅本机
+python -m src.web --data-dir <dir> --port 8765 --lan     # 局域网 + 强制 Token
+python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
+```
+
+- **五个标签页**：`Sprint · Recall`（今日冲刺与间隔记忆）、
+  `Knowledge Board`（砖块看板与热力图）、`Workshop`（速查表与合订本工坊）、
+  `Mock Exam`（在线笔试 / OJ 限时 + 3 级渐进提示）、
+  `Affairs`（DDL 与监控事件）；
+- 公式渲染复用仓库内 vendored KaTeX（`src/web/assets/katex/`），
+  完全离线，不依赖任何 CDN；
+- 默认 `127.0.0.1` 无需 Token；`--lan` 监听 `0.0.0.0` 并强制校验
+  `state/web_token.txt`。Token 可通过 `?token=`、`Authorization: Bearer`、
+  `X-Web-Token` 或 Cookie `folioforge_token` 提供（首次带 `?token=` 访问
+  页面会自动写入 Cookie）。
+
+HTTP API：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/overview` | 课程 / 砖块 / DDL / 通知 / 事件总览 |
+| GET | `/api/sprint` | 各课程每日冲刺清单 |
+| GET | `/api/recall` | 到期 / 未来 7 天复习砖块 |
+| GET | `/api/board` | 砖块列表与逐讲热力图 |
+| GET | `/api/workshop` | 速查表产物、讲次与合订本清单 |
+| GET | `/api/exam` | 题库统计与最近试卷 |
+| GET | `/api/affairs` | DDL 分档、监控事件与通知队列 |
+| GET | `/api/lecture?course=&stem=` | 只读讲义 Markdown |
+| GET | `/api/cheatsheet?course=` | 速查表 Markdown |
+| GET / POST | `/api/chat` | 隔离问答（GET 读历史，POST `{message}`） |
+| POST | `/api/action` | 控制台动作 `{action, args}`（白名单） |
+| POST | `/api/ingest/wrong-image` | 图片/文本错题入库 |
+
+控制台动作白名单：`bricks.build`、`bricks.review`、`compendium.build`、
+`exam.paper`、`exam.hint`、`exam.grade`、`ddl.add`、`ddl.complete`、
+`watchers.run`、`notifier.flush`、`sessions.refresh`。
+
+聊天历史 `state/web_chat_history.json`：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-11T09:00:00+08:00",
+  "messages": [
+    { "role": "user", "content": "/status", "at": "2026-12-11T09:00:00+08:00" },
+    { "role": "assistant", "content": "FolioForge 状态…", "at": "2026-12-11T09:00:00+08:00" }
+  ]
+}
+```
+
+最多保留 200 条，与网关/旧 IM 通道历史相互隔离。
+
+图片错题入库请求：
+
+```json
+{
+  "course": "calculus-1",
+  "text": "手动题干（可选）",
+  "image_base64": "…（可选）",
+  "question_id": "q-0001（可选，附加到已有题目）",
+  "brick_ids": ["2026-09-07_limits#b002"]
+}
+```
+
+转写顺序：`text` > `workspace.json.vision.command` 视觉钩子（图片路径参数，
+标准输出为文本）> 可选本地 OCR（`rapidocr_onnxruntime`）。
+全部不可用时返回 `{ok:false, status:"needs_text"}` 并提示手动录题。
+成功后写入 `question_bank.json`（必要时新建题目）、重建 FTS 索引、
+写入 `wrong_book.json`（答错 +1），并把关联砖块标记为 `red`。
+
+---
+
+## 7. 版本与兼容策略
+
+1. 新增字段 = 次版本（如 1.0 → 1.1），加载端忽略未知字段；
+2. 删除/改义字段 = 主版本，必须迁移脚本 + 本文件变更记录；
+3. `sessions_index.json` 是派生文件，可随时由上游重建，不应手工编辑；
+4. `bricks_index.json` / `coverage_summary` / `counts` 同样是派生统计，
+   重建优先于修补。
+
+## 8. 变更记录
+
+| 日期 | 版本 | 说明 |
+| --- | --- | --- |
+| 2026-12-11 | 1.3 | 指令网关（斜杠 / 自然语言确认状态机 / Bearer Token）与五标签页 Web 控制台（离线 KaTeX、隔离问答、图片错题入库） |
+| 2026-12-11 | 1.2 | 通用公开监控（rss/github_release/html_selector）、DDL 生命周期与 ICS 导出、晨间简报、多通道分级通知队列与待确认状态 |
+| 2026-12-11 | 1.1 | 确定性砖块、速查表编译（新固定文件名）、模拟考、`question_bank` 新增 `chapter`/`brick_ids`、`workspace.json` 新增 `sync_dir`/`llm`/`tex` |
+| 2026-12-11 | 1.0 | 基础工程、工作区布局与数据契约、资料入库管线、虚构 demo 样例 |

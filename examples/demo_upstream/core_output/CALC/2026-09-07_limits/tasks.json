@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "session_id": "2026-09-07_limits",
+  "tasks": [
+    {
+      "id": "calc-2026-09-07-t1",
+      "category": "homework",
+      "title": "完成演示习题 1.1（虚构）",
+      "due_date": "2026-09-14",
+      "note": "完全虚构的演示任务。"
+    }
+  ]
+}

@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-12-11T20:49:49+08:00",
+  "sources": [
+    {
+      "source_id": "calc-lecture",
+      "kind": "lecture",
+      "layout": "core_output",
+      "root": "../demo_upstream/core_output",
+      "prefix": "CALC",
+      "file_glob": "",
+      "session_count": 2,
+      "compendium": {
+        "manifest_path": "CALC/_compendium/compendium_manifest.json",
+        "generated_at": "2026-09-15T20:30:00+08:00",
+        "prefix": "CALC",
+        "lecture_count": 2,
+        "markdown": "CALC/_compendium/CALC_compendium.md",
+        "pdf": "CALC/_compendium/CALC_compendium.pdf",
+        "manifest_sha256": "7e895843149c4e47eb4cac3b5131475eae32f23c0457094f2dcdf93c06b2f6a9"
+      }
+    },
+    {
+      "source_id": "calc-recitation",
+      "kind": "recitation",
+      "layout": "flat_dir",
+      "root": "../demo_upstream/recitation_notes",
+      "prefix": "",
+      "file_glob": "*.md",
+      "session_count": 1,
+      "compendium": null
+    }
+  ],
+  "counts": {
+    "total": 3,
+    "by_source": {
+      "calc-lecture": 2,
+      "calc-recitation": 1
+    }
+  },
+  "sessions": [
+    {
+      "session_id": "2026-09-07_limits",
+      "source_id": "calc-lecture",
+      "source_kind": "lecture",
+      "layout": "core_output",
+      "title": "极限与连续（演示讲义）",
+      "lecture_date": "2026-09-07",
+      "section": "1-1",
+      "domain": "math",
+      "media_kind": "video",
+      "notes_prefix": "CALC",
+      "manifest_path": "CALC/2026-09-07_limits/session_manifest.json",
+      "notes_markdown": "CALC/2026-09-07_limits/limits.md",
+      "notes_tex": "CALC/2026-09-07_limits/limits.tex",
+      "notes_pdf": "",
+      "bricks_file": "",
+      "manifest_sha256": "39ee01aa5f5fdd58a06afa7a834d8b9a1acf7a2c639f946d2a23aaa90a7567e1",
+      "generated_at": "2026-09-07T21:30:00+08:00",
+      "pipeline_version": "0.1",
+      "status": "skipped",
+      "warnings": []
+    },
+    {
+      "session_id": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算",
+      "source_id": "calc-recitation",
+      "source_kind": "recitation",
+      "layout": "flat_dir",
+      "title": "复习课：极限计算",
+      "lecture_date": "2026-09-10",
+      "section": "第1-2节",
+      "domain": "",
+      "media_kind": "",
+      "notes_prefix": "",
+      "manifest_path": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算.md",
+      "notes_markdown": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算.md",
+      "notes_tex": "",
+      "notes_pdf": "",
+      "bricks_file": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算.bricks.json",
+      "manifest_sha256": "",
+      "generated_at": "2026-12-11T20:45:48+08:00",
+      "pipeline_version": "",
+      "status": "ok",
+      "warnings": []
+    },
+    {
+      "session_id": "2026-09-14_derivatives",
+      "source_id": "calc-lecture",
+      "source_kind": "lecture",
+      "layout": "core_output",
+      "title": "导数规则（演示讲义）",
+      "lecture_date": "2026-09-14",
+      "section": "2-1",
+      "domain": "math",
+      "media_kind": "video",
+      "notes_prefix": "CALC",
+      "manifest_path": "CALC/2026-09-14_derivatives/session_manifest.json",
+      "notes_markdown": "CALC/2026-09-14_derivatives/derivatives.md",
+      "notes_tex": "CALC/2026-09-14_derivatives/derivatives.tex",
+      "notes_pdf": "",
+      "bricks_file": "",
+      "manifest_sha256": "1ab351234533c8ae976c6a2506f55d467e21e9cf36dd91a1408eb64036c60ac1",
+      "generated_at": "2026-09-14T21:30:00+08:00",
+      "pipeline_version": "0.1",
+      "status": "skipped",
+      "warnings": []
+    }
+  ],
+  "warnings": []
+}

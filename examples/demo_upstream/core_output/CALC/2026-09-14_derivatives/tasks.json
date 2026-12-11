@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "session_id": "2026-09-14_derivatives",
+  "tasks": [
+    {
+      "id": "calc-2026-09-14-t1",
+      "category": "homework",
+      "title": "完成演示习题 2.1（虚构）",
+      "due_date": "2026-09-28",
+      "note": "完全虚构的演示任务。"
+    }
+  ]
+}

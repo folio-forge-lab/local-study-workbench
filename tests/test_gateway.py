@@ -1,0 +1,267 @@
+# -*- coding: utf-8 -*-
+"""网关：斜杠命令、NL 确认状态机、Bearer Token 与 CLI 调试。"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parent
+sys.path.insert(0, str(TESTS_DIR))
+sys.path.insert(0, str(ROOT))
+
+from _demo_support import copy_demo, load_json  # noqa: E402
+from src.common.workspace import Workspace  # noqa: E402
+from src.gateway import CommandRouter, create_server  # noqa: E402
+
+
+class Clock:
+    def __init__(self, moment: datetime) -> None:
+        self.moment = moment
+
+    def __call__(self) -> datetime:
+        return self.moment
+
+    def advance(self, seconds: int) -> None:
+        self.moment += timedelta(seconds=seconds)
+
+
+class StubLLM:
+    def __init__(self, payload=None, error: Exception | None = None) -> None:
+        self.payload = payload
+        self.error = error
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        if self.error is not None:
+            raise self.error
+        return json.dumps(self.payload or {}, ensure_ascii=False)
+
+
+class RouterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.workspace = Workspace.open(self.wb)
+        self.clock = Clock(datetime(2026, 12, 11, 9, 0))
+        self.router = CommandRouter(
+            self.workspace, llm=None, now_provider=self.clock,
+            confirmation_ttl_sec=60)
+
+    def handle(self, text: str) -> dict:
+        return self.router.handle({"text": text})
+
+    def test_help_status_today(self) -> None:
+        self.assertIn("/status", self.handle("/help")["message"])
+        status = self.handle("/status")
+        self.assertTrue(status["ok"])
+        self.assertIn("2 门", status["message"])
+        self.assertEqual(len(status["result"]["courses"]), 2)
+        self.assertEqual(status["result"]["bricks"]["bricks"], 13)
+        today = self.handle("/today")
+        self.assertTrue(today["ok"])
+        self.assertEqual(len(today["result"]["courses"]), 2)
+
+    def test_brick_search_detail_and_mark(self) -> None:
+        hits = self.handle("/brick 极限")
+        self.assertTrue(hits["ok"])
+        self.assertTrue(hits["result"]["hits"])
+        detail = self.handle("/brick 2026-09-07_limits#b001")
+        self.assertIn("ε-δ", detail["message"])
+        marked = self.handle("/brick 2026-09-07_limits#b001 yellow")
+        self.assertTrue(marked["ok"])
+        self.assertEqual(marked["result"]["record"]["status"], "yellow")
+        mastery = load_json(self.workspace.paths("calculus-1")["mastery"])
+        self.assertEqual(
+            mastery["bricks"]["2026-09-07_limits#b001"]["status"], "yellow")
+
+    def test_mock_paper_and_hint(self) -> None:
+        paper = self.handle("/mock calculus-1 2")
+        self.assertTrue(paper["ok"])
+        self.assertEqual(
+            paper["result"]["paper"]["counts"]["questions"], 2)
+        hint = self.handle("/mock hint calculus-1 q-0001 2")
+        self.assertTrue(hint["ok"])
+        self.assertIn("提示 2/3", hint["message"])
+
+    def test_ddl_crud_slash(self) -> None:
+        added = self.handle(
+            '/ddl add calculus-1 "2026-12-15 23:59" 演示任务')
+        self.assertTrue(added["ok"])
+        self.assertIn("已新增 DDL", added["message"])
+        listed = self.handle("/ddl list 7d")
+        self.assertTrue(any(item["title"] == "演示任务"
+                            for item in listed["result"]["items"]))
+        updated = self.handle("/ddl update 5 title=演示任务改名")
+        self.assertEqual(updated["result"]["item"]["title"], "演示任务改名")
+        completed = self.handle("/ddl done 5")
+        self.assertEqual(completed["result"]["item"]["status"], "completed")
+        deleted = self.handle("/ddl delete 5")
+        self.assertTrue(deleted["ok"])
+        self.assertNotIn(5, [item["id"] for item in
+                             load_json(self.wb / "ddls.json")])
+
+    def test_legacy_structured_commands(self) -> None:
+        added = self.router.handle({
+            "command": "add_ddl",
+            "args": {"course": "calculus-1", "title": "Legacy 任务",
+                     "due": "2026-12-18 23:59"},
+        })
+        self.assertTrue(added["ok"])
+        listed = self.router.handle({"command": "list_ddls",
+                                     "args": {"status": "pending"}})
+        self.assertTrue(any(item["title"] == "Legacy 任务"
+                            for item in listed["result"]["items"]))
+        queued = self.router.handle({
+            "command": "queue_notify",
+            "args": {"content": "演示通知", "priority": "urgent"},
+        })
+        self.assertTrue(queued["ok"])
+        refreshed = self.router.handle({
+            "command": "refresh_sessions",
+            "args": {"course": "calculus-1"},
+        })
+        self.assertTrue(refreshed["ok"])
+
+    def test_natural_language_guidance_without_llm(self) -> None:
+        response = self.handle("帮我看看今天有什么要复习的")
+        self.assertTrue(response["ok"])
+        self.assertFalse(response["result"]["handled"])
+        self.assertIn("/today", response["message"])
+
+    def test_natural_language_write_requires_confirmation(self) -> None:
+        stub = StubLLM({
+            "action": "ddl_add",
+            "args": {"course": "calculus-1", "title": "自然语言任务",
+                     "due": "2026-12-25 23:59"},
+            "reply": "准备新增任务",
+        })
+        router = CommandRouter(self.workspace, llm=stub,
+                               now_provider=self.clock)
+        proposed = router.handle({"text": "帮我加一个 12 月 25 日的任务"})
+        self.assertTrue(proposed["ok"])
+        self.assertIsNotNone(proposed["confirm"])
+        self.assertTrue(
+            (self.wb / "state" / "pending_actions.json").is_file())
+        self.assertFalse(any(item["title"] == "自然语言任务"
+                             for item in load_json(self.wb / "ddls.json")))
+        confirmed = router.handle({"text": "确认"})
+        self.assertTrue(confirmed["ok"])
+        self.assertIn("已执行", confirmed["message"])
+        self.assertTrue(any(item["title"] == "自然语言任务"
+                            for item in load_json(self.wb / "ddls.json")))
+
+    def test_natural_language_cancel_and_expiry(self) -> None:
+        stub = StubLLM({
+            "action": "ddl_add",
+            "args": {"course": "calculus-1", "title": "取消的任务",
+                     "due": "2026-12-25 23:59"},
+        })
+        router = CommandRouter(self.workspace, llm=stub,
+                               now_provider=self.clock)
+        router.handle({"text": "加一个任务"})
+        cancelled = router.handle({"text": "取消"})
+        self.assertIn("已取消", cancelled["message"])
+
+        clock = Clock(datetime(2026, 12, 11, 9, 0))
+        router = CommandRouter(self.workspace, llm=stub, now_provider=clock)
+        router.handle({"text": "加一个任务"})
+        clock.advance(61)
+        expired = router.handle({"text": "确认"})
+        self.assertIn("没有待确认操作", expired["message"])
+
+    def test_llm_failure_falls_back(self) -> None:
+        router = CommandRouter(self.workspace,
+                               llm=StubLLM(error=RuntimeError("boom")),
+                               now_provider=self.clock)
+        response = router.handle({"text": "随便说点什么"})
+        self.assertTrue(response["ok"])
+        self.assertIn("llm_error", response["result"])
+        self.assertIn("/help", response["message"])
+
+
+class GatewayHttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.server = create_server(self.wb, host="127.0.0.1", port=0,
+                                    token="demo-gateway-token")
+        thread = threading.Thread(target=self.server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def _post(self, payload, headers=None):
+        request = urllib.request.Request(
+            self.base + "/api/bot/command",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", **(headers or {})},
+            method="POST")
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, json.loads(
+                response.read().decode("utf-8"))
+
+    def test_auth_and_command(self) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post({"text": "/status"})
+        self.assertEqual(ctx.exception.code, 401)
+
+        status, payload = self._post(
+            {"text": "/status"},
+            {"Authorization": "Bearer demo-gateway-token"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertIn("2 门", payload["message"])
+
+        status, payload = self._post(
+            {"command": "/today"},
+            {"X-Gateway-Token": "demo-gateway-token"})
+        self.assertTrue(payload["ok"])
+
+        request = urllib.request.Request(self.base + "/health")
+        with urllib.request.urlopen(request, timeout=10) as response:
+            health = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(health["ok"])
+        self.assertTrue(health["auth"])
+
+    def test_bad_requests(self) -> None:
+        request = urllib.request.Request(
+            self.base + "/api/bot/command", data=b"not-json",
+            headers={"Authorization": "Bearer demo-gateway-token",
+                     "Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
+
+        request = urllib.request.Request(self.base + "/nope")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_cli_direct_command(self) -> None:
+        cp = subprocess.run(
+            [sys.executable, "-m", "src.gateway", "--data-dir", str(self.wb),
+             "--cmd", "/status", "--json"],
+            cwd=str(ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        payload = json.loads(cp.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn("2 门", payload["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

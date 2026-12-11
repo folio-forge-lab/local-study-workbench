@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "20260913080000-demo00000001",
+      "target": "demo-channel",
+      "content": "【演示】今日复习提醒：calculus-1 · ε-δ 定义与夹逼定理。",
+      "file_path": "",
+      "image_path": "",
+      "fallback_text": "",
+      "priority": "digest",
+      "webhook_sent_at": "",
+      "webhook_type": "",
+      "webhook_error": "",
+      "timestamp": "2026-09-13 08:00:00",
+      "status": "sent",
+      "attempts": 1,
+      "sent_at": "2026-09-13 08:00:05",
+      "last_error": "",
+      "last_cause": "",
+      "origin": "demo",
+      "tag": "Demo_Brief",
+      "key": "demo:brief:2026-09-13",
+      "sender_opts": {},
+      "updated": "",
+      "reused": false,
+      "archived": false,
+      "archived_at": "",
+      "archive_reason": ""
+    },
+    {
+      "id": "20260921090000-demo00000002",
+      "target": "demo-channel",
+      "content": "【演示】待发送：Problem Set 2 将于 2026-09-28 23:59 截止。",
+      "file_path": "",
+      "image_path": "",
+      "fallback_text": "",
+      "priority": "urgent",
+      "webhook_sent_at": "",
+      "webhook_type": "",
+      "webhook_error": "",
+      "timestamp": "2026-09-21 09:00:00",
+      "status": "pending",
+      "attempts": 0,
+      "sent_at": null,
+      "last_error": "",
+      "last_cause": "",
+      "origin": "demo",
+      "tag": "Demo_Reminder",
+      "key": "",
+      "sender_opts": {
+        "timeout": 30
+      },
+      "updated": "",
+      "reused": false,
+      "archived": false,
+      "archived_at": "",
+      "archive_reason": ""
+    }
+  ]
+}

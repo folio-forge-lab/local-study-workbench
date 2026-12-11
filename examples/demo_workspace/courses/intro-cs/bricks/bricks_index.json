@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "counts": {
+    "lectures": 2,
+    "bricks": 6
+  },
+  "lectures": [
+    {
+      "lecture_stem": "2026-09-08_bits",
+      "date": "2026-09-08",
+      "bricks_file": "2026-09-08_bits.bricks.json",
+      "brick_count": 3,
+      "bricks": [
+        {
+          "brick_id": "2026-09-08_bits#b001",
+          "kind": "definition",
+          "title": "bit 与 byte"
+        },
+        {
+          "brick_id": "2026-09-08_bits#b002",
+          "kind": "definition",
+          "title": "补码"
+        },
+        {
+          "brick_id": "2026-09-08_bits#b003",
+          "kind": "method",
+          "title": "二进制与十六进制互转"
+        }
+      ]
+    },
+    {
+      "lecture_stem": "2026-09-15_python_lists",
+      "date": "2026-09-15",
+      "bricks_file": "2026-09-15_python_lists.bricks.json",
+      "brick_count": 3,
+      "bricks": [
+        {
+          "brick_id": "2026-09-15_python_lists#b001",
+          "kind": "method",
+          "title": "列表切片的半开区间"
+        },
+        {
+          "brick_id": "2026-09-15_python_lists#b002",
+          "kind": "pitfall",
+          "title": "别名赋值不是拷贝"
+        },
+        {
+          "brick_id": "2026-09-15_python_lists#b003",
+          "kind": "analysis",
+          "title": "append 的均摊复杂度"
+        }
+      ]
+    }
+  ]
+}

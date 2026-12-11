@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "updated_at": "2026-09-15T22:10:00+08:00",
+  "next_id": 4,
+  "questions": [
+    {
+      "question_id": "q-0001",
+      "title": "用 ε-δ 定义证明线性函数的极限",
+      "chapter": "limits",
+      "stem_md": "设 $f(x)=3x+1$。用 ε-δ（epsilon-delta）定义证明：\n\n$$\n\\lim_{x\\to 2} f(x) = 7\n$$",
+      "answer_md": "对任意 $\\varepsilon>0$，取 $\\delta=\\varepsilon/3$。当 $0<|x-2|<\\delta$ 时，\n\n$$|f(x)-7|=|3x-6|=3|x-2|<3\\delta=\\varepsilon$$\n\n故 $\\lim_{x\\to 2} f(x)=7$。",
+      "hints": [
+        "先展开 $|f(x)-7|$，提取 $|x-2|$ 的因子。",
+        "令 $3|x-2|<\\varepsilon$，得到 $|x-2|<\\varepsilon/3$。",
+        "取 $\\delta=\\varepsilon/3$，回代验证量词顺序。"
+      ],
+      "tags": [
+        "limits",
+        "epsilon-delta"
+      ],
+      "brick_ids": [
+        "2026-09-07_limits#b001",
+        "2026-09-07_limits#b004"
+      ],
+      "difficulty": 2,
+      "source": {
+        "kind": "demo",
+        "file": "question_bank.json",
+        "ref": "demo-01"
+      },
+      "created_at": "2026-09-07T22:00:00+08:00",
+      "updated_at": "2026-09-07T22:00:00+08:00"
+    },
+    {
+      "question_id": "q-0002",
+      "title": "用夹逼定理证明振荡序列的极限",
+      "chapter": "limits",
+      "stem_md": "用夹逼定理（squeeze theorem）证明：\n\n$$\n\\lim_{n\\to\\infty} \\frac{\\sin n}{n} = 0\n$$",
+      "answer_md": "由 $-1\\le\\sin n\\le 1$ 且 $n>0$，得\n\n$$-\\frac{1}{n}\\le\\frac{\\sin n}{n}\\le\\frac{1}{n}$$\n\n两端极限均为 0，由夹逼定理得原极限为 0。",
+      "hints": [
+        "利用 $-1\\le\\sin n\\le 1$ 做放缩。",
+        "两边同除以 $n$（注意 $n>0$）。",
+        "两端数列的极限都是 0，直接夹逼。"
+      ],
+      "tags": [
+        "limits",
+        "squeeze"
+      ],
+      "brick_ids": [
+        "2026-09-07_limits#b002"
+      ],
+      "difficulty": 3,
+      "source": {
+        "kind": "demo",
+        "file": "question_bank.json",
+        "ref": "demo-02"
+      },
+      "created_at": "2026-09-07T22:05:00+08:00",
+      "updated_at": "2026-09-07T22:05:00+08:00"
+    },
+    {
+      "question_id": "q-0003",
+      "title": "用导数定义求切线方程",
+      "chapter": "derivatives",
+      "stem_md": "用导数定义求 $f(x)=x^2$ 在 $x=1$ 处的导数，并写出该点处的切线方程。",
+      "answer_md": "差商为 $\\frac{(1+h)^2-1}{h}=2+h$，令 $h\\to 0$ 得 $f'(1)=2$。切线方程：$y=2x-1$。",
+      "hints": [
+        "写出差商 $\\frac{f(1+h)-f(1)}{h}$。",
+        "分子展开并化简。",
+        "令 $h\\to 0$ 得斜率，再用点斜式写切线。"
+      ],
+      "tags": [
+        "derivatives",
+        "tangent"
+      ],
+      "brick_ids": [
+        "2026-09-14_derivatives#b001"
+      ],
+      "difficulty": 1,
+      "source": {
+        "kind": "demo",
+        "file": "question_bank.json",
+        "ref": "demo-03"
+      },
+      "created_at": "2026-09-14T22:00:00+08:00",
+      "updated_at": "2026-09-14T22:00:00+08:00"
+    }
+  ]
+}

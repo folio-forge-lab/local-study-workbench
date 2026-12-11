@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0",
+  "source_file": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算.md",
+  "lecture_stem": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算",
+  "date": "2026-09-10",
+  "brick_count": 2,
+  "bricks": [
+    {
+      "brick_id": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算#b001",
+      "lecture_stem": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算",
+      "date": "2026-09-10",
+      "section": "1. 常见套路",
+      "kind": "method",
+      "title": "极限计算四步流程",
+      "body_md": "代入 → 判型 → 变形（有理化/通分/等价无穷小）→ 复验。",
+      "body_tex": "代入 → 判型 → 变形 → 复验。",
+      "kp_hints": [
+        "极限计算"
+      ],
+      "video_ref": {
+        "original_name": "demo_recitation_calc_r01.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "calculus-1",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": [
+        {
+          "label": "加减结构",
+          "sample_note": "等价无穷小替换出现在加减法中",
+          "guard_tip": "先通分或提取公因子，再替换。"
+        }
+      ]
+    },
+    {
+      "brick_id": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算#b002",
+      "lecture_stem": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算",
+      "date": "2026-09-10",
+      "section": "3. 易错提醒",
+      "kind": "pitfall",
+      "title": "等价无穷小的适用边界",
+      "body_md": "等价无穷小替换只适用于乘除结构，加减结构直接替换可能改变极限。",
+      "body_tex": "等价无穷小替换只适用于乘除结构。",
+      "kp_hints": [
+        "等价无穷小",
+        "极限计算"
+      ],
+      "video_ref": {
+        "original_name": "demo_recitation_calc_r01.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "calculus-1",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    }
+  ]
+}

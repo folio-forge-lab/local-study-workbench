@@ -1,0 +1,41 @@
+\documentclass[9pt,a4paper]{ctexart}
+\usepackage[margin=1.15cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{multicol}
+\usepackage{enumitem}
+\usepackage{listings}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1pt plus 0.5pt}
+\setlength{\columnsep}{0.5cm}
+\setlength{\columnseprule}{0.25pt}
+\setlength{\abovedisplayskip}{2pt plus 1pt}
+\setlength{\belowdisplayskip}{2pt plus 1pt}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,frame=none}
+\begin{document}
+\begin{center}
+{\Large\bfseries Calculus I (Demo) · 薄弱点汇编}\\[2pt]
+{\scriptsize 生成 2026-12-11T21:19:29+08:00 · 薄弱砖块 4 块}
+\end{center}
+\smallskip
+\begin{multicols}{2}
+\raggedcolumns
+{\small\bfseries 2026-09-07 · 2026-09-07\_limits}\par\medskip
+\textbf{夹逼定理}\hfill{\scriptsize 定理 · 未评}\par
+若 $g(x)\le f(x)\le h(x)$ 且两端极限同为 $L$，则 $f(x)\to L$。
+\smallskip
+\textbf{左右极限都存在但不等时极限不存在}\hfill{\scriptsize 易错 · 红}\par
+若左右极限不等，则双侧极限不存在。
+\smallskip
+{\small\bfseries 2026-09-14 · 2026-09-14\_derivatives}\par\medskip
+\textbf{差商与导数}\hfill{\scriptsize 定义 · 未评}\par
+$f'(a)=\lim_{h\to 0}\frac{f(a+h)-f(a)}{h}$。
+\smallskip
+
+\columnbreak
+\textbf{链式法则漏乘内层导数}\hfill{\scriptsize 易错 · 黄}\par
+对 $\sin(3x)$ 求导应得 $3\cos(3x)$。
+\smallskip
+
+\end{multicols}
+\end{document}

@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "pipeline": "local_study_core",
+  "pipeline_version": "0.1",
+  "generated_at": "2026-09-15T21:30:00+08:00",
+  "session": {
+    "session_id": "2026-09-15_python_lists",
+    "title": "Python 列表与循环（演示讲义）",
+    "lecture_date": "2026-09-15",
+    "section": "2-1",
+    "domain": "cs",
+    "notes_prefix": "ICS",
+    "media_kind": "video"
+  },
+  "source": {
+    "name": "demo_lecture_lists.mp4",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size_bytes": 1048576,
+    "quarantined": false,
+    "archive_path": ""
+  },
+  "artifacts": {
+    "notes_markdown": {
+      "path": "lists.md",
+      "sha256": "a72b1110f05808f49883344d472f367f64f73d2c29d57f757505f7fcc97e0448",
+      "size_bytes": 474
+    },
+    "notes_tex": {
+      "path": "lists.tex",
+      "sha256": "95afd695b1f3711d0237d2bd7a29b7cf46da5ca79c0be00c258f741e18e7f5b7",
+      "size_bytes": 392
+    },
+    "notes_pdf": null,
+    "tasks_json": {
+      "path": "tasks.json",
+      "sha256": "589f1a7193fbb7ab347311d5bb2186f93b9b367894de6d7fe8e02bb70bed9ca1",
+      "size_bytes": 306
+    },
+    "tasks_markdown": null
+  },
+  "compile": {
+    "status": "skipped",
+    "pdf_present": false,
+    "pdf_bytes": 0,
+    "rounds": 0,
+    "log_fatal": false,
+    "warnings": []
+  },
+  "tasks": {
+    "count": 1,
+    "categories": {
+      "lab": 1
+    },
+    "with_due_date": 1
+  },
+  "files": {
+    "lists.md": {
+      "sha256": "a72b1110f05808f49883344d472f367f64f73d2c29d57f757505f7fcc97e0448",
+      "size_bytes": 474
+    },
+    "lists.tex": {
+      "sha256": "95afd695b1f3711d0237d2bd7a29b7cf46da5ca79c0be00c258f741e18e7f5b7",
+      "size_bytes": 392
+    },
+    "tasks.json": {
+      "sha256": "589f1a7193fbb7ab347311d5bb2186f93b9b367894de6d7fe8e02bb70bed9ca1",
+      "size_bytes": 306
+    }
+  }
+}

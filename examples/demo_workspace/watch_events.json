@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-21T09:00:00+08:00",
+  "events": [
+    {
+      "event_id": "evt-demo-0001",
+      "target": "Demo Course Notices",
+      "course": "calculus-1",
+      "title": "Problem Set 2 released (Demo)",
+      "url": "https://example.edu/notices/calculus-1/ps2",
+      "summary": "Problem Set 2 已发布，截止 2026-09-28 23:59。",
+      "published_at": "2026-09-21",
+      "detected_at": "2026-09-21 09:00:00",
+      "status": "confirmed",
+      "matched_keywords": [
+        "deadline"
+      ],
+      "ddl_id": 2,
+      "due": "2026-09-28 23:59",
+      "source_type": "html_selector"
+    },
+    {
+      "event_id": "evt-demo-0002",
+      "target": "Demo Course Notices",
+      "course": "intro-cs",
+      "title": "Midterm room announced (Demo)",
+      "url": "https://example.edu/notices/intro-cs/midterm",
+      "summary": "期中测验地点公布：Demo Hall 101。",
+      "published_at": "2026-09-18",
+      "detected_at": "2026-09-18 18:30:00",
+      "status": "new",
+      "matched_keywords": [
+        "exam"
+      ],
+      "ddl_id": null,
+      "due": "2026-10-20 10:00",
+      "source_type": "html_selector"
+    }
+  ]
+}

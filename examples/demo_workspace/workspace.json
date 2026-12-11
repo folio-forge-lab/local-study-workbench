@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "workspace_name": "demo-study-workspace",
+  "timezone": "Asia/Shanghai",
+  "layout": "courses/<course_slug>",
+  "upstream_policy": "read_only",
+  "sync_dir": "",
+  "llm": {
+    "enabled": false,
+    "command": [],
+    "timeout": 60
+  },
+  "notifier": {
+    "default": "webhook",
+    "timeout_sec": 10,
+    "channels": {
+      "webhook": {
+        "enabled": false,
+        "url": ""
+      },
+      "bark": {
+        "enabled": false,
+        "base_url": "https://api.day.app",
+        "key": ""
+      },
+      "telegram": {
+        "enabled": false,
+        "api_base": "https://api.telegram.org",
+        "chat_id": ""
+      },
+      "smtp": {
+        "enabled": false,
+        "port": 465,
+        "to": []
+      }
+    }
+  },
+  "calendar": {
+    "out": "calendar.ics",
+    "sync_path": "",
+    "gist": {
+      "enabled": false,
+      "gist_id": "",
+      "filename": "study_calendar.ics"
+    }
+  },
+  "brief": {
+    "weather_command": [],
+    "recent_events": 5
+  },
+  "created_at": "2026-09-01T09:00:00+08:00",
+  "updated_at": "2026-09-21T09:00:00+08:00"
+}

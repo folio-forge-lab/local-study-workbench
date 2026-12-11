@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "display_name": "Introduction to Computer Science (Demo)",
+  "domain": "cs",
+  "prefix": "ICS",
+  "semester": "2026-fall",
+  "sources": [
+    {
+      "source_id": "ics-lecture",
+      "kind": "lecture",
+      "layout": "core_output",
+      "root": "../demo_upstream/core_output",
+      "prefix": "ICS",
+      "file_glob": "*.md",
+      "enabled": true
+    }
+  ],
+  "textbook": {
+    "title": "Bits, Bytes and Beyond (Demo)",
+    "page_offset": 0
+  },
+  "exam": {
+    "date": "2027-01-12",
+    "kind": "final"
+  },
+  "created_at": "2026-09-01T09:00:00+08:00",
+  "updated_at": "2026-09-15T21:00:00+08:00"
+}

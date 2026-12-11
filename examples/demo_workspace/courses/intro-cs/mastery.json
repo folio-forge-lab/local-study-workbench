@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-09-15T22:00:00+08:00",
+  "bricks": {
+    "2026-09-08_bits#b002": {
+      "status": "yellow",
+      "lookup_count": 2,
+      "wrong_count": 1,
+      "updated_at": "2026-09-15T21:20:00+08:00",
+      "course_id": "DEMO-ICS",
+      "interval_days": 2.0,
+      "ease_factor": 2.4,
+      "reps": 1,
+      "due_at": "2026-09-17",
+      "last_reviewed_at": "2026-09-15T21:20:00+08:00"
+    },
+    "2026-09-15_python_lists#b002": {
+      "status": "red",
+      "lookup_count": 1,
+      "wrong_count": 1,
+      "updated_at": "2026-09-15T21:45:00+08:00",
+      "course_id": "DEMO-ICS",
+      "interval_days": 1.0,
+      "ease_factor": 2.3,
+      "reps": 0,
+      "due_at": "2026-09-16",
+      "last_reviewed_at": "2026-09-15T21:45:00+08:00"
+    }
+  }
+}

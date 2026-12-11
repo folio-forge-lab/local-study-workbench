@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "updated_at": "2026-09-15T22:10:00+08:00",
+  "items": [
+    {
+      "question_id": "q-0004",
+      "wrong_count": 1,
+      "last_wrong_at": "2026-09-15 21:35",
+      "due_at": "2026-09-18",
+      "status": "yellow",
+      "note": "浅拷贝与深拷贝混淆。"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "session_id": "2026-09-08_bits",
+  "tasks": [
+    {
+      "id": "ics-2026-09-08-t1",
+      "category": "lab",
+      "title": "完成演示实验 1：进制转换（虚构）",
+      "due_date": "2026-09-15",
+      "note": "完全虚构的演示任务。"
+    }
+  ]
+}

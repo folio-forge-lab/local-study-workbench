@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "source_file": "bits.md",
+  "lecture_stem": "2026-09-08_bits",
+  "date": "2026-09-08",
+  "brick_count": 3,
+  "bricks": [
+    {
+      "brick_id": "2026-09-08_bits#b001",
+      "lecture_stem": "2026-09-08_bits",
+      "date": "2026-09-08",
+      "section": "1. 二进制回顾",
+      "kind": "definition",
+      "title": "bit 与 byte",
+      "body_md": "一个 bit 只有 0 / 1 两种状态；8 个 bit 组成 1 个 byte。",
+      "body_tex": "8 个 bit 组成 1 个 byte。",
+      "kp_hints": [
+        "二进制与字节"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_bits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    },
+    {
+      "brick_id": "2026-09-08_bits#b002",
+      "lecture_stem": "2026-09-08_bits",
+      "date": "2026-09-08",
+      "section": "2. 补码",
+      "kind": "definition",
+      "title": "补码",
+      "body_md": "负数用补码表示：按位取反再加一。它让加减法可以共用同一套电路。",
+      "body_tex": "补码 = 取反加一。",
+      "kp_hints": [
+        "补码"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_bits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": [
+        {
+          "label": "最小负数",
+          "sample_note": "8 位补码的 -128 没有对应的正数",
+          "guard_tip": "取反加一时注意溢出边界。"
+        }
+      ]
+    },
+    {
+      "brick_id": "2026-09-08_bits#b003",
+      "lecture_stem": "2026-09-08_bits",
+      "date": "2026-09-08",
+      "section": "3. 十六进制",
+      "kind": "method",
+      "title": "二进制与十六进制互转",
+      "body_md": "每 4 个 bit 对应 1 个十六进制位；字节 `0xA5` 即二进制 `1010 0101`。",
+      "body_tex": "0xA5 = 1010 0101。",
+      "kp_hints": [
+        "十六进制"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_bits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Introduction to Computer Science (Demo)",
+        "course_id": "DEMO-ICS"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    }
+  ]
+}

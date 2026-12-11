@@ -1,0 +1,98 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "textbook_page_offset": 0,
+  "offset_formula": "printed_page = physical_page + 0",
+  "sources": {
+    "textbook": {
+      "kind": "textbook",
+      "path": "textbook.pdf",
+      "title": "Bits, Bytes and Beyond (Demo)",
+      "page_offset": 0
+    },
+    "bindings": [
+      {
+        "source_id": "ics-lecture",
+        "kind": "lecture",
+        "layout": "core_output",
+        "prefix": "ICS",
+        "file_glob": "*.md"
+      }
+    ]
+  },
+  "by_kp_id": {
+    "kp-ics-bits-01": {
+      "kp_id": "kp-ics-bits-01",
+      "name": "二进制与字节",
+      "exam_priority": 1,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 5,
+          "physical_page_end": 7,
+          "printed_page_start": 5,
+          "printed_page_end": 7,
+          "page_offset": 0
+        },
+        {
+          "source_id": "ics-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-08_bits",
+          "notes_markdown": "ICS/2026-09-08_bits/bits.md"
+        }
+      ]
+    },
+    "kp-ics-bits-02": {
+      "kp_id": "kp-ics-bits-02",
+      "name": "补码",
+      "exam_priority": 1,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 8,
+          "physical_page_end": 10,
+          "printed_page_start": 8,
+          "printed_page_end": 10,
+          "page_offset": 0
+        },
+        {
+          "source_id": "ics-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-08_bits",
+          "notes_markdown": "ICS/2026-09-08_bits/bits.md"
+        }
+      ]
+    },
+    "kp-ics-lists-01": {
+      "kp_id": "kp-ics-lists-01",
+      "name": "列表切片与拷贝",
+      "exam_priority": 2,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 21,
+          "physical_page_end": 23,
+          "printed_page_start": 21,
+          "printed_page_end": 23,
+          "page_offset": 0
+        },
+        {
+          "source_id": "ics-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-15_python_lists",
+          "notes_markdown": "ICS/2026-09-15_python_lists/lists.md"
+        }
+      ]
+    }
+  },
+  "coverage_summary": {
+    "total_kps": 3,
+    "with_textbook": 3,
+    "with_lecture": 3,
+    "with_recitation": 0
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "source_file": "derivatives.md",
+  "lecture_stem": "2026-09-14_derivatives",
+  "date": "2026-09-14",
+  "brick_count": 3,
+  "bricks": [
+    {
+      "brick_id": "2026-09-14_derivatives#b001",
+      "lecture_stem": "2026-09-14_derivatives",
+      "date": "2026-09-14",
+      "section": "1. 导数定义",
+      "kind": "definition",
+      "title": "差商与导数",
+      "body_md": "$f'(a)=\\lim_{h\\to 0}\\dfrac{f(a+h)-f(a)}{h}$，几何意义是切线斜率。",
+      "body_tex": "$f'(a)=\\lim_{h\\to 0}\\frac{f(a+h)-f(a)}{h}$。",
+      "kp_hints": [
+        "导数定义"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_derivatives.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    },
+    {
+      "brick_id": "2026-09-14_derivatives#b002",
+      "lecture_stem": "2026-09-14_derivatives",
+      "date": "2026-09-14",
+      "section": "3. 链式法则易错点",
+      "kind": "pitfall",
+      "title": "链式法则漏乘内层导数",
+      "body_md": "对 $\\sin(3x)$ 求导应得 $3\\cos(3x)$。链式法则的外层导数里要代回内层函数，并乘以内层导数。",
+      "body_tex": "对 $\\sin(3x)$ 求导应得 $3\\cos(3x)$。",
+      "kp_hints": [
+        "链式法则"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_derivatives.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": [
+        {
+          "label": "多层复合",
+          "sample_note": "$\\sin(\\cos(3x))$",
+          "guard_tip": "由外向内逐层求导并全部相乘。"
+        }
+      ]
+    },
+    {
+      "brick_id": "2026-09-14_derivatives#b003",
+      "lecture_stem": "2026-09-14_derivatives",
+      "date": "2026-09-14",
+      "section": "2. 求导法则",
+      "kind": "theorem",
+      "title": "中值定理",
+      "body_md": "若 $f$ 在 $[a,b]$ 连续、在 $(a,b)$ 可导，则存在 $\\xi\\in(a,b)$ 使 $f'(\\xi)=\\dfrac{f(b)-f(a)}{b-a}$。",
+      "body_tex": "存在 $\\xi\\in(a,b)$ 使 $f'(\\xi)=\\frac{f(b)-f(a)}{b-a}$。",
+      "kp_hints": [
+        "中值定理"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_derivatives.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    }
+  ]
+}

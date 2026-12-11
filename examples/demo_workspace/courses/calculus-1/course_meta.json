@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "display_name": "Calculus I (Demo)",
+  "domain": "math",
+  "prefix": "CALC",
+  "semester": "2026-fall",
+  "sources": [
+    {
+      "source_id": "calc-lecture",
+      "kind": "lecture",
+      "layout": "core_output",
+      "root": "../demo_upstream/core_output",
+      "prefix": "CALC",
+      "file_glob": "*.md",
+      "enabled": true
+    },
+    {
+      "source_id": "calc-recitation",
+      "kind": "recitation",
+      "layout": "flat_dir",
+      "root": "../demo_upstream/recitation_notes",
+      "prefix": "",
+      "file_glob": "*.md",
+      "enabled": true
+    }
+  ],
+  "textbook": {
+    "title": "Calculus Made Fictional (Demo)",
+    "page_offset": 12
+  },
+  "exam": {
+    "date": "2027-01-08",
+    "kind": "final"
+  },
+  "created_at": "2026-09-01T09:00:00+08:00",
+  "updated_at": "2026-09-15T21:00:00+08:00"
+}

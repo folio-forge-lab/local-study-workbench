@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "session_id": "2026-09-15_python_lists",
+  "tasks": [
+    {
+      "id": "ics-2026-09-15-t1",
+      "category": "lab",
+      "title": "完成演示实验 2：列表去重（虚构）",
+      "due_date": "2026-09-22",
+      "note": "完全虚构的演示任务。"
+    }
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0",
+  "source_file": "limits.md",
+  "lecture_stem": "2026-09-07_limits",
+  "date": "2026-09-07",
+  "brick_count": 4,
+  "bricks": [
+    {
+      "brick_id": "2026-09-07_limits#b001",
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "section": "2. ε-δ 定义",
+      "kind": "definition",
+      "title": "ε-δ 极限定义的三个量词",
+      "body_md": "对任意 $\\varepsilon>0$，存在 $\\delta>0$，使得当 $0<|x-a|<\\delta$ 时恒有 $|f(x)-L|<\\varepsilon$。注意量词顺序：ε 在前、δ 依赖 ε。",
+      "body_tex": "对任意 $\\varepsilon>0$，存在 $\\delta>0$，使得当 $0<|x-a|<\\delta$ 时恒有 $|f(x)-L|<\\varepsilon$。",
+      "kp_hints": [
+        "ε-δ 定义"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_limits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [
+        {
+          "brick_id": "2026-09-07_limits#b004",
+          "title": "用 ε-δ 证明极限的四步模板",
+          "kind": "method",
+          "relation": "extension"
+        }
+      ],
+      "corner_cases": [
+        {
+          "label": "去心邻域",
+          "sample_note": "定义不要求 f 在 a 点有定义",
+          "guard_tip": "放缩时不要顺手代入 x=a。"
+        }
+      ]
+    },
+    {
+      "brick_id": "2026-09-07_limits#b002",
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "section": "3. 夹逼定理",
+      "kind": "theorem",
+      "title": "夹逼定理",
+      "body_md": "若在 $a$ 的某去心邻域内 $g(x)\\le f(x)\\le h(x)$，且 $\\lim_{x\\to a}g(x)=\\lim_{x\\to a}h(x)=L$，则 $\\lim_{x\\to a}f(x)=L$。",
+      "body_tex": "若 $g(x)\\le f(x)\\le h(x)$ 且两端极限同为 $L$，则 $f(x)\\to L$。",
+      "kp_hints": [
+        "夹逼定理"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_limits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": [
+        {
+          "label": "振荡因子",
+          "sample_note": "sin(n) 有界但无极限",
+          "guard_tip": "用有界性放缩，不要假设振荡项本身收敛。"
+        }
+      ]
+    },
+    {
+      "brick_id": "2026-09-07_limits#b003",
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "section": "4. 本讲小结",
+      "kind": "pitfall",
+      "title": "左右极限都存在但不等时极限不存在",
+      "body_md": "若 $\\lim_{x\\to a^-}f(x)\\ne\\lim_{x\\to a^+}f(x)$，则双侧极限不存在。判断分段函数极限时先分别求两侧。",
+      "body_tex": "若左右极限不等，则双侧极限不存在。",
+      "kp_hints": [
+        "极限",
+        "左右极限"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_limits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [],
+      "corner_cases": []
+    },
+    {
+      "brick_id": "2026-09-07_limits#b004",
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "section": "2. ε-δ 定义",
+      "kind": "method",
+      "title": "用 ε-δ 证明极限的四步模板",
+      "body_md": "1. 展开 $|f(x)-L|$ 并提取 $|x-a|$；2. 把其余因子放缩为常数；3. 令放缩结果 $<\\varepsilon$ 解出 $\\delta$；4. 回代验证量词顺序。",
+      "body_tex": "展开 → 放缩 → 解 δ → 回代。",
+      "kp_hints": [
+        "ε-δ 定义"
+      ],
+      "video_ref": {
+        "original_name": "demo_lecture_limits.mp4",
+        "original_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "course": "Calculus I (Demo)",
+        "course_id": "DEMO-CALC"
+      },
+      "related_bricks": [
+        {
+          "brick_id": "2026-09-07_limits#b001",
+          "title": "ε-δ 极限定义的三个量词",
+          "kind": "definition",
+          "relation": "extension"
+        }
+      ],
+      "corner_cases": []
+    }
+  ]
+}

@@ -1,0 +1,832 @@
+# -*- coding: utf-8 -*-
+"""双层指令路由：确定性斜杠命令 + 可选自然语言确认状态机。"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import shlex
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from ..bricks import (
+    daily_sprint,
+    find_brick,
+    mastery_stats,
+    resolve_llm,
+    schedule_review,
+    search_bricks,
+)
+from ..bricks.library import BricksError
+from ..bricks.mastery import normalize_rating
+from ..common.atomic import atomic_write_json
+from ..common.locking import FileLock
+from ..common.workspace import Workspace, WorkspaceError, write_sessions_index
+from ..contracts.models import (
+    ContractError,
+    load_watch_events,
+)
+from ..exam import ExamError, create_paper, reveal_hint
+from ..notifier.queue import NotifierError
+from ..notifier.queue import enqueue as enqueue_notification
+from ..notifier.queue import load_queue, normalize_priority
+from ..planner import (
+    PlannerError,
+    add_ddl,
+    bucketize,
+    complete_ddl,
+    delete_ddl,
+    list_ddls,
+    update_ddl,
+)
+
+CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok"}
+CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了"}
+WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
+                 "brick_mark", "queue_notify"}
+READ_ACTIONS = {"status", "today", "brick_search", "brick_detail",
+                "ddl_list", "mock_paper", "mock_hint", "help"}
+ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
+
+HELP_TEXT = """FolioForge 指令帮助
+/status                         工作区总览
+/today                          今日冲刺拆包 + 24h DDL
+/brick <关键词或 brick_id>       检索砖块
+/brick <brick_id> red|yellow|green  标记掌握度
+/brick mark <课程> <brick_id> <评级>  显式标记
+/mock <课程> [题量]              生成笔试练习卷
+/mock oj <课程> [题量]           生成 OJ 限时练习卷
+/mock hint <课程> <题目ID> [1-3] 展开渐进提示
+/ddl [list] [pending|overdue|24h|7d|all]  DDL 列表
+/ddl add <课程> <截止> <标题…>    新增 DDL
+/ddl update <id> 字段=值 …        更新 DDL
+/ddl done <id>                   标记完成
+/ddl delete <id>                 删除 DDL
+/help                           显示本帮助"""
+
+NL_SYSTEM = (
+    "你是 FolioForge 本地复习工作台的指令解析器。只输出 JSON："
+    "{\"action\":\"...\",\"args\":{...},\"reply\":\"一句话确认\"}。"
+    "可用 action：status, today, brick_search, brick_detail, brick_mark, "
+    "ddl_list, ddl_add, ddl_update, ddl_complete, ddl_delete, mock_paper, "
+    "mock_hint, queue_notify, help, none。"
+    "写入类动作必须给出完整 args；不确定时 action=none。不要输出其他文字。")
+
+
+class GatewayError(RuntimeError):
+    pass
+
+
+def _now_default() -> datetime:
+    return datetime.now()
+
+
+def _norm_word(text: str) -> str:
+    return re.sub(r"[\s。！!，,.]", "", str(text or "")).casefold()
+
+
+def _split_args(text: str) -> list[str]:
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return text.split()
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+class CommandRouter:
+    def __init__(self, workspace: Workspace, *, llm=None,
+                 now_provider: Callable[[], datetime] | None = None,
+                 confirmation_ttl_sec: int = 60) -> None:
+        self.workspace = workspace
+        self.llm = resolve_llm(workspace) if llm is None else llm
+        self.now_provider = now_provider or _now_default
+        self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
+
+    # ------------------------------------------------------------------ 入口 ----
+    def handle(self, payload: dict[str, Any] | None) -> dict[str, Any]:
+        payload = payload if isinstance(payload, dict) else {}
+        request_id = str(payload.get("request_id") or "")
+        text = str(payload.get("text") or "").strip()
+        command = str(payload.get("command") or "").strip()
+        args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+
+        if not text and command and not command.startswith("/"):
+            return self._legacy(command, args, request_id)
+        raw = text or (command + (" " + str(args.get("text") or "")
+                                  if args.get("text") else ""))
+        raw = re.sub(r"\s+", " ", raw).strip()
+        if not raw:
+            return self._error("empty_request", "请输入指令，例如 /help", request_id)
+
+        word = _norm_word(raw)
+        if word in CONFIRM_WORDS or word in CANCEL_WORDS:
+            return self._resolve_pending(word in CONFIRM_WORDS, request_id, raw)
+
+        if raw.startswith("/"):
+            return self._slash(raw, request_id)
+
+        if self.llm is None:
+            return self._response(
+                True, raw,
+                "当前未启用自然语言解析（workspace.json 的 llm.enabled=false）。\n"
+                "可直接使用以下斜杠指令：\n" + HELP_TEXT,
+                {"handled": False, "guidance": True}, request_id=request_id)
+
+        return self._natural_language(raw, request_id)
+
+    # ------------------------------------------------------------ 响应构造 ----
+    def _response(self, ok: bool, command: str, message: str,
+                  result: dict[str, Any] | None = None,
+                  error: dict[str, str] | None = None,
+                  warnings: list[str] | None = None,
+                  confirm: dict[str, Any] | None = None,
+                  request_id: str = "") -> dict[str, Any]:
+        return {
+            "ok": bool(ok),
+            "request_id": request_id,
+            "command": command,
+            "message": message,
+            "result": result or {},
+            "error": error,
+            "warnings": warnings or [],
+            "confirm": confirm,
+        }
+
+    def _error(self, code: str, message: str,
+               request_id: str = "") -> dict[str, Any]:
+        return self._response(False, "", message,
+                              {"code": code, "message": message},
+                              error={"code": code, "message": message},
+                              request_id=request_id)
+
+    # ------------------------------------------------------------ 斜杠命令 ----
+    def _slash(self, text: str, request_id: str) -> dict[str, Any]:
+        parts = _split_args(text)
+        name = parts[0][1:].lower() if parts else ""
+        rest = parts[1:]
+        try:
+            if name in ("help", "h", "?"):
+                return self._response(True, text, HELP_TEXT, {"help": True},
+                                      request_id=request_id)
+            if name == "status":
+                return self._pack("status", self._execute("status", {}),
+                                  text, request_id)
+            if name == "today":
+                return self._pack("today", self._execute("today", {}),
+                                  text, request_id)
+            if name == "brick":
+                return self._slash_brick(rest, text, request_id)
+            if name == "mock":
+                return self._slash_mock(rest, text, request_id)
+            if name == "ddl":
+                return self._slash_ddl(rest, text, request_id)
+            return self._response(
+                False, text, f"未知指令：/{name}\n" + HELP_TEXT,
+                {"code": "unknown_command"},
+                error={"code": "unknown_command", "message": name},
+                request_id=request_id)
+        except (WorkspaceError, BricksError, PlannerError, ContractError,
+                ExamError, NotifierError, ValueError, OSError) as exc:
+            return self._response(
+                False, text, f"指令失败：{exc}", {"code": "command_failed"},
+                error={"code": "command_failed", "message": str(exc)},
+                request_id=request_id)
+
+    def _pack(self, action: str, outcome: tuple, command: str,
+              request_id: str) -> dict[str, Any]:
+        ok, message, result, error = outcome
+        return self._response(ok, command, message, result, error,
+                              request_id=request_id)
+
+    def _slash_brick(self, rest: list[str], text: str,
+                     request_id: str) -> dict[str, Any]:
+        if not rest:
+            return self._response(True, text,
+                                  "用法：/brick <关键词或 brick_id>，"
+                                  "或 /brick <brick_id> red|yellow|green",
+                                  {"usage": True}, request_id=request_id)
+        if rest[0].lower() in ("mark", "set", "rate"):
+            if len(rest) < 4:
+                return self._error("bad_argv",
+                                   "用法：/brick mark <课程> <brick_id> <评级>",
+                                   request_id)
+            outcome = self._execute("brick_mark", {
+                "course": rest[1], "brick_id": rest[2], "rating": rest[3]})
+            return self._pack("brick_mark", outcome, text, request_id)
+        target = rest[0]
+        found = self._find_brick_anywhere(target)
+        if found is not None and len(rest) >= 2 \
+                and normalize_rating(rest[1]) is not None:
+            outcome = self._execute("brick_mark", {
+                "course": found[0].course_slug, "brick_id": target,
+                "rating": rest[1]})
+            return self._pack("brick_mark", outcome, text, request_id)
+        if found is not None:
+            outcome = self._execute("brick_detail", {"brick_id": target})
+        else:
+            outcome = self._execute("brick_search",
+                                    {"query": " ".join(rest)})
+        return self._pack("brick", outcome, text, request_id)
+
+    def _slash_mock(self, rest: list[str], text: str,
+                    request_id: str) -> dict[str, Any]:
+        tokens = list(rest)
+        if tokens and tokens[0].lower() == "hint":
+            if len(tokens) < 3:
+                return self._error(
+                    "bad_argv",
+                    "用法：/mock hint <课程> <题目ID> [1-3]", request_id)
+            level = int(tokens[3]) if len(tokens) > 3 else 1
+            outcome = self._execute("mock_hint", {
+                "course": tokens[1], "question_id": tokens[2],
+                "level": level})
+            return self._pack("mock_hint", outcome, text, request_id)
+        mode = "written"
+        if tokens and tokens[0].lower() == "oj":
+            mode = "oj"
+            tokens = tokens[1:]
+        course = tokens[0] if tokens else ""
+        count = None
+        if len(tokens) > 1:
+            try:
+                count = int(tokens[1])
+            except ValueError:
+                return self._error("bad_argv", "题量必须是整数。", request_id)
+        outcome = self._execute("mock_paper", {
+            "course": course, "count": count, "mode": mode})
+        return self._pack("mock_paper", outcome, text, request_id)
+
+    def _slash_ddl(self, rest: list[str], text: str,
+                   request_id: str) -> dict[str, Any]:
+        if not rest or rest[0].lower() == "list":
+            bucket = rest[1].lower() if len(rest) > 1 else "pending"
+            return self._pack("ddl_list", self._execute(
+                "ddl_list", {"bucket": bucket}), text, request_id)
+        sub = rest[0].lower()
+        if sub == "add":
+            if len(rest) < 4:
+                return self._error(
+                    "bad_argv",
+                    "用法：/ddl add <课程> <截止时间> <标题…>", request_id)
+            course, due = rest[1], rest[2]
+            title = " ".join(rest[3:])
+            return self._pack("ddl_add", self._execute("ddl_add", {
+                "course": course, "title": title, "due": due}), text,
+                request_id)
+        if sub == "update":
+            if len(rest) < 3:
+                return self._error(
+                    "bad_argv", "用法：/ddl update <id> 字段=值 …", request_id)
+            fields: dict[str, Any] = {}
+            for token in rest[2:]:
+                if "=" not in token:
+                    return self._error(
+                        "bad_argv", f"字段写法应为 key=value：{token}",
+                        request_id)
+                key, value = token.split("=", 1)
+                fields[key.strip()] = value.strip()
+            return self._pack("ddl_update", self._execute(
+                "ddl_update", {"id": rest[1], **fields}), text, request_id)
+        if sub in ("done", "complete", "finish"):
+            if len(rest) < 2:
+                return self._error("bad_argv", "用法：/ddl done <id>", request_id)
+            return self._pack("ddl_complete", self._execute(
+                "ddl_complete", {"id": rest[1]}), text, request_id)
+        if sub in ("delete", "del", "rm"):
+            if len(rest) < 2:
+                return self._error("bad_argv", "用法：/ddl delete <id>",
+                                   request_id)
+            return self._pack("ddl_delete", self._execute(
+                "ddl_delete", {"id": rest[1]}), text, request_id)
+        return self._error("bad_argv", "用法：/ddl [list|add|update|done|delete]",
+                           request_id)
+
+    # ------------------------------------------------------------ 动作执行 ----
+    def _execute(self, action: str, args: dict[str, Any]
+                 ) -> tuple[bool, str, dict[str, Any], dict[str, str] | None]:
+        try:
+            if action == "status":
+                return self._status()
+            if action == "today":
+                return self._today()
+            if action == "brick_search":
+                return self._brick_search(args)
+            if action == "brick_detail":
+                return self._brick_detail(args)
+            if action == "brick_mark":
+                return self._brick_mark(args)
+            if action == "mock_paper":
+                return self._mock_paper(args)
+            if action == "mock_hint":
+                return self._mock_hint(args)
+            if action == "ddl_list":
+                return self._ddl_list(args)
+            if action == "ddl_add":
+                return self._ddl_add(args)
+            if action == "ddl_update":
+                return self._ddl_update(args)
+            if action == "ddl_complete":
+                return self._ddl_complete(args)
+            if action == "ddl_delete":
+                return self._ddl_delete(args)
+            if action == "queue_notify":
+                return self._queue_notify(args)
+            if action == "help":
+                return True, HELP_TEXT, {"help": True}, None
+        except (WorkspaceError, BricksError, PlannerError, ContractError,
+                ExamError, NotifierError, ValueError, OSError) as exc:
+            return False, f"操作失败：{exc}", {"code": "action_failed"}, {
+                "code": "action_failed", "message": str(exc)}
+        return False, f"不支持的动作：{action}", {"code": "unsupported_action"}, {
+            "code": "unsupported_action", "message": action}
+
+    def _status(self) -> tuple[bool, str, dict[str, Any], None]:
+        now = self.now_provider()
+        courses = []
+        totals = {"bricks": 0, "red": 0, "yellow": 0, "green": 0,
+                  "unrated": 0}
+        for binding in self.workspace.courses:
+            stats = mastery_stats(self.workspace.course_dir(binding.course_slug))
+            counts = stats.get("counts") or {}
+            courses.append({
+                "slug": binding.course_slug,
+                "name": binding.display_name or binding.course_slug,
+                "bricks": int(stats.get("total") or 0),
+                "counts": counts,
+            })
+            totals["bricks"] += int(stats.get("total") or 0)
+            for key in ("red", "yellow", "green", "unrated"):
+                totals[key] += int(counts.get(key) or 0)
+        buckets = bucketize(self.workspace.root / "ddls.json", now)
+        queue = load_queue(self.workspace.root)["items"]
+        events_path = self.workspace.root / "watch_events.json"
+        events_count = 0
+        if events_path.is_file():
+            try:
+                events_count = len(load_watch_events(events_path))
+            except ContractError:
+                events_count = 0
+        notify = {
+            "queued": sum(1 for item in queue if item.get("status") == "queued"),
+            "pending": sum(1 for item in queue if item.get("status") == "pending"),
+            "sent": sum(1 for item in queue if item.get("status") == "sent"),
+        }
+        result = {
+            "courses": courses,
+            "bricks": totals,
+            "ddls": {
+                "overdue": len(buckets["overdue"]),
+                "within_24h": len(buckets["within_24h"]),
+                "within_7d": len(buckets["within_7d"]),
+            },
+            "events": events_count,
+            "notify": notify,
+        }
+        message = "\n".join([
+            "FolioForge 状态",
+            f"- 课程：{len(courses)} 门 / 砖块 {totals['bricks']} 块"
+            f"（红 {totals['red']} / 黄 {totals['yellow']} / 绿 {totals['green']}"
+            f" / 未评 {totals['unrated']}）",
+            f"- DDL：逾期 {len(buckets['overdue'])} / 24h 内 "
+            f"{len(buckets['within_24h'])} / 7 天内 {len(buckets['within_7d'])}",
+            f"- 通知队列：待发 {notify['queued']} / 待确认 {notify['pending']}",
+            f"- 监控事件：{events_count} 条",
+        ])
+        return True, message, result, None
+
+    def _today(self) -> tuple[bool, str, dict[str, Any], None]:
+        now = self.now_provider()
+        courses = []
+        lines = ["今日冲刺"]
+        for binding in self.workspace.courses:
+            sprint = daily_sprint(
+                self.workspace.course_dir(binding.course_slug), limit=3,
+                now=now)
+            items = sprint.get("items") or []
+            courses.append({
+                "slug": binding.course_slug,
+                "name": binding.display_name or binding.course_slug,
+                "counts": sprint.get("mastery_counts") or {},
+                "items": items,
+                "warning": sprint.get("warning", ""),
+            })
+            if items:
+                lines.append(
+                    f"- {binding.display_name or binding.course_slug}："
+                    + "、".join(item.get("title") or item.get("brick_id")
+                               for item in items))
+            else:
+                lines.append(
+                    f"- {binding.display_name or binding.course_slug}："
+                    + (sprint.get("warning") or "今天没有到期砖块"))
+        buckets = bucketize(self.workspace.root / "ddls.json", now)
+        soon = buckets["overdue"] + buckets["within_24h"]
+        if soon:
+            lines.append("临近 DDL：")
+            for item in soon[:5]:
+                lines.append(f"  #{item.get('id')} {item.get('title')} · "
+                             f"{item.get('due')}")
+        return True, "\n".join(lines), {
+            "courses": courses,
+            "ddls": {"overdue": len(buckets["overdue"]),
+                     "within_24h": len(buckets["within_24h"])},
+        }, None
+
+    def _course_rows(self) -> list[tuple[Any, Path]]:
+        return [(binding, self.workspace.course_dir(binding.course_slug))
+                for binding in self.workspace.courses]
+
+    def _resolve_course(self, ref: Any):
+        rows = self.workspace.courses
+        if not rows:
+            raise ValueError("工作区没有注册课程。")
+        text = str(ref or "").strip().casefold()
+        if not text:
+            if len(rows) == 1:
+                return rows[0]
+            raise ValueError("请指定课程：" + "、".join(
+                binding.course_slug for binding in rows))
+        for binding in rows:
+            if text in (binding.course_slug.casefold(),
+                        binding.display_name.casefold()):
+                return binding
+        raise ValueError(f"未找到课程：{ref}")
+
+    def _find_brick_anywhere(self, brick_id: str):
+        for binding, course_dir in self._course_rows():
+            try:
+                if find_brick(course_dir, brick_id) is not None:
+                    return binding, course_dir
+            except BricksError:
+                continue
+        return None
+
+    def _brick_search(self, args: dict[str, Any]
+                      ) -> tuple[bool, str, dict[str, Any], None]:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return False, "请提供检索关键词。", {"code": "empty_query"}, None
+        kind = str(args.get("kind") or "")
+        hits: list[dict[str, Any]] = []
+        for binding, course_dir in self._course_rows():
+            try:
+                for hit in search_bricks(course_dir, query, kind=kind, limit=5):
+                    hit["course"] = binding.course_slug
+                    hello = binding.display_name or binding.course_slug
+                    hit["course_name"] = hello
+                    hits.append(hit)
+            except BricksError:
+                continue
+        if not hits:
+            return True, f"没有找到与「{query}」相关的砖块。", {"hits": []}, None
+        hits.sort(key=lambda item: (-float(item.get("score") or 0),
+                                    item["course"], item["brick_id"]))
+        hits = hits[:8]
+        lines = [f"检索「{query}」：{len(hits)} 条"]
+        for hit in hits:
+            lines.append(f"- {hit['brick_id']} · {hit['title']}"
+                         f"（{hit['course']}）")
+        return True, "\n".join(lines), {"hits": hits}, None
+
+    def _brick_detail(self, args: dict[str, Any]
+                      ) -> tuple[bool, str, dict[str, Any], None]:
+        brick_id = str(args.get("brick_id") or args.get("query") or "").strip()
+        found = self._find_brick_anywhere(brick_id)
+        if found is None:
+            return False, f"未找到砖块：{brick_id}", {"code": "not_found"}, None
+        binding, course_dir = found
+        brick = find_brick(course_dir, brick_id)
+        lines = [
+            f"{brick.get('title')} · {brick.get('kind')}",
+            f"来源：{binding.course_slug} / {brick.get('lecture_stem')}"
+            f" / {brick.get('section')}",
+            "",
+            str(brick.get("body_md") or "")[:800],
+        ]
+        return True, "\n".join(lines), {
+            "course": binding.course_slug, "brick": brick}, None
+
+    def _brick_mark(self, args: dict[str, Any]
+                    ) -> tuple[bool, str, dict[str, Any], None]:
+        binding = self._resolve_course(args.get("course"))
+        brick_id = str(args.get("brick_id") or "").strip()
+        rating = normalize_rating(args.get("rating"))
+        if not brick_id:
+            return False, "brick_id 不能为空。", {"code": "bad_argv"}, None
+        if rating is None:
+            return False, "评级只支持 red/yellow/green 或 忘/模糊/会。", {
+                "code": "bad_rating"}, None
+        record = schedule_review(
+            self.workspace.paths(binding.course_slug)["mastery"], brick_id,
+            rating, course_id=binding.course_slug, now=self.now_provider())
+        return True, (f"已标记 {brick_id} -> {record.get('status')}"
+                      f"（下次复习 {record.get('next_review_at')}）"), {
+            "record": record}, None
+
+    def _mock_paper(self, args: dict[str, Any]
+                    ) -> tuple[bool, str, dict[str, Any], None]:
+        binding = self._resolve_course(args.get("course"))
+        mode = str(args.get("mode") or "written").lower()
+        if mode not in ("written", "oj"):
+            return False, "模式只支持 written / oj。", {"code": "bad_mode"}, None
+        count = args.get("count")
+        try:
+            limit = int(count) if count else None
+        except (TypeError, ValueError):
+            return False, "题量必须是整数。", {"code": "bad_count"}, None
+        result = create_paper(
+            self.workspace.course_dir(binding.course_slug),
+            binding.course_slug, limit=limit, mode=mode,
+            duration_min=args.get("duration"), seed=args.get("seed"))
+        paper = result["paper"]
+        lines = [f"已生成{('OJ 限时' if mode == 'oj' else '笔试')}练习："
+                 f"{paper['exam_id']}",
+                 f"限时 {paper['duration_min']} 分钟 · "
+                 f"{paper['counts']['questions']} 题 / "
+                 f"{paper['counts']['points_total']} 分"]
+        for index, question in enumerate(paper["questions"], 1):
+            lines.append(f"{index}. {question['title']}（{question['points']} 分）")
+        return True, "\n".join(lines), {
+            "course": binding.course_slug, "paper": paper,
+            "paths": result["paths"]}, None
+
+    def _mock_hint(self, args: dict[str, Any]
+                   ) -> tuple[bool, str, dict[str, Any], None]:
+        binding = self._resolve_course(args.get("course"))
+        question_id = str(args.get("question_id") or "").strip()
+        try:
+            level = int(args.get("level") or 1)
+        except (TypeError, ValueError):
+            return False, "提示级别必须是 1-3。", {"code": "bad_level"}, None
+        result = reveal_hint(
+            self.workspace.course_dir(binding.course_slug), question_id, level)
+        hint = result.get("hint") or "（该级提示为空）"
+        return True, f"提示 {level}/3：{hint}", {
+            "course": binding.course_slug, **result}, None
+
+    def _ddl_list(self, args: dict[str, Any]
+                  ) -> tuple[bool, str, dict[str, Any], None]:
+        bucket = str(args.get("bucket") or "pending").lower()
+        items = list_ddls(self.workspace.root / "ddls.json", bucket=bucket,
+                          now=self.now_provider())
+        lines = [f"DDL（{bucket}）：{len(items)} 条"]
+        for item in items[:15]:
+            lines.append(f"- #{item['id']} [{item['status']}] "
+                         f"{item['title']} · {item['due']}")
+        return True, "\n".join(lines), {"bucket": bucket, "items": items}, None
+
+    def _ddl_add(self, args: dict[str, Any]
+                 ) -> tuple[bool, str, dict[str, Any], None]:
+        title = str(args.get("title") or "").strip()
+        due = str(args.get("due") or "").strip()
+        if not title or not due:
+            return False, "新增 DDL 需要 title 与 due。", {"code": "bad_argv"}, None
+        course = str(args.get("course") or "").strip()
+        item = add_ddl(
+            self.workspace.root / "ddls.json", course=course, title=title,
+            due=due, kind=str(args.get("kind") or ""),
+            place=str(args.get("place") or ""),
+            link=str(args.get("link") or ""),
+            note=str(args.get("note") or ""),
+            source_label=str(args.get("source_label") or "gateway"))
+        return True, f"已新增 DDL #{item['id']}：{item['title']} · {item['due']}", {
+            "item": item}, None
+
+    def _ddl_update(self, args: dict[str, Any]
+                    ) -> tuple[bool, str, dict[str, Any], None]:
+        ddl_id = args.get("id")
+        fields = {key: args[key] for key in (
+            "course", "title", "due", "status", "kind", "place", "link",
+            "note", "source_label", "time_precision")
+            if key in args and args[key] is not None}
+        if not fields:
+            return False, "没有可更新的字段。", {"code": "bad_argv"}, None
+        item = update_ddl(self.workspace.root / "ddls.json", ddl_id, **fields)
+        return True, f"已更新 DDL #{item['id']}", {"item": item}, None
+
+    def _ddl_complete(self, args: dict[str, Any]
+                      ) -> tuple[bool, str, dict[str, Any], None]:
+        item = complete_ddl(
+            self.workspace.root / "ddls.json", args.get("id"),
+            by=str(args.get("by") or "gateway"), now=self.now_provider())
+        return True, (f"已完成 DDL #{item['id']}：{item['title']}"
+                      f"（{item['completed_at']}）"), {"item": item}, None
+
+    def _ddl_delete(self, args: dict[str, Any]
+                    ) -> tuple[bool, str, dict[str, Any], None]:
+        item = delete_ddl(self.workspace.root / "ddls.json", args.get("id"))
+        return True, f"已删除 DDL #{item['id']}：{item['title']}", {
+            "item": item}, None
+
+    def _queue_notify(self, args: dict[str, Any]
+                      ) -> tuple[bool, str, dict[str, Any], None]:
+        content = str(args.get("content") or "").strip()
+        if not content:
+            return False, "通知内容不能为空。", {"code": "bad_argv"}, None
+        result = enqueue_notification(
+            self.workspace.root, content=content,
+            priority=normalize_priority(args.get("priority") or "normal"),
+            target=str(args.get("target") or ""),
+            tag=str(args.get("tag") or ""), key=str(args.get("key") or ""),
+            origin="gateway", title=str(args.get("title") or ""))
+        return True, f"已入队通知：{result['item'].get('id')}", {
+            "queue": result}, None
+
+    # -------------------------------------------------------- 自然语言路由 ----
+    def _natural_language(self, text: str, request_id: str) -> dict[str, Any]:
+        context = {
+            "today": self.now_provider().date().isoformat(),
+            "courses": [{
+                "slug": binding.course_slug,
+                "name": binding.display_name or binding.course_slug,
+            } for binding in self.workspace.courses],
+        }
+        prompt = (f"工作区上下文：{json.dumps(context, ensure_ascii=False)}\n"
+                  f"用户输入：{text}")
+        try:
+            raw = self.llm.complete(prompt, system=NL_SYSTEM)
+            data = self._parse_llm_json(raw)
+        except Exception as exc:  # noqa: BLE001 - LLM 故障降级
+            return self._response(
+                True, text,
+                "自然语言解析不可用，已回退到斜杠指令：\n" + HELP_TEXT,
+                {"handled": False, "llm_error": type(exc).__name__},
+                request_id=request_id)
+        action = str(data.get("action") or "none").strip().lower()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        reply = str(data.get("reply") or "").strip()
+        if action in ("none", "") or action not in ALL_ACTIONS:
+            return self._response(
+                True, text,
+                (reply + "\n\n" if reply else "") + HELP_TEXT,
+                {"handled": False, "intent": action},
+                request_id=request_id)
+        if action in READ_ACTIONS:
+            outcome = self._execute(action, args)
+            response = self._pack(action, outcome, text, request_id)
+            response["intent"] = action
+            return response
+        pending = self._create_pending(action, args, reply)
+        summary = pending.get("summary") or action
+        return self._response(
+            True, text,
+            f"即将执行：{summary}\n回复「确认」在 {self.confirmation_ttl_sec} "
+            "秒内执行，回复「取消」放弃。",
+            {"intent": action, "pending": pending.get("id")},
+            confirm={"id": pending.get("id"), "summary": summary,
+                     "expires_at": pending.get("expires_at")},
+            request_id=request_id)
+
+    @staticmethod
+    def _parse_llm_json(raw: str) -> dict[str, Any]:
+        text = str(raw or "").strip()
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("LLM 输出不是 JSON 对象")
+        data = json.loads(text[start:end + 1])
+        if not isinstance(data, dict):
+            raise ValueError("LLM 输出不是 JSON 对象")
+        return data
+
+    # ------------------------------------------------------------ 待确认 ----
+    def _pending_path(self) -> Path:
+        return self.workspace.root / "state" / "pending_actions.json"
+
+    def _pending_lock(self) -> FileLock:
+        return FileLock(str(self.workspace.root / "state" / ".gateway.lock"),
+                        tag="gateway", timeout=10.0)
+
+    def _load_pending(self) -> dict[str, Any] | None:
+        payload = _read_json(self._pending_path(), {})
+        pending = payload.get("pending") if isinstance(payload, dict) else None
+        if not isinstance(pending, dict) or not pending.get("action"):
+            return None
+        expires = pending.get("expires_at")
+        try:
+            expires_dt = datetime.fromisoformat(str(expires))
+        except ValueError:
+            return None
+        if expires_dt <= self.now_provider():
+            self._clear_pending()
+            return None
+        return pending
+
+    def _save_pending(self, pending: dict[str, Any] | None) -> None:
+        stamp = self.now_provider().isoformat(timespec="seconds")
+        atomic_write_json(self._pending_path(), {
+            "schema_version": "1.0",
+            "updated_at": stamp,
+            "pending": pending,
+        })
+
+    def _clear_pending(self) -> None:
+        try:
+            self._save_pending(None)
+        except OSError:
+            pass
+
+    def _create_pending(self, action: str, args: dict[str, Any],
+                        reply: str) -> dict[str, Any]:
+        now = self.now_provider()
+        summary = reply or self._summarize(action, args)
+        pending = {
+            "id": "act-" + secrets.token_hex(4),
+            "action": action,
+            "args": args,
+            "summary": summary[:160],
+            "created_at": now.isoformat(timespec="seconds"),
+            "expires_at": (now + timedelta(
+                seconds=self.confirmation_ttl_sec)).isoformat(timespec="seconds"),
+        }
+        with self._pending_lock():
+            self._save_pending(pending)
+        return pending
+
+    @staticmethod
+    def _summarize(action: str, args: dict[str, Any]) -> str:
+        if action == "ddl_add":
+            return f"新增 DDL「{args.get('title', '')}」截止 {args.get('due', '')}"
+        if action == "ddl_update":
+            return f"更新 DDL #{args.get('id', '')}"
+        if action == "ddl_complete":
+            return f"完成 DDL #{args.get('id', '')}"
+        if action == "ddl_delete":
+            return f"删除 DDL #{args.get('id', '')}"
+        if action == "brick_mark":
+            return f"标记砖块 {args.get('brick_id', '')} -> {args.get('rating', '')}"
+        if action == "queue_notify":
+            return f"发送通知：{str(args.get('content', ''))[:40]}"
+        return action
+
+    def _resolve_pending(self, approve: bool, request_id: str,
+                         raw: str) -> dict[str, Any]:
+        with self._pending_lock():
+            pending = self._load_pending()
+            if pending is None:
+                return self._response(
+                    True, raw, "当前没有待确认操作（可能已过期）。",
+                    {"pending": None}, request_id=request_id)
+            self._save_pending(None)
+        if not approve:
+            return self._response(True, raw,
+                                  f"已取消：{pending.get('summary')}",
+                                  {"cancelled": True}, request_id=request_id)
+        action = str(pending.get("action") or "")
+        args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
+        outcome = self._execute(action, args)
+        ok, message, result, error = outcome
+        response = self._response(
+            ok, raw, ("已执行：" if ok else "执行失败：") + message,
+            result, error, request_id=request_id)
+        response["intent"] = action
+        return response
+
+    # ------------------------------------------------------- 旧版结构化 API ----
+    def _legacy(self, command: str, args: dict[str, Any],
+                request_id: str) -> dict[str, Any]:
+        name = command.strip().lower()
+        mapping = {
+            "status": "status",
+            "list_ddls": "ddl_list",
+            "add_ddl": "ddl_add",
+            "complete_ddl": "ddl_complete",
+            "queue_notify": "queue_notify",
+        }
+        if name == "refresh_sessions":
+            try:
+                if args.get("course"):
+                    binding = self._resolve_course(args.get("course"))
+                    write_sessions_index(self.workspace, binding.course_slug)
+                    slugs = [binding.course_slug]
+                else:
+                    slugs = []
+                    for binding in self.workspace.courses:
+                        write_sessions_index(self.workspace,
+                                             binding.course_slug)
+                        slugs.append(binding.course_slug)
+            except (WorkspaceError, ValueError, OSError) as exc:
+                return self._response(
+                    False, command, f"刷新失败：{exc}",
+                    {"code": "refresh_failed"},
+                    error={"code": "refresh_failed", "message": str(exc)},
+                    request_id=request_id)
+            return self._response(
+                True, command, "已刷新课程索引：" + "、".join(slugs),
+                {"courses": slugs}, request_id=request_id)
+        action = mapping.get(name)
+        if action is None:
+            return self._response(
+                False, command, f"不支持的命令：{command}",
+                {"code": "unsupported_command"},
+                error={"code": "unsupported_command", "message": command},
+                request_id=request_id)
+        outcome = self._execute(action, args)
+        response = self._pack(action, outcome, command, request_id)
+        return response

@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "generated_at": "2026-12-11T20:49:49+08:00",
+  "sources": [
+    {
+      "source_id": "ics-lecture",
+      "kind": "lecture",
+      "layout": "core_output",
+      "root": "../demo_upstream/core_output",
+      "prefix": "ICS",
+      "file_glob": "",
+      "session_count": 2,
+      "compendium": null
+    }
+  ],
+  "counts": {
+    "total": 2,
+    "by_source": {
+      "ics-lecture": 2
+    }
+  },
+  "sessions": [
+    {
+      "session_id": "2026-09-08_bits",
+      "source_id": "ics-lecture",
+      "source_kind": "lecture",
+      "layout": "core_output",
+      "title": "位与字节（演示讲义）",
+      "lecture_date": "2026-09-08",
+      "section": "1-1",
+      "domain": "cs",
+      "media_kind": "video",
+      "notes_prefix": "ICS",
+      "manifest_path": "ICS/2026-09-08_bits/session_manifest.json",
+      "notes_markdown": "ICS/2026-09-08_bits/bits.md",
+      "notes_tex": "ICS/2026-09-08_bits/bits.tex",
+      "notes_pdf": "",
+      "bricks_file": "",
+      "manifest_sha256": "465e0a0b784b0e60b7e80fabe0b826a883fc0016b89bc8f51bce13d577f0030b",
+      "generated_at": "2026-09-08T21:30:00+08:00",
+      "pipeline_version": "0.1",
+      "status": "skipped",
+      "warnings": []
+    },
+    {
+      "session_id": "2026-09-15_python_lists",
+      "source_id": "ics-lecture",
+      "source_kind": "lecture",
+      "layout": "core_output",
+      "title": "Python 列表与循环（演示讲义）",
+      "lecture_date": "2026-09-15",
+      "section": "2-1",
+      "domain": "cs",
+      "media_kind": "video",
+      "notes_prefix": "ICS",
+      "manifest_path": "ICS/2026-09-15_python_lists/session_manifest.json",
+      "notes_markdown": "ICS/2026-09-15_python_lists/lists.md",
+      "notes_tex": "ICS/2026-09-15_python_lists/lists.tex",
+      "notes_pdf": "",
+      "bricks_file": "",
+      "manifest_sha256": "2c14e7d01ddd3bc5224373fec075a2498c8397c513c015c69d1543be21aed64a",
+      "generated_at": "2026-09-15T21:30:00+08:00",
+      "pipeline_version": "0.1",
+      "status": "skipped",
+      "warnings": []
+    }
+  ],
+  "warnings": []
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.1",
+  "enabled": false,
+  "notify": false,
+  "timeout_sec": 10,
+  "min_interval_sec": 900,
+  "allow_past": false,
+  "keywords": [
+    "exam",
+    "deadline",
+    "取消"
+  ],
+  "targets": [
+    {
+      "name": "Demo RSS Notices",
+      "type": "rss",
+      "course": "calculus-1",
+      "url": "https://example.edu/feeds/notices.xml",
+      "keywords": [
+        "deadline",
+        "exam"
+      ],
+      "min_interval_sec": 900
+    },
+    {
+      "name": "Demo Public Releases",
+      "type": "github_release",
+      "course": "intro-cs",
+      "repo": "example/demo-course-tools",
+      "kind": "releases",
+      "keywords": [
+        "release"
+      ]
+    },
+    {
+      "name": "Demo Course Notices",
+      "type": "html_selector",
+      "course": "calculus-1",
+      "url": "https://example.edu/notices/calculus-1",
+      "selector": "li.notice",
+      "link_selector": "a",
+      "date_selector": ".date",
+      "keywords": [
+        "exam",
+        "deadline"
+      ]
+    }
+  ]
+}

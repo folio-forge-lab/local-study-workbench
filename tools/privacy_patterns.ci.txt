@@ -1,0 +1,21 @@
+# CI 专用隐私规则
+#
+# 公开 CI 无法读取开发者本机的私有规则文件，这里只保留**不含任何个人值**的
+# 通用规则；个人姓名 / 学号 / 机构缩写 / 本机路径由本机运行时通过外部私有
+# 规则文件补充（默认路径见 tools/check_privacy.py）。
+#
+# 内置兜底规则已覆盖：本机用户目录、常见令牌形态、身份证号、个人邮箱。
+# 这里额外覆盖 18 位证件号形态，防止样例数据混入。
+regex|(?<!\d)\d{18}(?!\d)
+
+# KaTeX 官方发行包（vendored，来自上游资产目录，已人工确认为标准发行物、
+# 不含任何个人或机构敏感内容）：
+#   * 字体为二进制发行物，整体豁免；
+#   * JS / CSS / README 为 vendored 文本，仅豁免外部规则，
+#     内置的令牌 / 证件号 / 邮箱检查仍然生效（KaTeX 源码含纯数字
+#     字符串常量，会误触外部的「学号形态」正则）。
+allow_binary|src/web/assets/katex/fonts/*
+allow_text|src/web/assets/katex/*.js
+allow_text|src/web/assets/katex/*.css
+allow_text|src/web/assets/katex/*.mjs
+allow_text|src/web/assets/katex/*.md

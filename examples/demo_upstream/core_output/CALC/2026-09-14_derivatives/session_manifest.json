@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "pipeline": "local_study_core",
+  "pipeline_version": "0.1",
+  "generated_at": "2026-09-14T21:30:00+08:00",
+  "session": {
+    "session_id": "2026-09-14_derivatives",
+    "title": "导数规则（演示讲义）",
+    "lecture_date": "2026-09-14",
+    "section": "2-1",
+    "domain": "math",
+    "notes_prefix": "CALC",
+    "media_kind": "video"
+  },
+  "source": {
+    "name": "demo_lecture_derivatives.mp4",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size_bytes": 1048576,
+    "quarantined": false,
+    "archive_path": ""
+  },
+  "artifacts": {
+    "notes_markdown": {
+      "path": "derivatives.md",
+      "sha256": "0d43bb20a99069fc2681d3e9655114ea726dffb4fcb398ccdb38ec9400e34a71",
+      "size_bytes": 469
+    },
+    "notes_tex": {
+      "path": "derivatives.tex",
+      "sha256": "666df947fc7c7214a4ca4fcb29b19a1bdbc13f6d8ba0c74c0c4c83c855668f38",
+      "size_bytes": 392
+    },
+    "notes_pdf": null,
+    "tasks_json": {
+      "path": "tasks.json",
+      "sha256": "c5f50a3f6bbd6e5ba0238d9637f60d8bd87449895e768a2951e83a89646ab1ea",
+      "size_bytes": 298
+    },
+    "tasks_markdown": null
+  },
+  "compile": {
+    "status": "skipped",
+    "pdf_present": false,
+    "pdf_bytes": 0,
+    "rounds": 0,
+    "log_fatal": false,
+    "warnings": []
+  },
+  "tasks": {
+    "count": 1,
+    "categories": {
+      "homework": 1
+    },
+    "with_due_date": 1
+  },
+  "files": {
+    "derivatives.md": {
+      "sha256": "0d43bb20a99069fc2681d3e9655114ea726dffb4fcb398ccdb38ec9400e34a71",
+      "size_bytes": 469
+    },
+    "derivatives.tex": {
+      "sha256": "666df947fc7c7214a4ca4fcb29b19a1bdbc13f6d8ba0c74c0c4c83c855668f38",
+      "size_bytes": 392
+    },
+    "tasks.json": {
+      "sha256": "c5f50a3f6bbd6e5ba0238d9637f60d8bd87449895e768a2951e83a89646ab1ea",
+      "size_bytes": 298
+    }
+  }
+}

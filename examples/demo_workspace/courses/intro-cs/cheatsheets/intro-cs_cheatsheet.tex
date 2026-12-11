@@ -1,0 +1,47 @@
+\documentclass[9pt,a4paper]{ctexart}
+\usepackage[margin=1.15cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{multicol}
+\usepackage{enumitem}
+\usepackage{listings}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1pt plus 0.5pt}
+\setlength{\columnsep}{0.5cm}
+\setlength{\columnseprule}{0.25pt}
+\setlength{\abovedisplayskip}{2pt plus 1pt}
+\setlength{\belowdisplayskip}{2pt plus 1pt}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,frame=none}
+\begin{document}
+\begin{center}
+{\Large\bfseries Introduction to Computer Science (Demo) · 浓缩速查}\\[2pt]
+{\scriptsize 生成 2026-12-11T21:19:29+08:00 · 全部砖块 · 6 块 / 2 讲}
+\end{center}
+\smallskip
+\begin{multicols}{2}
+\raggedcolumns
+{\small\bfseries 2026-09-08 · 2026-09-08\_bits}\par\medskip
+\textbf{bit 与 byte}\hfill{\scriptsize 定义 · 未评}\par
+8 个 bit 组成 1 个 byte。
+\smallskip
+\textbf{补码}\hfill{\scriptsize 定义 · 黄}\par
+补码 = 取反加一。
+\smallskip
+\textbf{二进制与十六进制互转}\hfill{\scriptsize 方法 · 未评}\par
+0xA5 = 1010 0101。
+\smallskip
+{\small\bfseries 2026-09-15 · 2026-09-15\_python\_lists}\par\medskip
+\textbf{列表切片的半开区间}\hfill{\scriptsize 方法 · 未评}\par
+\texttt{xs[a:b]} 取半开区间。
+\smallskip
+
+\columnbreak
+\textbf{别名赋值不是拷贝}\hfill{\scriptsize 易错 · 红}\par
+别名赋值不是拷贝；副本用 \texttt{xs[:]}。
+\smallskip
+\textbf{append 的均摊复杂度}\hfill{\scriptsize 分析 · 未评}\par
+append 均摊 $O(1)$。
+\smallskip
+
+\end{multicols}
+\end{document}

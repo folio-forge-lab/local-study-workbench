@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "pipeline": "local_study_core",
+  "pipeline_version": "0.1",
+  "generated_at": "2026-09-08T21:30:00+08:00",
+  "session": {
+    "session_id": "2026-09-08_bits",
+    "title": "位与字节（演示讲义）",
+    "lecture_date": "2026-09-08",
+    "section": "1-1",
+    "domain": "cs",
+    "notes_prefix": "ICS",
+    "media_kind": "video"
+  },
+  "source": {
+    "name": "demo_lecture_bits.mp4",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size_bytes": 1048576,
+    "quarantined": false,
+    "archive_path": ""
+  },
+  "artifacts": {
+    "notes_markdown": {
+      "path": "bits.md",
+      "sha256": "3e10e1607096faa8ce33f24f6d722a9dc366bc95088c8bec873a46ae73619562",
+      "size_bytes": 434
+    },
+    "notes_tex": {
+      "path": "bits.tex",
+      "sha256": "d95742b08533970cc140921c7cd51f1ac9635a17359c55d9b44c3295ef0b00bd",
+      "size_bytes": 340
+    },
+    "notes_pdf": null,
+    "tasks_json": {
+      "path": "tasks.json",
+      "sha256": "99511bee9744a69592fdd9f96ff1c673a147fd61bf34653052db98de42a8b48f",
+      "size_bytes": 298
+    },
+    "tasks_markdown": null
+  },
+  "compile": {
+    "status": "skipped",
+    "pdf_present": false,
+    "pdf_bytes": 0,
+    "rounds": 0,
+    "log_fatal": false,
+    "warnings": []
+  },
+  "tasks": {
+    "count": 1,
+    "categories": {
+      "lab": 1
+    },
+    "with_due_date": 1
+  },
+  "files": {
+    "bits.md": {
+      "sha256": "3e10e1607096faa8ce33f24f6d722a9dc366bc95088c8bec873a46ae73619562",
+      "size_bytes": 434
+    },
+    "bits.tex": {
+      "sha256": "d95742b08533970cc140921c7cd51f1ac9635a17359c55d9b44c3295ef0b00bd",
+      "size_bytes": 340
+    },
+    "tasks.json": {
+      "sha256": "99511bee9744a69592fdd9f96ff1c673a147fd61bf34653052db98de42a8b48f",
+      "size_bytes": 298
+    }
+  }
+}

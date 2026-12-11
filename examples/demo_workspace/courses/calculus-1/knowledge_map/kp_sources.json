@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "textbook_page_offset": 12,
+  "offset_formula": "printed_page = physical_page + 12",
+  "sources": {
+    "textbook": {
+      "kind": "textbook",
+      "path": "textbook.pdf",
+      "title": "Calculus Made Fictional (Demo)",
+      "page_offset": 12
+    },
+    "bindings": [
+      {
+        "source_id": "calc-lecture",
+        "kind": "lecture",
+        "layout": "core_output",
+        "prefix": "CALC",
+        "file_glob": "*.md"
+      },
+      {
+        "source_id": "calc-recitation",
+        "kind": "recitation",
+        "layout": "flat_dir",
+        "prefix": "",
+        "file_glob": "*.md"
+      }
+    ]
+  },
+  "by_kp_id": {
+    "kp-calc-limits-01": {
+      "kp_id": "kp-calc-limits-01",
+      "name": "ε-δ 极限定义",
+      "exam_priority": 1,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 39,
+          "physical_page_end": 41,
+          "printed_page_start": 51,
+          "printed_page_end": 53,
+          "page_offset": 12
+        },
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-07_limits",
+          "notes_markdown": "CALC/2026-09-07_limits/limits.md"
+        },
+        {
+          "source_id": "calc-recitation",
+          "kind": "recitation",
+          "session_id": "CALC-R01_2026-09-10_第1-2节_复习课：极限计算"
+        }
+      ]
+    },
+    "kp-calc-limits-02": {
+      "kp_id": "kp-calc-limits-02",
+      "name": "夹逼定理",
+      "exam_priority": 2,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 42,
+          "physical_page_end": 43,
+          "printed_page_start": 54,
+          "printed_page_end": 55,
+          "page_offset": 12
+        },
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-07_limits",
+          "notes_markdown": "CALC/2026-09-07_limits/limits.md"
+        }
+      ]
+    },
+    "kp-calc-deriv-01": {
+      "kp_id": "kp-calc-deriv-01",
+      "name": "导数定义与切线",
+      "exam_priority": 1,
+      "sources": [
+        {
+          "source_id": "textbook",
+          "kind": "textbook",
+          "physical_page_start": 58,
+          "physical_page_end": 60,
+          "printed_page_start": 70,
+          "printed_page_end": 72,
+          "page_offset": 12
+        },
+        {
+          "source_id": "calc-lecture",
+          "kind": "lecture",
+          "session_id": "2026-09-14_derivatives",
+          "notes_markdown": "CALC/2026-09-14_derivatives/derivatives.md"
+        }
+      ]
+    }
+  },
+  "coverage_summary": {
+    "total_kps": 3,
+    "with_textbook": 3,
+    "with_lecture": 3,
+    "with_recitation": 1
+  }
+}

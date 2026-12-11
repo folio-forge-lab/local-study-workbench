@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "course_slug": "calculus-1",
+  "generated_at": "2026-09-15T21:00:00+08:00",
+  "counts": {
+    "lectures": 2,
+    "bricks": 7
+  },
+  "lectures": [
+    {
+      "lecture_stem": "2026-09-07_limits",
+      "date": "2026-09-07",
+      "bricks_file": "2026-09-07_limits.bricks.json",
+      "brick_count": 4,
+      "bricks": [
+        {
+          "brick_id": "2026-09-07_limits#b001",
+          "kind": "definition",
+          "title": "ε-δ 极限定义的三个量词"
+        },
+        {
+          "brick_id": "2026-09-07_limits#b002",
+          "kind": "theorem",
+          "title": "夹逼定理"
+        },
+        {
+          "brick_id": "2026-09-07_limits#b003",
+          "kind": "pitfall",
+          "title": "左右极限都存在但不等时极限不存在"
+        },
+        {
+          "brick_id": "2026-09-07_limits#b004",
+          "kind": "method",
+          "title": "用 ε-δ 证明极限的四步模板"
+        }
+      ]
+    },
+    {
+      "lecture_stem": "2026-09-14_derivatives",
+      "date": "2026-09-14",
+      "bricks_file": "2026-09-14_derivatives.bricks.json",
+      "brick_count": 3,
+      "bricks": [
+        {
+          "brick_id": "2026-09-14_derivatives#b001",
+          "kind": "definition",
+          "title": "差商与导数"
+        },
+        {
+          "brick_id": "2026-09-14_derivatives#b002",
+          "kind": "pitfall",
+          "title": "链式法则漏乘内层导数"
+        },
+        {
+          "brick_id": "2026-09-14_derivatives#b003",
+          "kind": "theorem",
+          "title": "中值定理"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""本地 HTTP 网关：POST /api/bot/command（默认 127.0.0.1，Bearer Token 可选）。"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+
+from ..common.atomic import atomic_write_text
+from ..common.workspace import Workspace
+from .router import CommandRouter
+
+MAX_BODY_BYTES = 64 * 1024
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
+
+
+def token_path(root: Path) -> Path:
+    return root / "state" / "gateway_token.txt"
+
+
+def ensure_token(root: Path) -> str:
+    path = token_path(root)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if token:
+        return token
+    token = secrets.token_urlsafe(24)
+    atomic_write_text(path, token + "\n")
+    return token
+
+
+def resolve_token(workspace: Workspace, explicit: str | None = None) -> str:
+    if explicit:
+        return str(explicit).strip()
+    env = os.environ.get(TOKEN_ENV, "").strip()
+    if env:
+        return env
+    config = workspace.workspace.get("gateway")
+    if isinstance(config, dict):
+        configured = str(config.get("token") or "").strip()
+        if configured:
+            return configured
+    path = token_path(workspace.root)
+    if path.is_file():
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+class GatewayServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, router_factory: Callable[[], CommandRouter],
+                 token: str = "") -> None:
+        super().__init__(address, GatewayHandler)
+        self.router_factory = router_factory
+        self.token = token
+
+
+class GatewayHandler(BaseHTTPRequestHandler):
+    server_version = "FolioForge-Gateway/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self) -> bool:
+        token = getattr(self.server, "token", "")
+        if not token:
+            return True
+        header = self.headers.get("Authorization") or ""
+        supplied = ""
+        if header.lower().startswith("bearer "):
+            supplied = header[7:].strip()
+        if not supplied:
+            supplied = (self.headers.get("X-Gateway-Token") or "").strip()
+        return bool(supplied) and secrets.compare_digest(supplied, token)
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/health":
+            self._send_json({"ok": True, "service": "folioforge-gateway",
+                             "auth": bool(getattr(self.server, "token", ""))})
+            return
+        self._send_json({"ok": False, "error": "Not Found"}, status=404)
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/api/bot/command":
+            self._send_json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        if not self._authorized():
+            self._send_json({"ok": False,
+                             "error": {"code": "unauthorized",
+                                       "message": "Bearer Token 校验失败"}},
+                            status=401)
+            return
+        length = self.headers.get("Content-Length") or "0"
+        try:
+            size = int(length)
+        except ValueError:
+            self._send_json({"ok": False, "error": "Content-Length 无效"},
+                            status=400)
+            return
+        if size <= 0 or size > MAX_BODY_BYTES:
+            self._send_json({"ok": False, "error": "请求体为空或过大"},
+                            status=400)
+            return
+        raw = self.rfile.read(size)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json({"ok": False, "error": "请求体不是合法 JSON"},
+                            status=400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"ok": False, "error": "请求体必须是 JSON 对象"},
+                            status=400)
+            return
+        try:
+            router = self.server.router_factory()
+            response = router.handle(payload)
+        except Exception as exc:  # noqa: BLE001 - 网关不崩溃
+            self._send_json({"ok": False,
+                             "error": {"code": "internal_error",
+                                       "message": f"{type(exc).__name__}: {exc}"}},
+                            status=500)
+            return
+        self._send_json(response)
+
+
+def create_server(data_dir: str | Path, *, host: str = "127.0.0.1",
+                  port: int = 8766, token: str | None = None,
+                  now_provider=None, llm=None,
+                  router: CommandRouter | None = None) -> GatewayServer:
+    workspace = Workspace.open(data_dir)
+    effective_token = resolve_token(workspace, token)
+    if router is not None:
+        factory = lambda: router  # noqa: E731
+    else:
+        factory = lambda: CommandRouter(  # noqa: E731
+            Workspace.open(data_dir), llm=llm, now_provider=now_provider)
+    return GatewayServer((host, int(port)), factory, token=effective_token)
+
+
+def serve(data_dir: str | Path, *, host: str = "127.0.0.1", port: int = 8766,
+          token: str | None = None) -> int:
+    workspace = Workspace.open(data_dir)
+    effective_token = resolve_token(workspace, token)
+    if not effective_token and host not in LOCAL_HOSTS:
+        print("拒绝启动：非本机监听必须配置 Bearer Token"
+              f"（--token 或环境变量 {TOKEN_ENV}）。", file=sys.stderr)
+        return 2
+    server = create_server(data_dir, host=host, port=port,
+                           token=effective_token or None)
+    actual = server.server_address
+    print(f"FolioForge Gateway 已启动：http://{host}:{actual[1]}/api/bot/command")
+    print("Bearer Token：" + ("已启用" if effective_token else "未启用（仅本机）"))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止网关。")
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
