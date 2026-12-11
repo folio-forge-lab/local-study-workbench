@@ -384,6 +384,10 @@ class QuestionImportTests(unittest.TestCase):
         cjk_hits = search(self.fts_path, "夹逼定")
         self.assertIn("q-0002", [hit["question_id"] for hit in cjk_hits])
 
+        # Windows 上若 sqlite 连接未关闭，unlink 会抛 WinError 32。
+        self.fts_path.unlink()
+        self.assertFalse(self.fts_path.exists())
+
     def test_import_json_replace_and_skip(self) -> None:
         json_source = self.temp / "bank.json"
         payload = [

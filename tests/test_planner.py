@@ -33,16 +33,6 @@ from src.planner import (  # noqa: E402
 )
 
 
-class TextioTests(unittest.TestCase):
-    def test_utf8_child_env_overrides_cp1252(self) -> None:
-        with mock.patch.dict(os.environ, {
-                "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}):
-            env = utf8_child_env()
-        self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
-        self.assertEqual(env["PYTHONUTF8"], "1")
-        self.assertEqual(decode_bytes("演示".encode("utf-8")), "演示")
-
-
 class DdlTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -250,6 +240,14 @@ class BriefTests(unittest.TestCase):
         page = Path(result["paths"]["html"]).read_text(encoding="utf-8")
         self.assertIn("<html", page)
         self.assertIn("晴 20C 演示", page)
+
+        # 模拟英文版 Windows（cp1252）子进程环境：项目必须强制 UTF-8。
+        with mock.patch.dict(os.environ, {
+                "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}):
+            env = utf8_child_env()
+        self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+        self.assertEqual(env["PYTHONUTF8"], "1")
+        self.assertEqual(decode_bytes("演示".encode("utf-8")), "演示")
 
     def test_weather_runner_and_disabled(self) -> None:
         result = build_brief(self.wb, date="2026-12-11", now=self.now)
