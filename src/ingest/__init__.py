@@ -221,7 +221,7 @@ def import_questions(*, data_dir: str | Path | None = None, course: str,
     paths = workspace.paths(slug)
     if not paths["bank_dir"].is_dir():
         raise IngestError(
-            f"课程 {slug} 尚未初始化（缺少 {paths['bank_dir']}），请先运行 init-course。")
+            f"课程 {slug} 还没有初始化题库；请先在工坊新建课程。")
 
     if isinstance(inputs, (str, Path)):
         inputs = [inputs]

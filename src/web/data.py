@@ -34,6 +34,7 @@ from ..exam import create_paper, exam_stats, grade_answer, reveal_hint
 from ..ingest.fts import build_index
 from ..notifier import channels as notifier_channels
 from ..notifier.queue import list_queue, load_queue, pending_confirms
+from ..onboarding import demo_status
 from ..planner import add_ddl, bucketize, complete_ddl, list_ddls
 from ..watchers import run_watch
 from .ocr import OcrUnavailable, ocr_image, resolve_vision_hook
@@ -391,6 +392,7 @@ def overview(workspace: Workspace, *, now: datetime | None = None) -> dict[str, 
             "confirms": len(pending_confirms(workspace.root)),
         },
         "gateway_pending": bool(pending_action),
+        "demo": demo_status(workspace),
         "generated_at": _stamp(now),
     }
 
@@ -785,7 +787,7 @@ def cheatsheet_text(workspace: Workspace, slug: str) -> dict[str, Any]:
     path = workspace.paths(binding.course_slug)["cheatsheets_dir"] / \
         f"{binding.course_slug}_cheatsheet.md"
     if not path.is_file():
-        raise WebError("速查表尚未编译（python -m src.compendium build）。")
+        raise WebError("速查表还没有生成。先在工坊点「生成速查表」。")
     return {"ok": True, "course": binding.course_slug,
             "markdown": path.read_text(encoding="utf-8")[:200_000]}
 

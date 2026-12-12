@@ -1216,6 +1216,36 @@ HTTP API：
 | GET / POST | `/api/chat` | 隔离问答（GET 读历史，POST `{message}`） |
 | POST | `/api/action` | 控制台动作 `{action, args}`（白名单） |
 | POST | `/api/ingest/wrong-image` | 图片/文本错题入库 |
+| POST | `/api/v1/studio/open` | 探测并静默唤醒 Note Studio；`ready=false` 时返回友好引导 |
+| POST | `/api/v1/onboarding/demo/load` | 空库加载内置演示课程（虚构样例） |
+| POST | `/api/v1/onboarding/demo/clear` | 清空演示课程与演示数据，保留用户后建内容 |
+| POST | `/api/v1/onboarding/course` | 创建首门课程 `{name, slug?, domain?}`，自动绑定 `inbox/<slug>` |
+
+`GET /api/overview` 额外返回 `demo` 字段：
+
+```json
+{
+  "demo": {
+    "loaded": false,
+    "can_load": true,
+    "can_clear": false,
+    "slugs": [],
+    "loaded_at": "",
+    "present": []
+  }
+}
+```
+
+- `POST /api/v1/studio/open` 只做本地探测/唤醒：先请求
+  `localhost:8768/api/health`（要求 `service=note-studio`）；未运行且能找到
+  同级 `../local-study-core/app_launcher.py` 时，用 `pythonw.exe` 以
+  `--no-browser` 静默拉起并等待健康检查。找不到仓库时返回 `ready=false`
+  与安装/改用 PDF·Markdown 的友好提示；不向页面暴露本机绝对路径。
+  可用 `FOLIOFORGE_STUDIO_HOME` 覆盖同级目录（测试/非标准安装）。
+  网关（`localhost:8766`）同样提供该路径，鉴权与 `/api/bot/command` 一致。
+- 演示课程只允许在空库加载；加载记录写入 `state/demo_workspace.json`，
+  清空时只移除该记录中的演示课程、演示 DDL/事件/规则与 `_demo_upstream`，
+  用户后建的课程和待办保留。
 
 资料根 `root` 仅允许：`materials`、`cheatsheets`、`imports`、`upstream`
 （`upstream` 必须带已绑定的 `source`）；路径会做 resolve + relative_to 收敛，
@@ -1335,6 +1365,7 @@ courses/<slug>/imports/<import_id>/
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.5 | 零数据新手引导（三步卡片 / 演示课程加载清空 / 首门课程与待办弹窗）；Note Studio 探测唤醒 `POST /api/v1/studio/open`（Web 与网关）；空态文案与操作按钮全面面向学习者 |
 | 2026-12-12 | 1.4 | Web 视觉系统重构（折叠笔记 / 资料手风琴 / DDL 详情 / PDF 抽屉 / 响应式）；课程资料 API 与 `material.status`；标准插件导入 `/api/v1/import/bundle`；统一 localhost |
 | 2026-12-11 | 1.3 | 指令网关（斜杠 / 自然语言确认状态机 / Bearer Token）与五标签页 Web 控制台（离线 KaTeX、隔离问答、图片错题入库） |
 | 2026-12-11 | 1.2 | 通用公开监控（rss/github_release/html_selector）、DDL 生命周期与 ICS 导出、晨间简报、多通道分级通知队列与待确认状态 |

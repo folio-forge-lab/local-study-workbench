@@ -121,8 +121,7 @@ def build_library(workspace: Workspace, slug: str, *, dry_run: bool = False,
     entries = _sessions(sessions_path)
     if not entries:
         raise BricksError(
-            f"课程 {slug} 的 sessions_index.json 没有可用讲次；"
-            "请先运行入库管线 init-course 并确认上游目录存在。")
+            f"课程 {slug} 还没有讲义；请先在工坊导入或生成笔记。")
 
     built: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -211,8 +210,7 @@ def load_library(course_dir: str | Path) -> dict[str, Any]:
     index = _read_json(bricks_dir / "bricks_index.json")
     if not index.get("lectures"):
         raise BricksError(
-            f"{course_dir.name}：bricks_index.json 缺失或为空；"
-            "请先运行 python -m src.bricks build")
+            f"{course_dir.name}：还没有知识砖。请先在工坊导入或生成讲义。")
     bricks: list[dict[str, Any]] = []
     files: dict[str, dict[str, Any]] = {}
     seen: set[str] = set()

@@ -151,7 +151,7 @@ class Workspace:
             if binding.course_slug == wanted:
                 return binding
         raise WorkspaceError(
-            f"课程 {wanted} 未在 {self.root / 'courses.json'} 中注册（先运行 init-course）。")
+            f"课程 {wanted} 尚未注册；请先在工坊新建课程。")
 
     def save_binding(self, binding: CourseBinding) -> None:
         binding.validate()

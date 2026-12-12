@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""Note Studio 探测与静默唤醒。
+
+工作台只负责“发现并拉起”同级的 ``local-study-core``，不复制其代码、不读取其配置。
+默认路径：``<本仓库>/../local-study-core/app_launcher.py``，可用
+``FOLIOFORGE_STUDIO_HOME`` 覆盖（测试或非标准安装时使用）。
+
+返回结构统一为 ``{"ok": True, "ready": bool, "status": str, ...}``：
+``ready=False`` 表示请求本身成功处理，但 Note Studio 暂不可用，前端据此展示友好引导。
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PORT = 8768
+STUDIO_HOME_ENV = "FOLIOFORGE_STUDIO_HOME"
+LAUNCH_TIMEOUT_SEC = 12.0
+PROBE_TIMEOUT_SEC = 0.8
+
+_LAUNCH_LOCK = threading.Lock()
+
+
+def studio_url(port: int = DEFAULT_PORT) -> str:
+    return "http://localhost:%d/" % int(port)
+
+
+def _home() -> Path:
+    override = (os.environ.get(STUDIO_HOME_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return (Path(__file__).resolve().parents[2].parent / "local-study-core").resolve()
+
+
+def find_launcher() -> Path | None:
+    candidate = _home() / "app_launcher.py"
+    return candidate if candidate.is_file() else None
+
+
+def probe_studio(port: int = DEFAULT_PORT,
+                 timeout: float = PROBE_TIMEOUT_SEC) -> dict[str, Any] | None:
+    """探测 8768；只有明确返回 service=note-studio 才算存活。"""
+    try:
+        with urllib.request.urlopen(
+                studio_url(port) + "api/health", timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - 未启动/超时/非 JSON 都视为未就绪
+        return None
+    if isinstance(payload, dict) and payload.get("service") == "note-studio":
+        return payload
+    return None
+
+
+def _port_open(port: int) -> bool:
+    for host in ("localhost", "127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, int(port)), timeout=0.4):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _pythonw() -> str:
+    executable = Path(sys.executable)
+    if os.name == "nt":
+        candidate = executable.with_name("pythonw.exe")
+        if candidate.is_file():
+            return str(candidate)
+    return str(executable)
+
+
+def _not_installed() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "ready": False,
+        "status": "studio_not_installed",
+        "url": "",
+        "message": "还没有找到 Note Studio。",
+        "help": (
+            "请确认已安装 local-study-core，并把它放在本工作台的同级目录"
+            "（默认路径为 ../local-study-core）。也可以暂时不安装，直接在"
+            "「工坊」里导入 PDF / Markdown 讲义，工作台同样可以生成知识砖。"
+        ),
+    }
+
+
+def open_studio(port: int = DEFAULT_PORT,
+               timeout: float = LAUNCH_TIMEOUT_SEC) -> dict[str, Any]:
+    """探测并（必要时）静默启动 Note Studio，返回可跳转的 URL。
+
+    这是阻塞调用：最多等待 ``timeout`` 秒。前端应先打开占位窗口，拿到结果后跳转。
+    """
+    port = int(port or DEFAULT_PORT)
+    with _LAUNCH_LOCK:
+        if probe_studio(port):
+            return {
+                "ok": True, "ready": True, "status": "already_running",
+                "url": studio_url(port),
+                "message": "Note Studio 已经在运行。",
+            }
+        if _port_open(port):
+            return {
+                "ok": True, "ready": False, "status": "port_busy",
+                "url": "",
+                "message": "端口 %d 已被其他程序占用，Note Studio 无法启动。" % port,
+                "help": "请先关闭占用该端口的程序，或重启电脑后重试。",
+            }
+        launcher = find_launcher()
+        if launcher is None:
+            return _not_installed()
+        command = [
+            _pythonw(), str(launcher),
+            "--port", str(port),
+            "--no-browser",
+        ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) \
+            if os.name == "nt" else 0
+        try:
+            process = subprocess.Popen(
+                command, cwd=str(launcher.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+                close_fds=True,
+            )
+        except OSError as exc:
+            return {
+                "ok": True, "ready": False, "status": "launch_failed",
+                "url": "",
+                "message": "Note Studio 启动失败：%s" % exc,
+                "help": "请检查 local-study-core 的 Python 环境后重试。",
+            }
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        while time.monotonic() < deadline:
+            if probe_studio(port, timeout=0.4):
+                return {
+                    "ok": True, "ready": True, "status": "started",
+                    "url": studio_url(port),
+                    "message": "Note Studio 已启动。",
+                    "pid": process.pid,
+                }
+            if process.poll() is not None:
+                return {
+                    "ok": True, "ready": False, "status": "launch_failed",
+                    "url": "",
+                    "message": "Note Studio 启动进程提前退出了。",
+                    "help": "请检查 local-study-core 的 Python 环境，或直接在"
+                            "「工坊」导入 PDF / Markdown 讲义。",
+                }
+            time.sleep(0.2)
+        return {
+            "ok": True, "ready": False, "status": "timeout",
+            "url": "",
+            "message": "Note Studio 启动超时，尚未通过健康检查。",
+            "help": "可以稍等片刻重试；也可以直接在「工坊」导入 PDF / "
+                    "Markdown 讲义。",
+        }

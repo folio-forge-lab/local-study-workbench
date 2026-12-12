@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from ..common.atomic import atomic_write_text
 from ..common.net import is_local_host
+from ..common.studio import open_studio
 from ..common.workspace import Workspace
 from ..contracts.models import ContractError
 from .imports import (
@@ -26,6 +27,7 @@ from .router import CommandRouter
 MAX_BODY_BYTES = 64 * 1024
 COMMAND_PATH = "/api/bot/command"
 IMPORT_PATH = "/api/v1/import/bundle"
+STUDIO_PATH = "/api/v1/studio/open"
 LOCAL_HOSTS = {"localhost", "::1"}
 TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
 
@@ -115,6 +117,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "auth": bool(getattr(self.server, "token", "")),
                 "command": COMMAND_PATH,
                 "import": IMPORT_PATH,
+                "studio": STUDIO_PATH,
             })
             return
         if path == "/api/v1/import/schema":
@@ -130,7 +133,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path not in (COMMAND_PATH, IMPORT_PATH):
+        if path not in (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH):
             self._send_json({"ok": False, "error": "Not Found"}, status=404)
             return
         if not self._authorized():
@@ -161,6 +164,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             self._send_json({"ok": False, "error": "请求体必须是 JSON 对象"},
                             status=400)
+            return
+        if path == STUDIO_PATH:
+            self._send_json(open_studio())
             return
         if path == IMPORT_PATH:
             data_dir = getattr(self.server, "data_dir", None)

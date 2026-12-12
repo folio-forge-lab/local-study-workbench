@@ -112,7 +112,7 @@ def _render_markdown(date_text: str, weekday: str,
         if row["top"]:
             lines.append(f"- {row['name']}：优先复习 " + "、".join(row["top"]))
         elif not row["built"]:
-            lines.append(f"- {row['name']}：尚未构建砖块库（python -m src.bricks build）")
+            lines.append(f"- {row['name']}：还没有知识砖")
     lines.append("")
 
     lines += ["## 临近 DDL", ""]

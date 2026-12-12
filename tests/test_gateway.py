@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -252,6 +253,23 @@ class GatewayHttpTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(request, timeout=10)
         self.assertEqual(ctx.exception.code, 404)
+
+    def test_studio_endpoint(self) -> None:
+        fake = {
+            "ok": True, "ready": False, "status": "studio_not_installed",
+            "url": "", "message": "未安装 Note Studio",
+            "help": "可以放入 PDF / Markdown",
+        }
+        with patch("src.gateway.server.open_studio", return_value=fake):
+            request = urllib.request.Request(
+                self.base + "/api/v1/studio/open", data=b"{}",
+                headers={"Authorization": "Bearer demo-gateway-token",
+                         "Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["ready"])
+        self.assertEqual(payload["status"], "studio_not_installed")
 
     def test_cli_direct_command(self) -> None:
         cp = subprocess.run(

@@ -37,7 +37,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 def _bank(course_dir: Path) -> QuestionBank:
     path = course_dir / "bank" / "question_bank.json"
     if not path.is_file():
-        raise ExamError(f"题库不存在：{path}（先运行 python -m src.ingest import-questions）")
+        raise ExamError("这个课程还没有题目。请先在工坊导入题库，或加载演示课程。")
     return load_question_bank(path)
 
 
@@ -313,7 +313,7 @@ def grade_answer(course_dir: str | Path, slug: str, question_id: str, *,
     library = _library_or_none(course_dir)
     warnings: list[str] = []
     if library is None:
-        warnings.append("尚未构建砖块库，跳过掌握度联动（python -m src.bricks build）。")
+        warnings.append("还没有知识砖，暂时跳过掌握度联动。")
     linked = _linked_brick_ids(question, library)
     mastery_updates: list[dict[str, Any]] = []
     wrong_item: dict[str, Any] | None = None

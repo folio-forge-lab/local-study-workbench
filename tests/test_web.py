@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -73,7 +74,9 @@ class WebTests(unittest.TestCase):
         self.assertIn("全部展开", page)
         self.assertIn("全部收起", page)
         self.assertIn("--radius", page)
-        self.assertIn("http://localhost:8768/", page)
+        self.assertIn("/api/v1/studio/open", page)
+        self.assertIn("三步快速上手", page)
+        self.assertNotIn("先在工作区 courses.json", page)
         self.assertIn("/assets/katex/katex.min.css", page)
         self.assertIn("/assets/katex/contrib/auto-render.min.js", page)
         self.assertNotIn("cdn.", page.lower())
@@ -345,6 +348,88 @@ class TokenSecurityTests(unittest.TestCase):
         self.assertTrue(token)
         self.assertEqual((self.wb / "state" / "web_token.txt")
                          .read_text(encoding="utf-8").strip(), token)
+
+
+class EmptyOnboardingWebTests(unittest.TestCase):
+    """完全空工作区：首屏引导、演示课程加载/清空、首门课程与 Studio 引导。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = self.tmp / "empty"
+        self.wb.mkdir()
+        self.server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=self.server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://localhost:{self.server.server_address[1]}"
+
+    def _get(self, path: str):
+        with urllib.request.urlopen(self.base + path, timeout=30) as response:
+            return response.status, response.read()
+
+    def _post(self, path: str, payload: dict):
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, json.loads(
+                response.read().decode("utf-8"))
+
+    def test_empty_page_and_overview(self) -> None:
+        status, body = self._get("/")
+        self.assertEqual(status, 200)
+        page = body.decode("utf-8")
+        self.assertIn("三步快速上手", page)
+        self.assertIn("/api/v1/studio/open", page)
+        self.assertNotIn("先在工作区 courses.json", page)
+        overview = json.loads(self._get("/api/overview")[1])
+        self.assertEqual(overview["courses"], [])
+        self.assertTrue(overview["demo"]["can_load"])
+        self.assertFalse(overview["demo"]["loaded"])
+
+    def test_demo_roundtrip_and_first_course(self) -> None:
+        status, payload = self._post("/api/v1/onboarding/demo/load", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["courses"], 2)
+        self.assertEqual(payload["bricks"], 13)
+        self.assertGreater(payload["questions"], 0)
+        overview = json.loads(self._get("/api/overview")[1])
+        self.assertEqual(len(overview["courses"]), 2)
+        self.assertTrue(overview["demo"]["loaded"])
+        self.assertEqual(overview["totals"]["bricks"], 13)
+
+        status, payload = self._post("/api/v1/onboarding/demo/clear", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["status"], "cleared")
+        overview = json.loads(self._get("/api/overview")[1])
+        self.assertEqual(overview["courses"], [])
+        self.assertFalse(overview["demo"]["loaded"])
+
+        status, payload = self._post("/api/v1/onboarding/course",
+                                     {"name": "测试课程", "domain": "测试"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["course"]["slug"], "course-1")
+        self.assertTrue((self.wb / "inbox" / "course-1").is_dir())
+        overview = json.loads(self._get("/api/overview")[1])
+        self.assertEqual(len(overview["courses"]), 1)
+
+    def test_studio_endpoint_returns_friendly_guidance(self) -> None:
+        fake = {
+            "ok": True, "ready": False, "status": "studio_not_installed",
+            "url": "", "message": "未安装 Note Studio",
+            "help": "可以放入 PDF / Markdown",
+        }
+        with patch("src.web.server.open_studio", return_value=fake):
+            status, payload = self._post("/api/v1/studio/open", {})
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["ready"])
+        self.assertEqual(payload["status"], "studio_not_installed")
 
 
 if __name__ == "__main__":

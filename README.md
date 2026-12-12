@@ -36,6 +36,7 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。它只
 | 多通道通知 | `urgent/normal/digest` 分级队列、去重键防抖、digest 折叠、待确认状态、bark/webhook/telegram/smtp | `python -m src.notifier` |
 | 指令网关 | 斜杠指令 + 自然语言确认状态机、本地 `POST /api/bot/command`、Bearer Token | `python -m src.gateway` |
 | Web 控制台 | 五标签页（Sprint/Recall、Knowledge Board、Workshop、Mock Exam、Affairs）、离线 KaTeX、隔离问答、图片错题入库 | `python -m src.web` |
+| 新手引导 | 空库三步引导卡、一键加载/清空内置演示课程、首门课程与待办弹窗、Note Studio 探测唤醒与断链友好引导 | `POST /api/v1/onboarding/*` / `POST /api/v1/studio/open` |
 | 隐私门禁 | 提交前 / CI 强制扫描，命中只输出打码片段 | `tools/check_privacy.py` |
 
 ## 架构与目录
@@ -43,9 +44,10 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。它只
 ```text
 .
 ├─ src/
-│  ├─ common/          原子写、文件锁、工作区解析与上游只读扫描
+│  ├─ common/          原子写、文件锁、工作区解析、上游只读扫描、Note Studio 探测/唤醒
 │  ├─ contracts/       数据契约 dataclass、加载校验与默认值兼容
 │  ├─ ingest/          资料入库管线（init-course / import-questions + FTS5）
+│  ├─ onboarding/      零数据新手引导（演示课程加载/清空、首门课程）
 │  ├─ bricks/          确定性切砖、检索、SRS、费曼/语义钩子
 │  ├─ compendium/      速查表编译（净化器、双栏、原子覆盖、同步）
 │  ├─ exam/            模拟考组卷、提示、判分联动

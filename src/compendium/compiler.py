@@ -258,8 +258,8 @@ def build_cheatsheet(*, data_dir: str | Path | None = None, course: str,
                           context["lecture_order"])
     if not items:
         raise CompendiumError(
-            f"课程 {slug} 没有匹配的砖块（检查 --only-kinds / --weak-only，"
-            "或先运行 python -m src.bricks build）。")
+            f"课程 {slug} 没有匹配的知识砖（可以调整筛选条件，"
+            "或先在工坊导入 / 生成讲义）。")
     weak_items = [item for item in items if item["weak"]]
 
     stamp = generated_at or now_iso()

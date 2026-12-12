@@ -14,8 +14,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 from ..bricks.library import BricksError
 from ..common.atomic import atomic_write_text
 from ..common.net import is_local_host
+from ..common.studio import open_studio
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
+from ..onboarding import clear_demo, create_course, load_demo
 from . import data
 from .ocr import resolve_vision_hook
 from .page import PAGE
@@ -324,10 +326,19 @@ class WebHandler(BaseHTTPRequestHandler):
                        status=400)
             return
         try:
+            if parsed.path == "/api/v1/studio/open":
+                self._json(open_studio())
+                return
             workspace = self._workspace()
             if parsed.path == "/api/chat":
                 self._json(data.chat(workspace,
                                      str(payload.get("message") or "")))
+            elif parsed.path == "/api/v1/onboarding/demo/load":
+                self._json(load_demo(workspace))
+            elif parsed.path == "/api/v1/onboarding/demo/clear":
+                self._json(clear_demo(workspace))
+            elif parsed.path == "/api/v1/onboarding/course":
+                self._json(create_course(workspace, payload))
             elif parsed.path == "/api/action":
                 self._json(data.run_action(
                     workspace, str(payload.get("action") or ""),

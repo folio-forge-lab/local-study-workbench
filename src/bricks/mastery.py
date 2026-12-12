@@ -229,7 +229,7 @@ def daily_sprint(course_dir: str | Path, *, limit: int = 12,
             "mastery_counts": {"red": 0, "yellow": 0, "green": 0, "unrated": 0},
             "items": [],
             "counts": {"selected": 0, "due": 0},
-            "warning": "尚未构建砖块库，请先运行 python -m src.bricks build",
+            "warning": "还没有知识砖。先在工坊导入或生成讲义，再刷新知识砖。",
         }
     items = pick_due(rows, limit=limit, now=now)
     counts = {"red": 0, "yellow": 0, "green": 0, "unrated": 0}
@@ -259,7 +259,7 @@ def mastery_stats(course_dir: str | Path) -> dict[str, Any]:
     try:
         rows = _brick_rows(course_dir, mastery)
     except BricksError:
-        return {"ok": False, "error": "尚未构建砖块库",
+        return {"ok": False, "error": "还没有知识砖",
                 "counts": {"red": 0, "yellow": 0, "green": 0, "unrated": 0}}
     counts = {"red": 0, "yellow": 0, "green": 0, "unrated": 0}
     for row in rows:

@@ -292,6 +292,45 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   pointer-events:none;transition:opacity .2s;z-index:60;max-width:90vw;text-align:center}
 #toast.show{opacity:.96}
 
+/* ---------- 新手引导 / 弹窗 ---------- */
+.onboard-card{background:linear-gradient(135deg,rgba(37,99,235,.10),rgba(124,58,237,.07)),#fff;
+  border:1px solid rgba(37,99,235,.18);border-radius:16px;padding:18px 20px;margin-bottom:14px;
+  box-shadow:var(--shadow)}
+.onboard-kicker{font-size:11px;font-weight:700;letter-spacing:.14em;color:var(--blue);text-transform:uppercase}
+.onboard-card h2{font-size:20px;letter-spacing:-.02em;margin:3px 0 4px}
+.onboard-card p{color:var(--muted);font-size:12.5px}
+.onboard-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+.onboard-step{display:flex;gap:10px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
+.onboard-step .step-no{width:26px;height:26px;border-radius:50%;background:var(--blue);color:#fff;
+  font-weight:800;display:flex;align-items:center;justify-content:center;flex:none;font-size:12px}
+.onboard-step b{display:block;font-size:13px;margin-bottom:2px}
+.onboard-step p{font-size:11.5px;color:var(--muted);margin:0 0 8px}
+.onboard-step .btn{width:100%}
+.onboard-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.demo-banner{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;
+  background:linear-gradient(135deg,rgba(22,101,52,.08),rgba(37,99,235,.06)),#fff;
+  border-color:rgba(22,101,52,.2)}
+.demo-banner h2{font-size:16px}
+.empty-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.46);opacity:0;pointer-events:none;
+  transition:opacity .18s;z-index:50}
+.modal-mask.open{opacity:1;pointer-events:auto}
+.modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-46%) scale(.98);opacity:0;
+  pointer-events:none;width:min(620px,calc(100vw - 24px));max-height:86vh;overflow:auto;
+  background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);
+  z-index:51;transition:opacity .18s,transform .18s}
+.modal.open{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+.modal>header{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.modal>header b{font-size:15px}
+.modal .modal-body{padding:14px 16px 18px}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.form-grid section{border:1px solid var(--line);border-radius:12px;padding:12px;background:#fcfdff}
+.form-grid h3{font-size:13px;margin-bottom:8px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.field label{font-size:11.5px;color:var(--muted);font-weight:600}
+.field input,.field select{width:100%}
+@media(max-width:960px){.onboard-steps{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}}
+
 /* ---------- 响应式 ---------- */
 @media(max-width:960px){
   .grid2{grid-template-columns:1fr}
@@ -350,6 +389,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 
 <main>
   <section class="panel active" id="tab-today">
+    <div id="onboarding-slot"></div>
     <div class="card hero">
       <div>
         <h1>今日冲刺</h1>
@@ -390,7 +430,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
           <option value="method">方法</option><option value="pitfall">易错</option>
           <option value="code">代码</option><option value="note">笔记</option>
         </select>
-        <button class="btn ghost" id="board-rebuild">重建砖块库</button>
+        <button class="btn ghost" id="board-rebuild">刷新知识砖</button>
       </div>
       <div id="board-list"></div>
     </div>
@@ -435,7 +475,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
           <option value="written">笔试</option><option value="oj">OJ 限时</option>
         </select>
         <input type="number" id="exam-count" value="5" min="1" max="30" style="width:84px">
-        <input type="number" id="exam-seed" placeholder="seed（可选）" style="width:130px">
+        <input type="number" id="exam-seed" placeholder="随机种子（可选）" style="width:130px">
         <button class="btn primary" id="exam-generate">生成试卷</button>
       </div>
       <div id="paper"></div>
@@ -445,7 +485,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
       <div class="toolbar">
         <select id="ingest-course"></select>
         <input type="file" id="ingest-image" accept="image/*">
-        <input id="ingest-bricks" placeholder="关联 brick_id（逗号分隔，可选）" style="min-width:260px">
+        <input id="ingest-bricks" placeholder="关联知识点（可选，逗号分隔）" style="min-width:260px">
       </div>
       <textarea id="ingest-text" placeholder="手动题干（无本地 OCR 时必填；有图片时优先尝试 OCR/视觉钩子）"></textarea>
       <div class="actions"><button class="btn primary" id="ingest-submit">录入错题</button></div>
@@ -458,8 +498,8 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
         <div><h2>DDL 事务中心</h2>
           <p class="sub">点击条目展开完整正文与元数据；关联 PDF 在右侧抽屉内嵌预览。</p></div>
         <div class="actions">
-          <button class="btn ghost" id="watch-run">监控预览（dry-run）</button>
-          <button class="btn ghost" id="notify-preview">通知队列预览</button>
+          <button class="btn ghost" id="watch-run">预览监控结果</button>
+          <button class="btn ghost" id="notify-preview">预览待发通知</button>
         </div>
       </div>
       <div id="affairs-body"></div>
@@ -487,11 +527,16 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 </aside>
 
 <div id="toast"></div>
+<div class="modal-mask" id="modal-mask"></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <header><b id="modal-title"></b><span class="spacer"></span>
+    <button class="btn ghost small" id="modal-close">关闭</button></header>
+  <div class="modal-body" id="modal-body"></div>
+</div>
 
 <script defer src="/assets/katex/katex.min.js"></script>
 <script defer src="/assets/katex/contrib/auto-render.min.js"></script>
 <script>
-const NOTE_STUDIO_URL = "http://localhost:8768/";
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -512,6 +557,8 @@ let FILTER = {q:"", category:"", year:"", status:""};
 let ALL_OPEN = false;
 let CURRENT_PAPER = null;
 let LAST_AFFAIRS = null;
+let LAST_OVERVIEW = null;
+let ONBOARDING_BUSY = false;
 
 function toast(text){const t=$("#toast");t.textContent=text;t.classList.add("show");
   clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove("show"),2200);}
@@ -536,6 +583,242 @@ function fmtSize(bytes){const n=Number(bytes||0); if(!n) return "";
   if(n<1024) return n+" B"; if(n<1048576) return (n/1024).toFixed(1)+" KB";
   return (n/1048576).toFixed(1)+" MB";}
 function badge(cls,text){return `<span class="badge ${cls}">${esc(text)}</span>`;}
+
+/* ---------- 新手引导 / Note Studio / 弹窗 ---------- */
+function showModal(title, html){
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  $("#modal").classList.add("open");
+  $("#modal-mask").classList.add("open");
+  renderMath($("#modal-body"));
+  const first = $("#modal-body input, #modal-body select, #modal-body button");
+  if(first) setTimeout(()=>first.focus(), 30);
+}
+function closeModal(){
+  $("#modal").classList.remove("open");
+  $("#modal-mask").classList.remove("open");
+  $("#modal-body").innerHTML = "";
+}
+$("#modal-close").onclick = closeModal;
+$("#modal-mask").onclick = closeModal;
+document.addEventListener("keydown", ev=>{ if(ev.key === "Escape") closeModal(); });
+
+function showStudioGuide(data){
+  const message = (data && data.message) || "Note Studio 暂时不可用。";
+  const help = (data && data.help) ||
+    "如果已安装 local-study-core，请把它放在本工作台同级目录；也可以直接在工坊导入 PDF / Markdown 讲义。";
+  const url = data && data.url ? String(data.url) : "";
+  showModal("打开 Note Studio", `
+    <p>${esc(message)}</p>
+    <p class="meta" style="margin-top:8px">${esc(help)}</p>
+    <div class="actions">
+      ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noreferrer">打开 Note Studio</a>` : ""}
+      <button class="btn primary" id="studio-retry">重试</button>
+      <button class="btn" id="studio-workshop">去工坊导入资料</button>
+    </div>`);
+  const retry = $("#studio-retry");
+  if(retry) retry.onclick = ()=>{ closeModal(); openStudio(); };
+  const workshop = $("#studio-workshop");
+  if(workshop) workshop.onclick = ()=>{ closeModal(); switchTab("workshop"); };
+}
+
+async function openStudio(btn){
+  const old = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "正在唤醒 Note Studio…"; }
+  let win = null;
+  try{
+    win = window.open("about:blank", "_blank");
+    if(win){ win.document.write("<p style='font-family:sans-serif;padding:24px;color:#334155'>正在启动 Note Studio…</p>"); }
+  }catch(e){ win = null; }
+  try{
+    const data = await api("/api/v1/studio/open", {method:"POST", body:"{}"});
+    if(data.ready && data.url){
+      if(win){ try{ win.location.replace(data.url); }catch(e){ window.open(data.url, "_blank", "noopener"); } }
+      else { window.open(data.url, "_blank", "noopener"); }
+      toast("Note Studio 已就绪");
+    }else{
+      if(win){ try{ win.close(); }catch(e){} }
+      showStudioGuide(data);
+    }
+  }catch(err){
+    if(win){ try{ win.close(); }catch(e){} }
+    showStudioGuide({message:"Note Studio 暂时无法启动：" + err.message, status:"error"});
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+async function loadDemo(btn){
+  if(ONBOARDING_BUSY) return;
+  ONBOARDING_BUSY = true;
+  const old = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "正在写入演示课程…"; }
+  try{
+    const data = await api("/api/v1/onboarding/demo/load", {method:"POST", body:"{}"});
+    toast(data.already ? "演示课程已经在工作区中" : "演示课程已加载，开始体验吧");
+    switchTab("today");
+  }catch(err){
+    toast("加载演示课程失败：" + err.message);
+  }finally{
+    ONBOARDING_BUSY = false;
+    if(btn){ btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+async function clearDemo(btn){
+  if(!window.confirm("清空演示课程及其中的知识砖、讲义和演示待办？你在演示课程里新增的内容也会一起删除；你后来独立创建的课程和待办会保留。")) return;
+  if(ONBOARDING_BUSY) return;
+  ONBOARDING_BUSY = true;
+  const old = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "正在清空演示数据…"; }
+  try{
+    const data = await api("/api/v1/onboarding/demo/clear", {method:"POST", body:"{}"});
+    toast(data.status === "cleared" ? "演示数据已清空" : "当前没有演示数据");
+    switchTab("today");
+  }catch(err){
+    toast("清空演示数据失败：" + err.message);
+  }finally{
+    ONBOARDING_BUSY = false;
+    if(btn){ btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+async function openCourseModal(focus){
+  if(!LAST_OVERVIEW){
+    try{ LAST_OVERVIEW = await api("/api/overview"); }catch(e){ LAST_OVERVIEW = null; }
+  }
+  const courses = (LAST_OVERVIEW && LAST_OVERVIEW.courses) || [];
+  const options = [`<option value="">通用 / 未归属</option>`]
+    .concat(courses.map(c=>`<option value="${esc(c.slug)}">${esc(c.name)}</option>`))
+    .join("");
+  showModal("新建课程 / 添加待办", `
+    <div class="form-grid">
+      <section>
+        <h3>新建课程</h3>
+        <div class="field"><label>课程名称</label>
+          <input id="new-course-name" placeholder="例如：高等数学 / 心理学导论"></div>
+        <div class="field"><label>课程标识（可选）</label>
+          <input id="new-course-slug" placeholder="留空自动生成 course-1"></div>
+        <div class="field"><label>学科（可选）</label>
+          <input id="new-course-domain" placeholder="math / cs / 人文"></div>
+        <div class="actions"><button class="btn primary" id="create-course-btn">创建课程</button></div>
+      </section>
+      <section>
+        <h3>添加待办</h3>
+        <div class="field"><label>标题</label>
+          <input id="new-ddl-title" placeholder="例如：提交第一次作业"></div>
+        <div class="field"><label>截止时间</label>
+          <input id="new-ddl-due" placeholder="YYYY-MM-DD HH:MM"></div>
+        <div class="field"><label>课程（可选）</label>
+          <select id="new-ddl-course">${options}</select></div>
+        <div class="actions"><button class="btn primary" id="create-ddl-btn">添加待办</button></div>
+      </section>
+    </div>
+    <p class="meta" style="margin-top:10px">课程创建后，可在工坊把 PDF / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。</p>`);
+  const createCourse = $("#create-course-btn");
+  createCourse.onclick = async ()=>{
+    const name = $("#new-course-name").value.trim();
+    if(!name){ toast("请填写课程名称"); $("#new-course-name").focus(); return; }
+    createCourse.disabled = true; createCourse.textContent = "创建中…";
+    try{
+      const data = await api("/api/v1/onboarding/course", {method:"POST", body:JSON.stringify({
+        name, slug:$("#new-course-slug").value.trim(),
+        domain:$("#new-course-domain").value.trim()})});
+      closeModal();
+      toast("课程已创建：" + data.course.name);
+      switchTab("workshop");
+      loadToday();
+    }catch(err){
+      toast("创建课程失败：" + err.message);
+      createCourse.disabled = false; createCourse.textContent = "创建课程";
+    }
+  };
+  const createDdl = $("#create-ddl-btn");
+  createDdl.onclick = async ()=>{
+    const title = $("#new-ddl-title").value.trim();
+    const due = $("#new-ddl-due").value.trim();
+    if(!title || !due){ toast("请填写待办标题和截止时间"); return; }
+    createDdl.disabled = true; createDdl.textContent = "添加中…";
+    try{
+      await action("ddl.add",{course:$("#new-ddl-course").value, title, due});
+      closeModal();
+      toast("待办已添加");
+      switchTab("affairs");
+      loadToday();
+    }catch(err){
+      toast("添加待办失败：" + err.message);
+      createDdl.disabled = false; createDdl.textContent = "添加待办";
+    }
+  };
+  setTimeout(()=>{ const target = focus === "ddl" ? $("#new-ddl-title") : $("#new-course-name"); if(target) target.focus(); }, 30);
+}
+
+function bindEmptyActions(root){
+  (root || document).querySelectorAll("[data-empty]").forEach(btn=>{
+    btn.onclick = ()=>{
+      const kind = btn.dataset.empty;
+      if(kind === "studio") openStudio(btn);
+      else if(kind === "demo") loadDemo(btn);
+      else if(kind === "clear-demo") clearDemo(btn);
+      else if(kind === "course") openCourseModal("course");
+      else if(kind === "ddl") openCourseModal("ddl");
+      else if(kind === "workshop") switchTab("workshop");
+      else if(kind === "today") switchTab("today");
+      else if(kind === "build"){
+        const course = btn.dataset.course ||
+          (LAST_OVERVIEW && LAST_OVERVIEW.courses[0] && LAST_OVERVIEW.courses[0].slug) ||
+          (BOARD.courses[0] && BOARD.courses[0].slug);
+        if(!course){ toast("请先新建课程"); return; }
+        btn.disabled = true;
+        action("bricks.build",{course}).then(()=>{toast("知识砖已生成"); switchTab("board");})
+          .catch(err=>toast(err.message)).finally(()=>{btn.disabled = false;});
+      }
+    };
+  });
+}
+
+function renderOnboarding(overview){
+  LAST_OVERVIEW = overview;
+  const slot = $("#onboarding-slot");
+  if(!slot) return;
+  const demo = overview.demo || {};
+  const empty = !(overview.courses || []).length;
+  if(demo.loaded){
+    slot.innerHTML = `<div class="onboard-card demo-banner">
+      <div><div class="onboard-kicker">演示课程</div>
+        <h2>正在体验演示课程</h2>
+        <p>课程、知识砖、讲义、题库和待办都是虚构样例；随时可以清空，回到干净工作区。</p></div>
+      <div class="onboard-actions">
+        <button class="btn small" data-empty="workshop">继续探索</button>
+        <button class="btn ghost small" data-empty="clear-demo">清空演示数据</button>
+      </div></div>`;
+  }else if(empty){
+    slot.innerHTML = `<div class="onboard-card">
+      <div class="onboard-kicker">欢迎使用 FolioForge</div>
+      <h2>三步快速上手</h2>
+      <p>先导入一份讲义或加载演示课程，工作台会自动整理知识砖、复习计划和待办。</p>
+      <div class="onboard-steps">
+        <div class="onboard-step"><div class="step-no">1</div><div>
+          <b>导入视频 / 讲义生成笔记</b>
+          <p>打开 Note Studio，把视频、PDF 或 Markdown 变成结构化笔记。</p>
+          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
+        </div></div>
+        <div class="onboard-step"><div class="step-no">2</div><div>
+          <b>加载演示课程体验</b>
+          <p>一键写入内置的示例课程、知识砖、讲义和待办，先看看完整效果。</p>
+          <button class="btn small" data-empty="demo">加载演示课程</button>
+        </div></div>
+        <div class="onboard-step"><div class="step-no">3</div><div>
+          <b>新建课程 / 添加待办</b>
+          <p>直接填写课程名称和截止时间，不用手写任何配置文件。</p>
+          <button class="btn small" data-empty="course">新建课程 / 添加待办</button>
+        </div></div>
+      </div></div>`;
+  }else{
+    slot.innerHTML = "";
+  }
+  bindEmptyActions(slot);
+}
 
 /* ---------- 轻量 Markdown 渲染（离线、无依赖） ---------- */
 function mdInline(text){
@@ -676,13 +959,27 @@ function bindMarks(root,after){
 async function loadToday(){
   try{
     const overview = await api("/api/overview");
+    renderOnboarding(overview);
     const totalDue = overview.ddls.overdue + overview.ddls.within_24h;
     $("#overview-stats").innerHTML = `
       <div class="stat"><b>${overview.courses.length}</b><span>课程</span></div>
       <div class="stat"><b>${overview.totals.bricks}</b><span>砖块</span></div>
-      <div class="stat"><b>${totalDue}</b><span>24h 内 DDL</span></div>
+      <div class="stat"><b>${totalDue}</b><span>逾期 / 24h 内</span></div>
       <div class="stat"><b>${overview.ddls.within_7d}</b><span>7 天内 DDL</span></div>`;
     const data = await api("/api/sprint");
+    const hasCourses = (overview.courses || []).length > 0;
+    const emptySprint = hasCourses
+      ? `<div class="empty">这些课程还没有知识砖。把讲义放进课程收件箱，或打开 Note Studio 生成笔记。<div class="empty-actions"><button class="btn small" data-empty="workshop">去工坊导入讲义</button><button class="btn small" data-empty="build">生成知识砖</button></div></div>`
+      : `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。<div class="empty-actions"><button class="btn primary small" data-empty="studio">打开 Note Studio</button><button class="btn small" data-empty="demo">加载演示课程</button><button class="btn small" data-empty="course">新建课程</button></div></div>`;
+    const courseEmpty = c => {
+      const counts = c.counts || {};
+      const noBricks = !counts.red && !counts.yellow && !counts.green && !counts.unrated;
+      return `<div class="empty">${esc(c.warning || "今天没有到期砖块")}${noBricks ? `
+        <div class="empty-actions">
+          <button class="btn small" data-empty="workshop">去工坊导入讲义</button>
+          <button class="btn small" data-empty="build" data-course="${esc(c.slug)}">生成知识砖</button>
+        </div>` : ""}</div>`;
+    };
     const sprint = $("#sprint-body");
     sprint.innerHTML = data.courses.map(c=>`
       <div class="course-block"><h3>${esc(c.name)}</h3>
@@ -693,8 +990,8 @@ async function loadToday(){
             <div class="meta">${esc(it.brick_id)} · ${esc(it.kind_label)} ·
               ${badge(STATUS_CLS(it.status),fmtStatus(it.status))}</div>
             ${markButtons(c.slug,it.brick_id)}</div>`).join("")
-          : `<div class="empty">${esc(c.warning||"今天没有到期砖块")}</div>`}
-      </div>`).join("") || `<div class="empty">尚未构建砖块库</div>`;
+          : courseEmpty(c)}
+      </div>`).join("") || emptySprint;
     bindMarks(sprint,loadToday);
     const recall = await api("/api/recall");
     const box = $("#recall-body");
@@ -703,11 +1000,15 @@ async function loadToday(){
         ${badge(STATUS_CLS(r.status),fmtStatus(r.status))}
         ${r.due_at ? " · 到期 "+esc(r.due_at):""}${r.wrong_count? " · 错 "+r.wrong_count:""}</div>
       ${markButtons(r.course,r.brick_id)}</div>`;
+    const recallEmpty = hasCourses
+      ? `<div class="empty">没有到期砖块</div>`
+      : `<div class="empty">还没有复习安排。<div class="empty-actions"><button class="btn small" data-empty="demo">加载演示课程</button></div></div>`;
     box.innerHTML = `<h3>到期 / 薄弱（${recall.due.length}）</h3>
-      ${recall.due.map(row).join("")||`<div class="empty">没有到期砖块</div>`}
+      ${recall.due.map(row).join("")||recallEmpty}
       <h3>未来 7 天（${recall.upcoming.length}）</h3>
       ${recall.upcoming.map(row).join("")||`<div class="empty">暂无排期</div>`}`;
     bindMarks(box,loadToday);
+    bindEmptyActions($("#tab-today"));
   }catch(err){ $("#sprint-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 
@@ -716,13 +1017,33 @@ async function loadBoard(){
   try{
     BOARD = await api("/api/board");
     const heat = $("#heatmap");
-    heat.innerHTML = BOARD.heatmap.map(h=>`
-      <div class="heat-row"><div class="heat-label" title="${esc(h.title)}">
-        ${esc(h.date)} · ${esc(h.title)}</div>
-        ${["red","yellow","green","unrated"].map(k=>`
-          <div class="heat-cell ${k==='yellow'?'amber':k}" title="${k}">${h.counts[k]||0}</div>`).join("")}
-      </div>`).join("") || `<div class="empty">暂无砖块</div>`;
+    const hasCourses = (BOARD.courses || []).length > 0;
+    const hasBricks = (BOARD.bricks || []).length > 0;
+    if(!hasCourses){
+      heat.innerHTML = `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
+        <div class="empty-actions">
+          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
+          <button class="btn small" data-empty="demo">加载演示课程</button>
+          <button class="btn small" data-empty="course">新建课程</button>
+        </div></div>`;
+    }else if(!hasBricks){
+      heat.innerHTML = `<div class="empty">课程还没有知识砖。把讲义放进课程收件箱，或打开 Note Studio 生成笔记。
+        <div class="empty-actions">
+          <button class="btn small" data-empty="workshop">去工坊导入讲义</button>
+          <button class="btn small" data-empty="build">生成知识砖</button>
+          <button class="btn small" data-empty="studio">打开 Note Studio</button>
+        </div></div>`;
+    }else{
+      heat.innerHTML = BOARD.heatmap.map(h=>`
+        <div class="heat-row"><div class="heat-label" title="${esc(h.title)}">
+          ${esc(h.date)} · ${esc(h.title)}</div>
+          ${["red","yellow","green","unrated"].map(k=>`
+            <div class="heat-cell ${k==='yellow'?'amber':k}" title="${k}">${h.counts[k]||0}</div>`).join("")}
+        </div>`).join("");
+    }
     renderBoardList();
+    $("#board-rebuild").disabled = !hasCourses;
+    bindEmptyActions($("#tab-board"));
   }catch(err){ $("#board-list").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 function renderBoardList(){
@@ -735,6 +1056,7 @@ function renderBoardList(){
       .join(" ").toLowerCase().includes(q);
   });
   const box = $("#board-list");
+  const noBricks = !(BOARD.bricks || []).length;
   box.innerHTML = list.map((b,i)=>{
     const kb = KIND_BADGE[b.kind] || ["slate",b.kind_label || "砖块"];
     return `<div class="item"><div class="title">${esc(b.title)}
@@ -744,7 +1066,12 @@ function renderBoardList(){
       <div class="actions">
         <button class="btn small" data-open="${i}">展开</button>
         <button class="btn small" data-lecture="${esc(b.course)}|${esc(b.lecture_stem)}">讲义预览</button>
-      </div></div>`;}).join("") || `<div class="empty">没有匹配砖块</div>`;
+      </div></div>`;}).join("") ||
+    `<div class="empty">${noBricks
+      ? ((BOARD.courses || []).length
+          ? "还没有知识砖。先去工坊导入讲义，或点「生成知识砖」。"
+          : "还没有课程。先新建课程或加载演示课程。")
+      : "没有匹配砖块"}</div>`;
   box.querySelectorAll("button[data-open]").forEach(btn=>{
     btn.onclick=()=>openBrick(list[Number(btn.dataset.open)]);
   });
@@ -770,8 +1097,8 @@ $("#board-kind").onchange = renderBoardList;
 $("#board-rebuild").onclick = async()=>{
   try{
     const course = BOARD.courses[0] && BOARD.courses[0].slug;
-    if(!course){ toast("没有课程"); return; }
-    await action("bricks.build",{course}); toast("砖块库已重建"); loadBoard();
+    if(!course){ toast("请先新建课程或加载演示课程"); return; }
+    await action("bricks.build",{course}); toast("知识砖已刷新"); loadBoard();
   }catch(err){ toast(err.message); }
 };
 
@@ -863,8 +1190,8 @@ function renderWorkshopCourse(course){
         </details>`).join("");
       return `<div class="mat-cat"><div class="sec-title">${badge((CAT_BADGE[cat]||["slate","其他"])[0],cat)}
         <span class="hint">${mats.filter(m=>m.category===cat).length} 份资料</span></div>${yearHtml}</div>`;
-    }).join("") || `<div class="empty">该课程暂无匹配资料。把 PDF / 图片 / Markdown 放入
-      <code>courses/${esc(course.slug)}/materials/</code> 后会自动出现在这里。</div>`;
+    }).join("") || `<div class="empty">这个课程还没有资料。把 PDF / 图片 / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。
+      <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
 
   const artifact = (key,label)=>{
     const a = course.artifacts[key];
@@ -888,12 +1215,13 @@ function renderWorkshopCourse(course){
       <div class="lec-body" data-body="1">
         <div class="lec-tools">
           ${l.pdf?`<button class="btn small" data-pdf-url="${esc(l.pdf.url)}" data-pdf-title="${esc(l.pdf.name)}">PDF 预览</button>`:""}
-          <span class="meta">Markdown 按需加载，展开后渲染公式</span>
+          <span class="meta">展开后加载讲义</span>
         </div>
         <div class="empty">展开后加载讲义…</div>
       </div>
     </details>`;
-  }).join("") || `<div class="empty">暂无讲次。可在 Note Studio 生成后推送到这里。</div>`;
+  }).join("") || `<div class="empty">还没有讲义。把 PDF / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。
+    <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
 
   const compHtml = (course.compendium||[]).length ? `
     <details class="compendium">
@@ -917,13 +1245,13 @@ function renderWorkshopCourse(course){
       <div class="badges">
         ${badge("blue",`讲义 ${course.lectures.length}`)}
         ${badge("amber",`资料 ${(courseMats.items||[]).length}`)}
-        ${course.artifacts.cheatsheet_pdf.exists?badge("green","速查表 PDF 就绪"):badge("slate","速查表未编译")}
+        ${course.artifacts.cheatsheet_pdf.exists?badge("green","速查表 PDF 就绪"):badge("slate","速查表待生成")}
       </div>
       <div class="actions">
         <button class="btn primary" data-open-studio="1">新建 / 生成笔记</button>
-        <button class="btn small" data-build="${esc(course.slug)}">编译速查表</button>
-        <button class="btn small" data-sheet="${esc(course.slug)}">预览速查表</button>
-        <button class="btn small" data-refresh="${esc(course.slug)}">刷新索引</button>
+        <button class="btn small" data-build="${esc(course.slug)}">生成速查表</button>
+        <button class="btn small" data-sheet="${esc(course.slug)}">查看速查表</button>
+        <button class="btn small" data-refresh="${esc(course.slug)}">刷新讲义</button>
       </div>
     </div>
     <div class="course-body">
@@ -944,8 +1272,18 @@ function renderWorkshopCourse(course){
 }
 function renderWorkshop(){
   const box = $("#workshop-body");
-  box.innerHTML = (WORK.courses||[]).map(renderWorkshopCourse).join("") ||
-    `<div class="card"><div class="empty">尚未注册课程。先在工作区 courses.json 中绑定课程。</div></div>`;
+  if(!(WORK.courses||[]).length){
+    box.innerHTML = `<div class="card"><div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
+      <div class="empty-actions">
+        <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
+        <button class="btn small" data-empty="demo">加载演示课程</button>
+        <button class="btn small" data-empty="course">新建课程</button>
+      </div></div></div>`;
+    bindEmptyActions(box);
+    applyFold();
+    return;
+  }
+  box.innerHTML = (WORK.courses||[]).map(renderWorkshopCourse).join("");
   renderMath(box);
 
   box.querySelectorAll("details.lecture").forEach(det=>{
@@ -974,11 +1312,11 @@ function renderWorkshop(){
     btn.onclick=()=>openPdf(btn.dataset.pdfUrl, btn.dataset.pdfTitle||"PDF 预览");
   });
   box.querySelectorAll("[data-open-studio]").forEach(btn=>{
-    btn.onclick=()=>window.open(NOTE_STUDIO_URL, "_blank", "noopener");
+    btn.onclick=()=>openStudio(btn);
   });
   box.querySelectorAll("button[data-build]").forEach(btn=>btn.onclick=async()=>{
     try{ await action("compendium.build",{course:btn.dataset.build,build_pdf:false});
-      toast("速查表已编译"); loadWorkshop(); }catch(err){ toast(err.message); }
+      toast("速查表已生成"); loadWorkshop(); }catch(err){ toast(err.message); }
   });
   box.querySelectorAll("button[data-sheet]").forEach(btn=>btn.onclick=async()=>{
     try{ const data = await api(`/api/cheatsheet?course=${encodeURIComponent(btn.dataset.sheet)}`);
@@ -988,8 +1326,9 @@ function renderWorkshop(){
   });
   box.querySelectorAll("button[data-refresh]").forEach(btn=>btn.onclick=async()=>{
     try{ await action("sessions.refresh",{course:btn.dataset.refresh});
-      toast("索引已刷新"); loadWorkshop(); }catch(err){ toast(err.message); }
+      toast("讲义已刷新"); loadWorkshop(); }catch(err){ toast(err.message); }
   });
+  bindEmptyActions(box);
   applyFold();
 }
 function findMaterial(key){
@@ -1038,15 +1377,38 @@ $("#fold-controls").addEventListener("click", ev=>{
     if(WORK && WORK.courses) renderWorkshop();
   });
 });
-$("#open-studio").onclick = ()=>window.open(NOTE_STUDIO_URL, "_blank", "noopener");
+$("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 
 /* ---------- 考试 ---------- */
 async function loadExam(){
   try{
     const data = await api("/api/exam");
+    const hasCourses = (data.courses || []).length > 0;
     const options = data.courses.map(c=>`<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("");
     $("#exam-course").innerHTML = options;
     $("#ingest-course").innerHTML = options;
+    $("#exam-generate").disabled = !hasCourses;
+    $("#ingest-submit").disabled = !hasCourses;
+    if(!hasCourses){
+      $("#paper").innerHTML = `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
+        <div class="empty-actions">
+          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
+          <button class="btn small" data-empty="demo">加载演示课程</button>
+          <button class="btn small" data-empty="course">新建课程</button>
+        </div></div>`;
+      bindEmptyActions($("#tab-exam"));
+      return;
+    }
+    const anyQuestions = data.courses.some(c=>Number(c.questions||0) > 0);
+    if(!anyQuestions){
+      $("#paper").innerHTML = `<div class="empty">这些课程还没有题目。到工坊导入题库，或打开 Note Studio 生成笔记后再组卷。
+        <div class="empty-actions">
+          <button class="btn small" data-empty="workshop">去工坊</button>
+          <button class="btn small" data-empty="studio">打开 Note Studio</button>
+        </div></div>`;
+      bindEmptyActions($("#tab-exam"));
+      return;
+    }
     $("#paper").innerHTML = data.courses.map(c=>`
       <div class="course-block"><h3>${esc(c.name)}</h3>
         <div class="meta">题库 ${c.questions} 题 · 错题 ${c.wrong_questions} 条 ·
@@ -1066,8 +1428,10 @@ async function loadExam(){
 }
 $("#exam-generate").onclick = async()=>{
   try{
+    const course = $("#exam-course").value;
+    if(!course){ toast("请先新建课程或加载演示课程"); return; }
     const result = await action("exam.paper",{
-      course:$("#exam-course").value, mode:$("#exam-mode").value,
+      course, mode:$("#exam-mode").value,
       limit:Number($("#exam-count").value)||5,
       seed:$("#exam-seed").value ? Number($("#exam-seed").value) : null});
     CURRENT_PAPER = result.paper;
@@ -1102,6 +1466,8 @@ $("#exam-generate").onclick = async()=>{
 };
 $("#ingest-submit").onclick = async()=>{
   try{
+    const course = $("#ingest-course").value;
+    if(!course){ toast("请先新建课程或加载演示课程"); return; }
     const file = $("#ingest-image").files[0];
     let image_b64 = "";
     if(file){
@@ -1159,11 +1525,20 @@ async function loadAffairs(){
   try{
     const data = await api("/api/affairs");
     LAST_AFFAIRS = data;
+    const hasDdls = Object.values(data.ddls || {}).some(items => (items || []).length > 0);
+    const emptyBanner = hasDdls ? "" : `<div class="onboard-card">
+      <div><div class="onboard-kicker">事务</div>
+        <h2>还没有待办</h2>
+        <p>添加第一条待办；也可以回到冲刺页加载演示课程，看看完整的 DDL 管理。</p></div>
+      <div class="onboard-actions">
+        <button class="btn primary small" data-empty="ddl">添加待办</button>
+        <button class="btn small" data-empty="today">回到冲刺</button>
+      </div></div>`;
     const section = (title,items,tone)=>`<div class="bucket-title">${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",title)}
       <span class="hint">${items.length} 条</span></div>` +
-      (items.map(d=>renderDdl(d,tone)).join("") || `<div class="empty">无</div>`);
+      (items.map(d=>renderDdl(d,tone)).join("") || `<div class="empty">暂无</div>`);
     const box = $("#affairs-body");
-    box.innerHTML = `
+    box.innerHTML = `${emptyBanner}
       <div class="grid2">
         <div>
           ${section("已逾期",data.ddls.overdue,"red")}
@@ -1177,13 +1552,13 @@ async function loadAffairs(){
             <div class="meta">${esc(e.target)} · ${esc(e.detected_at)}
               ${e.due? " · 截止 "+esc(e.due):""} · ${badge("slate",e.status)}</div>
             ${e.url? `<div class="meta"><a href="${esc(e.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
-            </div>`).join("")||`<div class="empty">暂无事件</div>`}
+            </div>`).join("")||`<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`}
           <h3>通知队列</h3>
           <div class="meta">待发 ${data.notify.counts.queued} · 待确认 ${data.notify.counts.pending}
             · 已发 ${data.notify.counts.sent} · 失败 ${data.notify.counts.failed}</div>
           <h3>监控规则</h3>
           <div class="meta">${data.watch.enabled?"已启用":"未启用"} ·
-            ${(data.watch.targets||[]).map(t=>esc(t)).join("、")||"无目标"}</div>
+            ${(data.watch.targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>
         </div>
       </div>`;
     box.querySelectorAll("button[data-complete]").forEach(btn=>btn.onclick=async()=>{
@@ -1194,6 +1569,7 @@ async function loadAffairs(){
     box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
       btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
     });
+    bindEmptyActions(box);
   }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 $("#watch-run").onclick = async()=>{
