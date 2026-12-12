@@ -141,6 +141,9 @@ handler 签名 `handler(workspace, payload, query) -> dict`：
 
 - 启用后可通过 `POST /api/bot/command {"text":"/habit ..."}` 调用，
   也会出现在 `/help` 的「插件指令」段落；
+- 宿主另提供只读发现接口 `GET /api/bot/commands`：返回全部插件的
+  `id / name / enabled / gateway_commands` 与已启用指令的平铺列表，
+  外部 IM / 桥接器可据此自动路由，无需为每个新插件改代码；
 - handler 签名 `handler(workspace, argv: list[str]) -> dict`，返回
   `{"ok": bool, "message": str, "result": dict, "error": dict?}`；
 - 指令名须匹配 `^[a-z][a-z0-9_-]{0,31}$`；插件未启用时返回

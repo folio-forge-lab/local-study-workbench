@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -449,6 +450,59 @@ class SpaceCategoryImportTests(unittest.TestCase):
         metadata = load_json(self.wb / "courses" / "auto-life" / "imports"
                              / "auto-1" / "metadata.json")
         self.assertFalse(metadata["study_import"])
+
+
+class GatewayCommandMetadataTests(unittest.TestCase):
+    """GET /api/bot/commands：只读、鉴权、启用/未启用插件命令清单。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        self.gateway = create_gateway(self.wb, host="localhost", port=0,
+                                      token="cmd-token")
+        threading.Thread(target=self.gateway.serve_forever, daemon=True).start()
+        self.addCleanup(self.gateway.server_close)
+        self.addCleanup(self.gateway.shutdown)
+        self.base = f"http://{LOOPBACK}:{self.gateway.server_address[1]}"
+
+    def _get(self, path: str, token: str = ""):
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        request = urllib.request.Request(self.base + path, headers=headers)
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def test_auth_required(self) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(self.base + "/api/bot/commands", timeout=10)
+        self.assertEqual(ctx.exception.code, 401)
+        payload = self._get("/api/bot/commands", "cmd-token")
+        self.assertTrue(payload["ok"])
+
+    def test_lists_plugins_and_enabled_commands(self) -> None:
+        payload = self._get("/api/bot/commands", "cmd-token")
+        plugins = {item["id"]: item for item in payload["plugins"]}
+        self.assertTrue(plugins["study_pack"]["enabled"])
+        self.assertFalse(plugins["habit_pulse"]["enabled"])
+        habit_commands = plugins["habit_pulse"]["gateway_commands"]
+        self.assertEqual([item["name"] for item in habit_commands], ["habit"])
+        self.assertIn("/habit", habit_commands[0]["usage"])
+        self.assertEqual(payload["commands"], [])
+
+        PluginRegistry(self.wb).toggle("habit_pulse")
+        enabled = self._get("/api/bot/commands", "cmd-token")
+        self.assertEqual([item["name"] for item in enabled["commands"]],
+                         ["habit"])
+        command = enabled["commands"][0]
+        self.assertEqual(command["plugin_id"], "habit_pulse")
+        self.assertEqual(command["plugin_name"], "习惯脉冲（Habit Pulse）")
+        self.assertNotIn("handler", command)
+        # X-Gateway-Token 同样可用
+        request = urllib.request.Request(
+            self.base + "/api/bot/commands",
+            headers={"X-Gateway-Token": "cmd-token"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertTrue(json.loads(response.read())["ok"])
 
 
 class BridgeContractTests(unittest.TestCase):

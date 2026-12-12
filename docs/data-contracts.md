@@ -1,4 +1,4 @@
-# 数据契约（v1.7）
+# 数据契约（v1.8）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -1095,9 +1095,38 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   配置了 Token 时要求 `Authorization: Bearer <token>`（或 `X-Gateway-Token`），
   否则返回 401；
 - 指令请求体 JSON 上限 64KB；导入接口上限 128MB（PDF 80MB）；
-  `GET /health` 无鉴权返回服务状态与可用接口；
+  `GET /health` 无鉴权返回服务状态与可用接口（含 `commands` 路径）；
 - 响应 `message` 为可直接转发到 IM 的纯文本；`confirm` 在自然语言写操作
   待确认时返回 `{id, summary, expires_at}`。
+
+#### 6.1.1 插件指令发现 `GET /api/bot/commands`
+
+供外部桥接器（如私有 IM 适配器）动态发现插件指令；鉴权与
+`POST /api/bot/command` 完全一致，只读、不产生任何副作用：
+
+```json
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "plugins": [
+    {"id": "study_pack", "name": "学习与考试（Study Pack）",
+     "enabled": true, "gateway_commands": []},
+    {"id": "habit_pulse", "name": "习惯脉冲（Habit Pulse）",
+     "enabled": false,
+     "gateway_commands": [
+       {"name": "habit", "usage": "/habit [...]", "summary": "习惯打卡：…"}
+     ]}
+  ],
+  "commands": [
+    {"plugin_id": "habit_pulse", "plugin_name": "习惯脉冲（Habit Pulse）",
+     "name": "habit", "usage": "/habit [...]", "summary": "习惯打卡：…"}
+  ]
+}
+```
+
+- `plugins`：全部已发现插件（含未启用），供“未启用插件”友好提示；
+- `commands`：仅启用插件的指令平铺列表（`plugins[].enabled=true` 的子集）；
+- 不返回 handler 名等内部实现细节。
 
 请求支持三种形态：
 
@@ -1512,6 +1541,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.8 | 插件指令动态发现：网关新增只读鉴权接口 `GET /api/bot/commands`（插件 id/name/enabled + gateway_commands + 已启用指令平铺），供外部 IM/桥接器自动发现，无需为每个新插件改桥接代码 |
 | 2026-12-12 | 1.7 | 插件生态：`habit_pulse` 习惯插件（`habits/habits.json`、打卡/Streak/热力图、`/habit` 网关指令）；`plugin.json` 新增 `gateway_commands`；导入接口按空间 `category` 分流（life/project/work 轻量归档）；新增 `docs/plugin-guide.md` 与 `tools/create_plugin.py` |
 | 2026-12-12 | 1.6 | 微内核重构：通用事务与空间底座 + `plugins/study_pack` 插件；`nav_tabs` 动态导航、插件中心与热切换、`state/plugins.json` 自动迁移；空间分类 `category`、周期性待办 `repeat`；`GET /api/spaces`、`/api/plugins`、`/api/calendar.ics`；导入钩子支持 `questions` |
 | 2026-12-12 | 1.5 | 零数据新手引导（三步卡片 / 演示课程加载清空 / 首门课程与待办弹窗）；Note Studio 探测唤醒 `POST /api/v1/studio/open`（Web 与网关）；空态文案与操作按钮全面面向学习者 |

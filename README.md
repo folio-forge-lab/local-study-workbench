@@ -104,7 +104,7 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。宿主
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、规则样例与 create_plugin.py 脚手架
-├─ tests/                    150 项离线单元测试（localhost / mock）
+├─ tests/                    152 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -216,7 +216,8 @@ plugins/<plugin_id>/
 ## HTTP 网关接入示例
 
 网关把同一套指令路由暴露为 `POST /api/bot/command`，供你自己的私有 IM 转发
-脚本调用；默认只监听 `localhost`。
+脚本调用；`GET /api/bot/commands`（同样需要鉴权）返回插件指令元数据，
+外部桥接器可动态发现新增插件命令。默认只监听 `localhost`。
 
 ```bash
 # 终端 A：启动网关（Token 也可以放在 STUDY_GATEWAY_TOKEN 环境变量里）
@@ -361,7 +362,7 @@ curl -s http://localhost:8766/api/v1/import/bundle \
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 150 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 152 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

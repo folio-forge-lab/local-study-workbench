@@ -28,6 +28,7 @@ from .router import CommandRouter
 
 MAX_BODY_BYTES = 64 * 1024
 COMMAND_PATH = "/api/bot/command"
+COMMANDS_PATH = "/api/bot/commands"
 IMPORT_PATH = "/api/v1/import/bundle"
 STUDIO_PATH = "/api/v1/studio/open"
 LOCAL_HOSTS = {"localhost", "::1"}
@@ -124,6 +125,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "service": "folioforge-gateway",
                 "auth": bool(getattr(self.server, "token", "")),
                 "command": COMMAND_PATH,
+                "commands": COMMANDS_PATH,
                 "import": IMPORT_PATH,
                 "studio": STUDIO_PATH,
                 "plugins": plugins,
@@ -152,6 +154,50 @@ class GatewayHandler(BaseHTTPRequestHandler):
             payload = PluginRegistry(data_dir).describe()
             payload["ok"] = True
             self._send_json(payload)
+            return
+        if path == COMMANDS_PATH:
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False, "plugins": [],
+                                 "commands": []}, status=503)
+                return
+            registry = PluginRegistry(data_dir)
+            plugins = []
+            commands = []
+            for plugin_id, manifest in sorted(registry.manifests.items()):
+                enabled = registry.enabled(plugin_id)
+                declared = []
+                for entry in manifest.gateway_commands:
+                    item = {
+                        "name": entry["name"],
+                        "usage": entry.get("usage") or ("/" + entry["name"]),
+                        "summary": entry.get("summary") or "",
+                    }
+                    declared.append(item)
+                    if enabled:
+                        commands.append({
+                            "plugin_id": plugin_id,
+                            "plugin_name": manifest.name,
+                            **item,
+                        })
+                plugins.append({
+                    "id": plugin_id,
+                    "name": manifest.name,
+                    "enabled": enabled,
+                    "gateway_commands": declared,
+                })
+            self._send_json({
+                "ok": True,
+                "schema_version": "1.0",
+                "plugins": plugins,
+                "commands": commands,
+            })
             return
         data_dir = getattr(self.server, "data_dir", None)
         if data_dir is not None:
