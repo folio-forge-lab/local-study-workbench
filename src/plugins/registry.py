@@ -365,6 +365,33 @@ class PluginRegistry:
                 table.setdefault(entry["id"], handler)
         return table
 
+    def gateway_commands(self) -> list[dict[str, Any]]:
+        """已启用插件的网关快捷指令（清单项 + handler + 插件元数据）。"""
+        commands: list[dict[str, Any]] = []
+        for manifest in self.enabled_manifests():
+            for entry, handler in self._resolved(
+                    manifest, manifest.gateway_commands):
+                item = dict(entry)
+                item["handler"] = handler
+                item["plugin_id"] = manifest.plugin_id
+                item["plugin_name"] = manifest.name
+                commands.append(item)
+        return commands
+
+    def gateway_command(self, name: str) -> dict[str, Any] | None:
+        name = str(name or "").strip().lower()
+        for entry in self.gateway_commands():
+            if entry["name"] == name:
+                return entry
+        return None
+
+    def known_gateway_command(self, name: str) -> bool:
+        """已发现（含未启用）的插件里是否有这个指令，用于给出插件未启用的提示。"""
+        name = str(name or "").strip().lower()
+        return any(entry.get("name") == name
+                   for manifest in self.manifests.values()
+                   for entry in manifest.gateway_commands)
+
     def widgets(self, workspace) -> list[dict[str, Any]]:
         widgets: list[dict[str, Any]] = []
         for manifest in self.enabled_manifests():

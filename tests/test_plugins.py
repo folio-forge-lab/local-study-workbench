@@ -349,6 +349,108 @@ class RecurringDdlTests(unittest.TestCase):
         self.assertEqual(len(load_json(self.path)), 2)
 
 
+class SpaceCategoryImportTests(unittest.TestCase):
+    """导入分流：生活 / 项目 / 工作空间只做轻量归档，学习钩子仅用于 study。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = Path(self._tmp.name) / "wb"
+        self.wb.mkdir()
+        self.registry = PluginRegistry(self.wb)
+        self.registry.toggle("study_pack")
+        self.workspace = Workspace.open(self.wb)
+
+    def _space(self, slug: str, category: str) -> None:
+        from src.onboarding import create_course
+        create_course(self.workspace, {
+            "name": f"{slug} space", "slug": slug, "category": category})
+
+    def _bundle(self, slug: str, *, import_id: str,
+                course_category: str = "", **overrides) -> dict:
+        course = {"slug": slug, "display_name": f"{slug} 演示"}
+        if course_category:
+            course["category"] = course_category
+        bundle = {
+            "schema_version": "1.0",
+            "import_id": import_id,
+            "course": course,
+            "session": {"session_id": "2026-06-01_demo", "title": "演示"},
+            "notes": {"markdown": "# 演示资料"},
+            "bricks": [{"brick_id": "2026-06-01_demo#b001",
+                        "title": "演示砖", "kind": "note"}],
+            "questions": [{"question_id": "q-9101", "title": "演示题",
+                           "stem_md": "1+1=?", "hints": ["", "", ""]}],
+        }
+        bundle.update(overrides)
+        return bundle
+
+    def test_life_project_work_skip_learning_hooks(self) -> None:
+        for index, category in enumerate(("life", "project", "work"), 1):
+            slug = f"space-{category}"
+            self._space(slug, category)
+            result = import_bundle(self.workspace, self._bundle(
+                slug, import_id=f"skip-{index}"))
+            self.assertTrue(result["ok"])
+            paths = [item["path"] for item in result["files"]]
+            self.assertIn("payload/bricks.json", paths)
+            self.assertIn("payload/questions.json", paths)
+            self.assertFalse(any(path.startswith("bricks/") for path in paths))
+            self.assertTrue(any("未触发学习结构化处理" in warning
+                                for warning in result["warnings"]))
+            bank = (self.wb / "courses" / slug / "bank"
+                    / "question_bank.json")
+            self.assertFalse(bank.is_file(), category)
+            metadata = load_json(self.wb / "courses" / slug / "imports"
+                                 / f"skip-{index}" / "metadata.json")
+            self.assertEqual(metadata["course"]["category"], category)
+            self.assertFalse(metadata["study_import"])
+            self.assertEqual(sorted(metadata["archived_payloads"]),
+                             ["bricks", "questions"])
+
+    def test_study_space_runs_learning_hooks(self) -> None:
+        self._space("study-space", "study")
+        result = import_bundle(self.workspace,
+                               self._bundle("study-space", import_id="study-1"))
+        paths = [item["path"] for item in result["files"]]
+        self.assertIn("bricks/2026-06-01_demo.bricks.json", paths)
+        self.assertIn("questions/questions.json", paths)
+        bank = load_json(self.wb / "courses" / "study-space" / "bank"
+                         / "question_bank.json")
+        self.assertEqual([row["question_id"] for row in bank["questions"]],
+                         ["q-9101"])
+        metadata = load_json(self.wb / "courses" / "study-space" / "imports"
+                             / "study-1" / "metadata.json")
+        self.assertEqual(metadata["course"]["category"], "study")
+        self.assertTrue(metadata["study_import"])
+
+    def test_unclassified_space_keeps_legacy_hooks(self) -> None:
+        self._space("general-space", "")
+        result = import_bundle(self.workspace, self._bundle(
+            "general-space", import_id="general-1"))
+        paths = [item["path"] for item in result["files"]]
+        self.assertIn("bricks/2026-06-01_demo.bricks.json", paths)
+        bank = load_json(self.wb / "courses" / "general-space" / "bank"
+                         / "question_bank.json")
+        self.assertEqual(len(bank["questions"]), 1)
+        metadata = load_json(self.wb / "courses" / "general-space" / "imports"
+                             / "general-1" / "metadata.json")
+        self.assertTrue(metadata["study_import"])
+
+    def test_auto_register_uses_payload_category(self) -> None:
+        result = import_bundle(self.workspace, self._bundle(
+            "auto-life", import_id="auto-1", course_category="life"))
+        paths = [item["path"] for item in result["files"]]
+        self.assertIn("payload/bricks.json", paths)
+        self.assertFalse(any(path.startswith("bricks/") for path in paths))
+        workspace = Workspace.open(self.wb)
+        binding = workspace.binding("auto-life")
+        self.assertEqual(binding.category, "life")
+        metadata = load_json(self.wb / "courses" / "auto-life" / "imports"
+                             / "auto-1" / "metadata.json")
+        self.assertFalse(metadata["study_import"])
+
+
 class BridgeContractTests(unittest.TestCase):
     """模拟外部桥接适配器的查询与推送调用（私有适配器不入库）。"""
 

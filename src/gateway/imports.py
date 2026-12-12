@@ -151,6 +151,8 @@ def import_schema() -> dict[str, Any]:
                 "slug": "必填；小写字母/数字开头，可含 . _ -",
                 "display_name": "可选；课程不在工作区时用于自动注册",
                 "domain / prefix / semester": "可选元数据",
+                "category": "可选；life/project/work/study。生活/项目/工作仅做轻量归档，"
+                            "study（或未分类）触发学习钩子",
             },
             "session": {
                 "session_id": "建议填写；用于默认 import_id 与砖块文件名",
@@ -225,7 +227,8 @@ def _normalize_bricks(raw: Any, session_id: str) -> tuple[dict[str, Any] | None,
 
 
 def _ensure_course(workspace: Workspace, *, slug: str, display_name: str,
-                   domain: str, prefix: str, semester: str) -> bool:
+                   domain: str, prefix: str, semester: str,
+                   category: str = "") -> bool:
     workspace.ensure_course_layout(slug)
     try:
         workspace.binding(slug)
@@ -238,6 +241,7 @@ def _ensure_course(workspace: Workspace, *, slug: str, display_name: str,
         domain=domain,
         prefix=prefix,
         semester=semester,
+        category=str(category or "").strip().lower(),
         sources=[UpstreamSource(
             source_id=IMPORT_SOURCE_ID,
             kind="lecture",
@@ -336,18 +340,47 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         write_file(f"notes/{pdf_name}", pdf_bytes)
 
     registry = registry or PluginRegistry(workspace.root)
-    hook_table = registry.import_hooks()
-    hook_order = [hook_id for hook_id in ("bricks", "questions")
-                  if hook_id in payload or hook_id in hook_table]
-    hook_order += [hook_id for hook_id in hook_table
-                   if hook_id not in hook_order and hook_id in payload]
+    try:
+        category = str(workspace.binding(slug).category or "").strip().lower()
+    except Exception:  # noqa: BLE001 - 未注册：以载荷声明为准
+        category = str(course_info.get("category") or "").strip().lower()
+    if category not in ("", "life", "project", "work", "study"):
+        category = ""
+    # 未分类（""）沿用历史契约（按学习内容处理）；生活 / 项目 / 工作只做轻量归档。
+    study_like = category in ("", "study")
     hook_summaries: dict[str, dict[str, Any]] = {}
     hook_warnings: list[str] = []
+    archived_payloads: list[str] = []
+    hook_table = registry.import_hooks()
+    learning_keys = ("bricks", "questions")
+    if not study_like:
+        # 生活 / 项目 / 工作空间：学习载荷只做原始归档，其它插件的通用钩子照常。
+        for hook_id in learning_keys:
+            if hook_id not in payload:
+                continue
+            blob = (json.dumps(payload.get(hook_id), ensure_ascii=False,
+                               indent=2) + "\n").encode("utf-8")
+            write_file(f"payload/{hook_id}.json", blob)
+            archived_payloads.append(hook_id)
+            hook_warnings.append(
+                "空间分类为 %s：%s 仅做原始载荷归档，未触发学习结构化处理。"
+                % (category, hook_id))
+        hook_order = [hook_id for hook_id in hook_table
+                      if hook_id not in learning_keys and hook_id in payload]
+        legacy_fallback = False
+    else:
+        hook_order = [hook_id for hook_id in learning_keys
+                      if hook_id in payload or hook_id in hook_table]
+        hook_order += [hook_id for hook_id in hook_table
+                       if hook_id not in hook_order and hook_id in payload]
+        legacy_fallback = True
     for hook_id in hook_order:
         if hook_id not in payload:
             continue
         hook = hook_table.get(hook_id)
         if hook is None:
+            if not legacy_fallback:
+                continue
             if hook_id == "bricks":
                 # 插件未启用时的契约兜底：知识砖仍只存档，不并入复习状态。
                 bricks_doc, fallback_stem = _normalize_bricks(
@@ -395,6 +428,7 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
             "domain": domain,
             "prefix": prefix,
             "semester": semester,
+            "category": category,
         },
         "session": session,
         "metadata": metadata,
@@ -403,6 +437,8 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         "bricks": {"count": int(bricks_summary.get("count") or 0),
                    "lecture_stem": str(bricks_summary.get("lecture_stem")
                                        or "")},
+        "study_import": study_like,
+        "archived_payloads": archived_payloads,
         "files": ctx.files,
     }
     if "questions" in hook_summaries:
@@ -412,10 +448,10 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
 
     course_created = _ensure_course(
         workspace, slug=slug, display_name=display_name, domain=domain,
-        prefix=prefix, semester=semester)
+        prefix=prefix, semester=semester, category=category)
     warnings = list(hook_warnings)
     if not markdown and not pdf_bytes and "bricks" not in hook_summaries \
-            and "questions" not in hook_summaries:
+            and "questions" not in hook_summaries and not archived_payloads:
         warnings.append(
             "导入包未包含 Markdown / PDF / 知识砖 / 题库，仅写入元数据。")
 

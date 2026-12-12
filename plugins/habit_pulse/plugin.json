@@ -1,0 +1,57 @@
+{
+  "id": "habit_pulse",
+  "name": "习惯脉冲（Habit Pulse）",
+  "version": "1.0.0",
+  "description": "每日 / 每周习惯打卡、连续天数与完成热力图；数据只保存在本机 habits/ 目录。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "nav_tabs": [
+    {
+      "id": "habits",
+      "label": "习惯",
+      "icon": "✓",
+      "render": "web/habits.js",
+      "handler": "tab_habits"
+    }
+  ],
+  "overview_widgets": [
+    {
+      "id": "today_habits",
+      "title": "今日习惯",
+      "handler": "widget_today_habits",
+      "tab": "habits"
+    }
+  ],
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/habits",
+      "handler": "get_habits"
+    },
+    {
+      "method": "POST",
+      "path": "/api/habits",
+      "handler": "post_create_habit"
+    },
+    {
+      "method": "POST",
+      "path": "/api/habits/checkin",
+      "handler": "post_checkin"
+    }
+  ],
+  "actions": [
+    {
+      "id": "habit.checkin",
+      "handler": "action_checkin"
+    }
+  ],
+  "gateway_commands": [
+    {
+      "name": "habit",
+      "handler": "gateway_command",
+      "usage": "/habit [list|new <名称> [daily|weekly]|done <名称>|stats]",
+      "summary": "习惯打卡：查看 / 新建 / 完成今日打卡"
+    }
+  ]
+}

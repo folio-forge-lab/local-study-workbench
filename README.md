@@ -64,6 +64,21 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。宿主
 > `src/bricks` / `src/exam` / `src/compendium` 只是兼容转发层，
 > 核心实现与路由注册完全位于插件内，旧脚本导入路径保持不变。
 
+### Habit Pulse 插件（`plugins/habit_pulse/`）
+
+纯生活场景的习惯打卡插件（默认关闭，插件中心一键开启）：
+
+| 能力 | 说明 | 入口 |
+| --- | --- | --- |
+| 今日打卡 | 每日 / 每周习惯，一键打卡、同日防重复 | `GET/POST /api/habits` |
+| 连续天数 | daily 按自然日、weekly 按 ISO 周的 Streak | 概览卡片 / 习惯标签页 |
+| 周达成率与热力图 | 本周达成率、最近 8 周完成热力图 | 「习惯」标签页 |
+| 网关指令 | `/habit [list\|new\|done\|stats]` | `POST /api/bot/command` |
+| 独立存储 | `<工作区>/habits/habits.json`，停用不删数据 | `habits/` |
+
+插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
+`python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
+
 ## 架构与目录
 
 ```text
@@ -81,13 +96,15 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。宿主
 │  ├─ web/             三基础标签 Web 控制台 + vendored KaTeX
 │  └─ bricks|exam|compendium/   兼容转发层（实现位于 plugins/study_pack）
 ├─ plugins/
-│  └─ study_pack/      plugin.json + plugin.py + 学习内核 + web/*.js
+│  ├─ study_pack/      plugin.json + plugin.py + 学习内核 + web/*.js
+│  └─ habit_pulse/     习惯打卡插件（habits/ 独立数据 + /habit 网关指令）
 ├─ docs/data-contracts.md   工作区布局与全部文件 Schema（含插件契约 §7）
+├─ docs/plugin-guide.md     插件清单字段、挂载面、钩子与脚手架规范
 ├─ examples/
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
-├─ tools/                    隐私门禁与规则样例
-├─ tests/                    136 项离线单元测试（localhost / mock）
+├─ tools/                    隐私门禁、规则样例与 create_plugin.py 脚手架
+├─ tests/                    150 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -181,7 +198,8 @@ python -m src.web --data-dir /tmp/my-workbench --print-token   # 查看 Token
 ```text
 plugins/<plugin_id>/
 ├─ plugin.json    # id / name / version / default_enabled / nav_tabs /
-│                 # overview_widgets / api_handlers / actions / import_hooks
+│                 # overview_widgets / api_handlers / actions / import_hooks /
+│                 # gateway_commands
 ├─ plugin.py      # on_load / on_enable / on_disable + handler 函数
 └─ web/*.js       # window.FolioForge.registerTab(id, render) 前端入口
 ```
@@ -189,7 +207,10 @@ plugins/<plugin_id>/
 - 启停状态保存在 `<工作区>/state/plugins.json`；
 - 停用只解除挂载，不删除任何数据；
 - 清单中声明的 handler 按同名属性从 `plugin.py` 解析；
-- 详细字段、`ctx.write_file` 与示例见
+- 一键脚手架：`python tools/create_plugin.py <plugin_id> --name "显示名"`
+  （生成清单、入口、前端脚本与基础测试）；
+- 字段细节、钩子签名、导入分流与示例见
+  [docs/plugin-guide.md](docs/plugin-guide.md) 与
   [docs/data-contracts.md §7](docs/data-contracts.md)。
 
 ## HTTP 网关接入示例
@@ -228,6 +249,7 @@ curl -s http://localhost:8766/api/bot/command \
 - 响应中的 `message` 可直接转发到任意 IM；`result` 为结构化数据；
 - 基础模式支持 `/status`、`/today`、`/ddl`、`/help`；
   启用 Study Pack 后追加 `/brick`、`/mock`（含 OJ 与渐进提示）；
+  启用 Habit Pulse 后追加 `/habit`（列表 / 新建 / 打卡 / 周统计）；
 - 配置 `workspace.json.llm` 后支持自然语言；写操作会进入 60 秒二次确认
   （`state/pending_actions.json`），回复「确认 / 取消」完成多轮交互；
 - 未配置 LLM 时，非斜杠输入返回斜杠指令引导，绝不阻断主流程。
@@ -331,13 +353,15 @@ curl -s http://localhost:8766/api/v1/import/bundle \
 ## 数据契约与文档
 
 - [docs/data-contracts.md](docs/data-contracts.md)：工作区布局与全部文件
-  Schema（v1.6，含微内核插件契约、空间分类、周期待办与导入钩子）；
+  Schema（v1.7，含微内核插件契约、空间分类、周期待办、导入分流与 habits/）；
+- [docs/plugin-guide.md](docs/plugin-guide.md)：插件清单字段、挂载面、
+  生命周期 / 网关指令 / 导入钩子与脚手架规范；
 - [AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md)：本地 AI Agent 的接线、红线与验收命令。
 
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 136 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 150 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

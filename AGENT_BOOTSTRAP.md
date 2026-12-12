@@ -41,13 +41,18 @@
     `courses/<slug>/imports/<import_id>/`；课程不存在时自动注册只读
     `imported-bundles` 源；知识砖只存档，禁止自动合并进 `bricks/` 或
     `mastery.json`，避免污染复习状态；`questions` 由插件导入钩子写入题库。
+    目标空间 `category` 为 `life` / `project` / `work` 时只做轻量文档与
+    原始载荷归档，**不得触发学习钩子**；`study`（或未分类的历史工作区）
+    才在 Study Pack 启用时触发。
 14. **微内核边界**：宿主固定「概览 / 空间与资料 / 事务与监控」三个标签；
-    学习与考试的实现、路由注册与前端脚本必须位于
-    `plugins/study_pack/`，`src/bricks`、`src/exam`、`src/compendium`
-    只是兼容转发层；插件启停状态只写 `<工作区>/state/plugins.json`，
-    停用绝不清删任何数据；插件未启用时不得暴露学习接口（返回 404）。
-15. **双模式验收**：任何改动必须分别验证「纯空工作区（Study Pack 关闭）」
-    与「含历史学习数据（自动启用）」两种形态；外部桥接脚本使用的
+    插件实现、路由注册与前端脚本必须位于 `plugins/<plugin_id>/`，
+    `src/bricks`、`src/exam`、`src/compendium` 只是兼容转发层；
+    插件启停状态只写 `<工作区>/state/plugins.json`，停用绝不清删任何数据；
+    插件未启用时不得暴露其接口（404）或网关指令（`plugin_disabled`）。
+    新插件先用 `tools/create_plugin.py` 脚手架，并遵循
+    `docs/plugin-guide.md` 的清单 / 钩子 / 数据隔离规范。
+15. **双模式验收**：任何改动必须分别验证「纯空工作区（插件关闭）」
+    与「含历史学习数据（自动启用）/ 多插件并存」形态；外部桥接脚本使用的
     `/api/overview`、`/api/sprint`、`/api/recall`、`/api/board`、
     `/api/action`、`/api/bot/command` 契约字段不得改变。
 16. **隐私字面量**：仓库内统一使用 `localhost`，禁止写入具体回环 IP
@@ -75,6 +80,10 @@ python -m src.gateway --data-dir <dir> --serve --port 8766
 # 插件中心 API（清单 / 热切换 / Note Studio 状态）
 curl -s http://localhost:8765/api/plugins
 curl -s -X POST http://localhost:8765/api/plugins/study_pack/toggle -d "{}"
+
+# 一键生成插件骨架（清单 / 入口 / 前端脚本 / 基础测试）
+python tools/create_plugin.py <plugin_id> --name "<显示名>"
+# 规范见 docs/plugin-guide.md；习惯插件示例：plugins/habit_pulse/
 
 # 下游 Note Studio（另一个仓库，localhost:8768）
 # 空间的「Note Studio」按钮会打开它；推送走 /api/v1/import/bundle

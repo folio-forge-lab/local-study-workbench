@@ -45,6 +45,7 @@ class PluginManifest:
     api_handlers: list[dict[str, Any]] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
     import_hooks: list[dict[str, Any]] = field(default_factory=list)
+    gateway_commands: list[dict[str, Any]] = field(default_factory=list)
     directory: Path = field(default_factory=Path)
 
     def to_dict(self) -> dict[str, Any]:
@@ -61,6 +62,7 @@ class PluginManifest:
             "api_handlers": [dict(item) for item in self.api_handlers],
             "actions": [dict(item) for item in self.actions],
             "import_hooks": [dict(item) for item in self.import_hooks],
+            "gateway_commands": [dict(item) for item in self.gateway_commands],
         }
 
 
@@ -118,6 +120,14 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
                 raise PluginError(
                     f"插件 {plugin_id} 的 import_hooks[{index}] 缺少 id。")
             entry["id"] = hook_id
+        elif kind == "gateway_commands":
+            name = str(entry.get("name") or "").strip().lower()
+            if not TAB_ID_RE.match(name):
+                raise PluginError(
+                    f"插件 {plugin_id} 的网关指令名非法：{name!r}")
+            entry["name"] = name
+            entry["usage"] = str(entry.get("usage") or ("/" + name)).strip()
+            entry["summary"] = str(entry.get("summary") or "").strip()
         out.append(entry)
     return out
 
@@ -152,6 +162,8 @@ def load_manifest(path: Path) -> PluginManifest:
         actions=_handler_list(payload.get("actions"), "actions", plugin_id),
         import_hooks=_handler_list(
             payload.get("import_hooks"), "import_hooks", plugin_id),
+        gateway_commands=_handler_list(
+            payload.get("gateway_commands"), "gateway_commands", plugin_id),
         directory=path.parent,
     )
 

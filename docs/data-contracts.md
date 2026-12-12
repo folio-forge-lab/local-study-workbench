@@ -1,4 +1,4 @@
-# 数据契约（v1.6）
+# 数据契约（v1.7）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -1241,6 +1241,9 @@ HTTP API（宿主）：
 | GET | `/api/workshop` | study_pack | 速查表产物、讲次与合订本清单（旧版兼容） |
 | GET | `/api/cheatsheet?course=` | study_pack | 速查表 Markdown |
 | POST | `/api/ingest/wrong-image` | study_pack | 图片 / 文本错题入库 |
+| GET | `/api/habits` | habit_pulse | 习惯列表、Streak、周达成率与热力图 |
+| POST | `/api/habits` | habit_pulse | 新建每日 / 每周习惯 `{name, period}` |
+| POST | `/api/habits/checkin` | habit_pulse | 今日打卡 `{habit_id}`（同日自动去重） |
 
 `GET /api/overview` 额外返回 `demo`、`plugins` 与 `widgets` 字段：
 
@@ -1354,6 +1357,10 @@ courses/<slug>/imports/<import_id>/
 
 - 新课程自动注册 `source_id=imported-bundles` 的 `flat_dir` 只读源，
   指向 `courses/<slug>/imports`，不触碰任何外部上游；
+- **按空间分类分流**：目标空间 `category` 为 `life` / `project` / `work`
+  时，只做 Markdown / PDF 落盘与原始载荷归档（`payload/bricks.json`、
+  `payload/questions.json`），不触发学习钩子；`study`（以及未分类的历史
+  工作区）在 Study Pack 启用时触发学习钩子；
 - 知识砖只存档，不自动合并进 `bricks/` 与掌握度，避免污染复习状态；
 - 载荷键 `bricks` / `questions` 交给已启用插件声明的 `import_hooks` 处理；
   插件未启用时 `bricks` 仍按旧契约归档，`questions` 忽略并给出 warning；
@@ -1412,6 +1419,7 @@ plugins/
 | `api_handlers[]` | list | `{method,path,handler}`；Web / Gateway 动态注册的 HTTP 接口 |
 | `actions[]` | list | `{id,handler}`；接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
+| `gateway_commands[]` | list | `{name,handler,usage,summary}`；接入 `POST /api/bot/command` 的快捷指令 |
 
 ### 7.2 生命周期钩子与扩展点（均为可选）
 
@@ -1427,7 +1435,8 @@ overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 `ctx` 至少包含 `workspace_root`、`plugins_dir`、`plugin_id`、`registry`。
 handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
-统一登记响应 `files` 清单）。
+统一登记响应 `files` 清单）、
+`gateway(workspace, argv) -> {ok, message, result}`。
 
 ### 7.3 状态与平滑迁移
 
@@ -1461,6 +1470,34 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `src.bricks.library._collect_index`、`src.bricks.splitter.build_lecture_payload`、
 `src.bricks.llm.feynman_check`）保持不变。
 
+### 7.5 纯生活插件示例：`habit_pulse`
+
+`habit_pulse`（习惯脉冲）演示了不含学习依赖的生活插件：
+
+- `default_enabled=false`；启用后注入「习惯」导航标签与「今日习惯」概览卡片；
+- 接口：`GET /api/habits`、`POST /api/habits`、`POST /api/habits/checkin`；
+- 动作：`habit.checkin`；网关指令：`/habit [list|new|done|stats]`；
+- 数据独立存放在 `<工作区>/habits/habits.json`（原子写 + FileLock）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-12T09:00:00+08:00",
+  "habits": [
+    {"id": "h-0001", "name": "晨跑", "period": "daily",
+     "created_at": "2026-12-01T08:00:00+08:00", "archived": false}
+  ],
+  "checkins": {"h-0001": ["2026-12-10", "2026-12-11", "2026-12-12"]}
+}
+```
+
+- `period`：`daily` / `weekly`；同一天重复打卡返回 `already=true` 不重复写入；
+- 连续天数：daily 按自然日、weekly 按 ISO 周计算；本周达成率按“已过天数 /
+  每周 1 次”计算并封顶 100%；
+- 热力图覆盖最近 56 天；插件停用不会删除任何打卡记录；
+- 脚手架可生成同类插件：`python tools/create_plugin.py <plugin_id>`，
+  详细规范见 `docs/plugin-guide.md`。
+
 ---
 
 ## 8. 版本与兼容策略
@@ -1475,6 +1512,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.7 | 插件生态：`habit_pulse` 习惯插件（`habits/habits.json`、打卡/Streak/热力图、`/habit` 网关指令）；`plugin.json` 新增 `gateway_commands`；导入接口按空间 `category` 分流（life/project/work 轻量归档）；新增 `docs/plugin-guide.md` 与 `tools/create_plugin.py` |
 | 2026-12-12 | 1.6 | 微内核重构：通用事务与空间底座 + `plugins/study_pack` 插件；`nav_tabs` 动态导航、插件中心与热切换、`state/plugins.json` 自动迁移；空间分类 `category`、周期性待办 `repeat`；`GET /api/spaces`、`/api/plugins`、`/api/calendar.ics`；导入钩子支持 `questions` |
 | 2026-12-12 | 1.5 | 零数据新手引导（三步卡片 / 演示课程加载清空 / 首门课程与待办弹窗）；Note Studio 探测唤醒 `POST /api/v1/studio/open`（Web 与网关）；空态文案与操作按钮全面面向学习者 |
 | 2026-12-12 | 1.4 | Web 视觉系统重构（折叠笔记 / 资料手风琴 / DDL 详情 / PDF 抽屉 / 响应式）；课程资料 API 与 `material.status`；标准插件导入 `/api/v1/import/bundle`；统一 localhost |

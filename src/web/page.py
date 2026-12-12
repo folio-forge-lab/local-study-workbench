@@ -751,13 +751,14 @@ async function openPluginCenter(){
   const studioBadge = studio.ready === true ? badge("green","已连接")
     : studio.ready === false ? badge("slate","未连接") : badge("slate","未探测");
   showModal("插件中心", `
-    <p class="sub">插件启停实时生效；停用只解除挂载，不会删除任何工作区数据。</p>
+    <p class="sub">仓内插件 ${(data.plugins||[]).length} 个 · 外部伴生引擎 1 个；
+      状态为打开面板时的实时探测。启停立即生效，停用不会删除任何工作区数据。</p>
     <div class="plugin-list">
       ${rows || '<div class="empty">plugins/ 目录下还没有插件。</div>'}
       <div class="plugin-row">
         <div class="plugin-main">
-          <div><b>Note Studio</b> ${badge("violet","外部插件")} ${studioBadge}</div>
-          <div class="meta">讲义 / 笔记生成器（localhost:8768）。生成完成后通过
+          <div><b>Note Studio</b> ${badge("violet","外部引擎")} ${studioBadge}</div>
+          <div class="meta">讲义 / 笔记生成器（localhost:8768，实时探测）。生成完成后通过
             /api/v1/import/bundle 推送 PDF、Markdown 与知识砖。</div>
         </div>
         <button class="btn small" data-studio-open="1">打开 / 唤醒</button>
@@ -1603,6 +1604,7 @@ window.FolioForge = {
   STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
+  refreshOverview: ()=>loadToday(),
   spaces: ()=>SPACES,
   overview: ()=>LAST_OVERVIEW,
   registerTab: (id, render)=>{ TAB_RENDERERS[id] = render; },

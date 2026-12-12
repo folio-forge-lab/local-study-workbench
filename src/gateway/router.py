@@ -133,7 +133,15 @@ class CommandRouter:
         self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
 
     def help_text(self) -> str:
-        return _help_text(self.study_enabled)
+        text = _help_text(self.study_enabled)
+        lines = []
+        for entry in self.registry.gateway_commands():
+            usage = str(entry.get("usage") or ("/" + entry["name"]))
+            summary = str(entry.get("summary") or "")
+            lines.append("%-32s%s" % (usage, summary))
+        if lines:
+            text += "\n插件指令：\n" + "\n".join(lines)
+        return text
 
     # ------------------------------------------------------------------ 入口 ----
     def handle(self, payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -218,6 +226,12 @@ class CommandRouter:
                 return self._slash_mock(rest, text, request_id)
             if name == "ddl":
                 return self._slash_ddl(rest, text, request_id)
+            plugin_command = self.registry.gateway_command(name)
+            if plugin_command is not None:
+                return self._run_plugin_command(plugin_command, rest, text,
+                                                request_id)
+            if self.registry.known_gateway_command(name):
+                return self._plugin_disabled(text, request_id)
             return self._response(
                 False, text, f"未知指令：/{name}\n" + self.help_text(),
                 {"code": "unknown_command"},
@@ -229,6 +243,35 @@ class CommandRouter:
                 False, text, f"指令失败：{exc}", {"code": "command_failed"},
                 error={"code": "command_failed", "message": str(exc)},
                 request_id=request_id)
+
+    def _run_plugin_command(self, entry: dict[str, Any], argv: list[str],
+                            text: str, request_id: str) -> dict[str, Any]:
+        handler = entry.get("handler")
+        try:
+            outcome = handler(self.workspace, list(argv))
+        except (WorkspaceError, ContractError, ValueError, OSError,
+                RuntimeError) as exc:
+            return self._response(
+                False, text, f"指令失败：{exc}", {"code": "command_failed"},
+                error={"code": "command_failed", "message": str(exc)},
+                request_id=request_id)
+        if not isinstance(outcome, dict):
+            return self._response(
+                False, text, "插件指令没有返回结果",
+                {"code": "plugin_bad_response"},
+                error={"code": "plugin_bad_response",
+                       "message": "handler 必须返回 dict"},
+                request_id=request_id)
+        ok = bool(outcome.get("ok", True))
+        message = str(outcome.get("message") or "")
+        result = outcome.get("result")
+        result = result if isinstance(result, dict) else {}
+        error = outcome.get("error")
+        if not isinstance(error, dict):
+            error = None if ok else {"code": "command_failed",
+                                     "message": message}
+        return self._response(ok, text, message, result, error,
+                              request_id=request_id)
 
     def _plugin_disabled(self, text: str,
                          request_id: str = "") -> dict[str, Any]:
