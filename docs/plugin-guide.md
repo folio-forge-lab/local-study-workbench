@@ -5,7 +5,8 @@
 控制台动作、导入钩子与网关指令全部由插件声明并动态挂载。
 
 - 参考实现：[`plugins/study_pack/`](../plugins/study_pack/)、
-  [`plugins/habit_pulse/`](../plugins/habit_pulse/)
+  [`plugins/habit_pulse/`](../plugins/habit_pulse/)、
+  [`plugins/quick_inbox/`](../plugins/quick_inbox/)
 - 一键脚手架：`python tools/create_plugin.py <plugin_id> --name "显示名"`
 - 数据契约总览：[`docs/data-contracts.md`](data-contracts.md) §7
 
@@ -146,6 +147,7 @@ handler 签名 `handler(workspace, payload, query) -> dict`：
   外部 IM / 桥接器可据此自动路由，无需为每个新插件改代码；
 - handler 签名 `handler(workspace, argv: list[str]) -> dict`，返回
   `{"ok": bool, "message": str, "result": dict, "error": dict?}`；
+  同一插件可声明多条指令并分别指定 handler（如 `/clip` 与 `/clips`）；
 - 指令名须匹配 `^[a-z][a-z0-9_-]{0,31}$`；插件未启用时返回
   `plugin_disabled`，不会误落到宿主命令。
 

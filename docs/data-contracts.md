@@ -1,11 +1,12 @@
-# 数据契约（v1.8）
+# 数据契约（v1.9）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
 
 - 契约版本：`schema_version = "1.0"`（各 JSON 文件顶层字段）
 - 对应实现：`src/contracts/models.py`、`src/common/workspace.py`、
-  `src/plugins/`（微内核）、`plugins/study_pack/`（学习插件）
+  `src/plugins/`（微内核）、`plugins/study_pack/`（学习插件）、
+  `plugins/habit_pulse/`、`plugins/quick_inbox/`
 - 可运行样例：`examples/demo_workspace/`（全部为虚构数据）
 
 ---
@@ -1273,6 +1274,10 @@ HTTP API（宿主）：
 | GET | `/api/habits` | habit_pulse | 习惯列表、Streak、周达成率与热力图 |
 | POST | `/api/habits` | habit_pulse | 新建每日 / 每周习惯 `{name, period}` |
 | POST | `/api/habits/checkin` | habit_pulse | 今日打卡 `{habit_id}`（同日自动去重） |
+| GET | `/api/clips?q=&include_archived=&limit=` | quick_inbox | 剪藏检索、归档筛选与最近记录 |
+| POST | `/api/clips` | quick_inbox | 新建剪藏 `{content, tags?, title?}` |
+| POST | `/api/clips/archive` | quick_inbox | 归档 / 恢复 `{id, archived}` |
+| POST | `/api/clips/save-to-space` | quick_inbox | 转存为 life / project 空间的 Markdown 资料 `{id, space}` |
 
 `GET /api/overview` 额外返回 `demo`、`plugins` 与 `widgets` 字段：
 
@@ -1527,6 +1532,53 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - 脚手架可生成同类插件：`python tools/create_plugin.py <plugin_id>`，
   详细规范见 `docs/plugin-guide.md`。
 
+### 7.6 个人剪藏插件：`quick_inbox`
+
+`quick_inbox`（灵感剪藏，默认关闭）演示“本地小数据 + 后台轻量网络增强”：
+
+- 启用后注入「剪藏」导航标签、最近 3 条概览卡片，以及
+  `GET/POST /api/clips`、`POST /api/clips/archive`、
+  `POST /api/clips/save-to-space`；
+- 网关指令：`/clip <内容或链接>`（快速保存）、`/clips`（最近 5 条），
+  分别由 `gateway_clip` / `gateway_clips` 处理；
+- 数据独立存放在 `<工作区>/clips/clips.json`（原子写 + FileLock）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-12T09:00:00+08:00",
+  "clips": [
+    {
+      "id": "c-0001",
+      "kind": "link",
+      "content": "https://example.com/post",
+      "url": "https://example.com/post",
+      "title": "示例文章",
+      "tags": ["灵感"],
+      "archived": false,
+      "created_at": "2026-12-12T09:00:00+08:00",
+      "updated_at": "2026-12-12T09:00:04+08:00",
+      "saved_to": [
+        {
+          "space": "life-space",
+          "space_name": "生活手账",
+          "path": "剪藏/2026/c-0001-示例文章.md",
+          "url": "/api/file?course=life-space&root=materials&path=…",
+          "at": "2026-12-12T09:01:00+08:00"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `kind`：`text` / `link`；链接先本地保存，再由后台线程以 4 秒超时、
+  256 KiB 上限抓取网页 `<title>`，失败 / 离线 / 解析不到时标题保留原链接；
+- 转存只在用户显式操作时写入目标空间，目标是
+  `<空间>/materials/剪藏/<年份>/<id>-<标题>.md`；仅允许
+  `category` 为 `life` 或 `project` 的空间，`saved_to` 记录转存历史；
+- 插件停用只解除导航与接口挂载，不删除 `clips/` 或已转存的资料。
+
 ---
 
 ## 8. 版本与兼容策略
@@ -1541,6 +1593,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.9 | `quick_inbox` 灵感剪藏插件：`clips/clips.json`（文本 / 链接、标签、归档、转存历史）、后台标题抓取与离线降级、life/project 空间 Markdown 转存、`/clip` 与 `/clips` 网关指令；新增插件 API 清单 |
 | 2026-12-12 | 1.8 | 插件指令动态发现：网关新增只读鉴权接口 `GET /api/bot/commands`（插件 id/name/enabled + gateway_commands + 已启用指令平铺），供外部 IM/桥接器自动发现，无需为每个新插件改桥接代码 |
 | 2026-12-12 | 1.7 | 插件生态：`habit_pulse` 习惯插件（`habits/habits.json`、打卡/Streak/热力图、`/habit` 网关指令）；`plugin.json` 新增 `gateway_commands`；导入接口按空间 `category` 分流（life/project/work 轻量归档）；新增 `docs/plugin-guide.md` 与 `tools/create_plugin.py` |
 | 2026-12-12 | 1.6 | 微内核重构：通用事务与空间底座 + `plugins/study_pack` 插件；`nav_tabs` 动态导航、插件中心与热切换、`state/plugins.json` 自动迁移；空间分类 `category`、周期性待办 `repeat`；`GET /api/spaces`、`/api/plugins`、`/api/calendar.ics`；导入钩子支持 `questions` |

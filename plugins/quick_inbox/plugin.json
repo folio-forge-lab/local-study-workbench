@@ -1,0 +1,62 @@
+{
+  "id": "quick_inbox",
+  "name": "灵感剪藏",
+  "version": "1.0.0",
+  "description": "随时记录文本想法或网页链接，自动尝试抓取标题，并在本机整理、归档、转存为生活 / 项目空间的 Markdown 资料。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "nav_tabs": [
+    {
+      "id": "clips",
+      "label": "剪藏",
+      "icon": "✂",
+      "render": "web/clips.js",
+      "handler": "tab_clips"
+    }
+  ],
+  "overview_widgets": [
+    {
+      "id": "recent_clips",
+      "title": "最近剪藏",
+      "handler": "widget_recent_clips",
+      "tab": "clips"
+    }
+  ],
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/clips",
+      "handler": "get_clips"
+    },
+    {
+      "method": "POST",
+      "path": "/api/clips",
+      "handler": "post_create_clip"
+    },
+    {
+      "method": "POST",
+      "path": "/api/clips/archive",
+      "handler": "post_archive_clip"
+    },
+    {
+      "method": "POST",
+      "path": "/api/clips/save-to-space",
+      "handler": "post_save_to_space"
+    }
+  ],
+  "gateway_commands": [
+    {
+      "name": "clip",
+      "handler": "gateway_clip",
+      "usage": "/clip <内容或链接>",
+      "summary": "快速保存一条灵感或网页链接"
+    },
+    {
+      "name": "clips",
+      "handler": "gateway_clips",
+      "usage": "/clips",
+      "summary": "查看最近 5 条剪藏"
+    }
+  ]
+}

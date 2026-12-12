@@ -76,6 +76,19 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。宿主
 | 网关指令 | `/habit [list\|new\|done\|stats]` | `POST /api/bot/command` |
 | 独立存储 | `<工作区>/habits/habits.json`，停用不删数据 | `habits/` |
 
+### Quick Inbox 插件（`plugins/quick_inbox/`）
+
+灵感剪藏：随手记录文本想法或网页链接，本地整理后转存为空间资料
+（默认关闭，插件中心一键开启）：
+
+| 能力 | 说明 | 入口 |
+| --- | --- | --- |
+| 快速记录 | 文本想法 / http(s) 链接；链接在后台轻量抓取标题，超时或离线保留原链接 | `GET/POST /api/clips` |
+| 整理 | 关键词 / 标签检索、归档与恢复、最近 3 条概览卡片 | 「剪藏」标签页 |
+| 转存 | 一键写成 life / project 空间的 Markdown 资料 | `POST /api/clips/save-to-space` |
+| 网关指令 | `/clip <内容或链接>`、`/clips` | `POST /api/bot/command` |
+| 独立存储 | `<工作区>/clips/clips.json`，停用不删数据 | `clips/` |
+
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
 
@@ -97,14 +110,15 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。宿主
 │  └─ bricks|exam|compendium/   兼容转发层（实现位于 plugins/study_pack）
 ├─ plugins/
 │  ├─ study_pack/      plugin.json + plugin.py + 学习内核 + web/*.js
-│  └─ habit_pulse/     习惯打卡插件（habits/ 独立数据 + /habit 网关指令）
+│  ├─ habit_pulse/     习惯打卡插件（habits/ 独立数据 + /habit 网关指令）
+│  └─ quick_inbox/     灵感剪藏插件（clips/ 独立数据 + /clip /clips 网关指令）
 ├─ docs/data-contracts.md   工作区布局与全部文件 Schema（含插件契约 §7）
 ├─ docs/plugin-guide.md     插件清单字段、挂载面、钩子与脚手架规范
 ├─ examples/
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、规则样例与 create_plugin.py 脚手架
-├─ tests/                    152 项离线单元测试（localhost / mock）
+├─ tests/                    160 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -251,6 +265,7 @@ curl -s http://localhost:8766/api/bot/command \
 - 基础模式支持 `/status`、`/today`、`/ddl`、`/help`；
   启用 Study Pack 后追加 `/brick`、`/mock`（含 OJ 与渐进提示）；
   启用 Habit Pulse 后追加 `/habit`（列表 / 新建 / 打卡 / 周统计）；
+  启用 Quick Inbox 后追加 `/clip <内容或链接>` 与 `/clips`；
 - 配置 `workspace.json.llm` 后支持自然语言；写操作会进入 60 秒二次确认
   （`state/pending_actions.json`），回复「确认 / 取消」完成多轮交互；
 - 未配置 LLM 时，非斜杠输入返回斜杠指令引导，绝不阻断主流程。
@@ -354,7 +369,8 @@ curl -s http://localhost:8766/api/v1/import/bundle \
 ## 数据契约与文档
 
 - [docs/data-contracts.md](docs/data-contracts.md)：工作区布局与全部文件
-  Schema（v1.7，含微内核插件契约、空间分类、周期待办、导入分流与 habits/）；
+  Schema（v1.9，含微内核插件契约、空间分类、周期待办、导入分流与
+  habits/、clips/）；
 - [docs/plugin-guide.md](docs/plugin-guide.md)：插件清单字段、挂载面、
   生命周期 / 网关指令 / 导入钩子与脚手架规范；
 - [AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md)：本地 AI Agent 的接线、红线与验收命令。
@@ -362,7 +378,7 @@ curl -s http://localhost:8766/api/v1/import/bundle \
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 152 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 160 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
