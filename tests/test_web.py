@@ -19,8 +19,18 @@ sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(ROOT))
 
 from _demo_support import copy_demo, load_json  # noqa: E402
+from src.common.net import is_local_host  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.web.server import create_web_server, ensure_token  # noqa: E402
+
+
+class NetTests(unittest.TestCase):
+    def test_loopback_detection(self) -> None:
+        self.assertTrue(is_local_host("localhost"))
+        self.assertTrue(is_local_host("127" ".0.0.1"))
+        self.assertTrue(is_local_host("::1"))
+        self.assertFalse(is_local_host("192.0.2.1"))
+        self.assertFalse(is_local_host(""))
 
 
 class WebTests(unittest.TestCase):
@@ -29,13 +39,13 @@ class WebTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.wb = copy_demo(self.tmp)
-        self.server = create_web_server(self.wb, host="127.0.0.1", port=0)
+        self.server = create_web_server(self.wb, host="localhost", port=0)
         thread = threading.Thread(target=self.server.serve_forever,
                                   daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.base = f"http://localhost:{self.server.server_address[1]}"
 
     def _get(self, path: str, headers: dict | None = None):
         request = urllib.request.Request(self.base + path,
@@ -56,10 +66,14 @@ class WebTests(unittest.TestCase):
         status, body, _headers = self._get("/")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
-        self.assertEqual(page.count('class="tab'), 5)
-        for label in ("Sprint · Recall", "Knowledge Board", "Workshop",
-                      "Mock Exam", "Affairs"):
+        self.assertEqual(page.count('data-tab="'), 5)
+        self.assertEqual(page.count('<button class="tab'), 5)
+        for label in ("冲刺", "看板", "工坊", "考试", "事务"):
             self.assertIn(label, page)
+        self.assertIn("全部展开", page)
+        self.assertIn("全部收起", page)
+        self.assertIn("--radius", page)
+        self.assertIn("http://localhost:8768/", page)
         self.assertIn("/assets/katex/katex.min.css", page)
         self.assertIn("/assets/katex/contrib/auto-render.min.js", page)
         self.assertNotIn("cdn.", page.lower())
@@ -166,6 +180,86 @@ class WebTests(unittest.TestCase):
             "args": {"dry_run": True}})
         self.assertTrue(payload["ok"])
 
+    def test_materials_status_preview_and_range(self) -> None:
+        mat_dir = (self.wb / "courses" / "calculus-1" / "materials"
+                   / "2026" / "真题")
+        mat_dir.mkdir(parents=True, exist_ok=True)
+        pdf_bytes = (b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+                     b"trailer\n<<>>\n%%EOF\n")
+        (mat_dir / "2026-final-demo.pdf").write_bytes(pdf_bytes)
+        (mat_dir / "2026-notes.md").write_text("# 演示资料\n\n公式 $x^2$。\n",
+                                               encoding="utf-8")
+        status, body, _ = self._get("/api/materials?course=calculus-1")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        items = payload["courses"][0]["items"]
+        pdf_item = next(item for item in items
+                        if item["name"] == "2026-final-demo.pdf")
+        self.assertEqual(pdf_item["category"], "真题")
+        self.assertEqual(pdf_item["year"], "2026")
+        self.assertEqual(pdf_item["status"], "todo")
+
+        status, body, headers = self._get(pdf_item["url"])
+        self.assertEqual(status, 200)
+        self.assertEqual(body, pdf_bytes)
+        self.assertIn("application/pdf", headers.get("Content-Type", ""))
+        self.assertIn("inline", headers.get("Content-Disposition", ""))
+        status, body, headers = self._get(
+            pdf_item["url"], headers={"Range": "bytes=0-3"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"%PDF")
+        self.assertIn("bytes 0-3/", headers.get("Content-Range", ""))
+
+        status, updated = self._post("/api/action", {
+            "action": "material.status",
+            "args": {"course": "calculus-1", "root": pdf_item["root"],
+                     "path": pdf_item["path"], "source_id": "",
+                     "status": "done"},
+        })
+        self.assertTrue(updated["ok"])
+        self.assertEqual(updated["status_label"], "已完成")
+        refreshed = json.loads(
+            self._get("/api/materials?course=calculus-1")[1])
+        statuses = {item["name"]: item["status"]
+                    for item in refreshed["courses"][0]["items"]}
+        self.assertEqual(statuses["2026-final-demo.pdf"], "done")
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/file?course=calculus-1&root=materials"
+                      "&path=../course_meta.json")
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_ddl_attachments_match_display_name(self) -> None:
+        mat_dir = self.wb / "courses" / "calculus-1" / "materials" / "真题"
+        mat_dir.mkdir(parents=True, exist_ok=True)
+        (mat_dir / "2026-midterm.pdf").write_bytes(
+            b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+        ddls_path = self.wb / "ddls.json"
+        ddls = load_json(ddls_path)
+        for item in ddls:
+            if item.get("id") == 2:
+                item["course"] = "Calculus I (Demo)"
+        ddls_path.write_text(json.dumps(ddls, ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+        affairs = json.loads(self._get("/api/affairs")[1])
+        row = next(item for bucket in affairs["ddls"].values()
+                   for item in bucket if item.get("id") == 2)
+        names = [attachment["name"] for attachment in row["attachments"]]
+        self.assertIn("2026-midterm.pdf", names)
+
+    def test_lecture_badges_and_links(self) -> None:
+        workshop = json.loads(self._get("/api/workshop")[1])
+        calculus = next(course for course in workshop["courses"]
+                        if course["slug"] == "calculus-1")
+        kinds = {lecture["stem"]: lecture["kind"]
+                 for lecture in calculus["lectures"]}
+        recitation = next(stem for stem in kinds if "复习课" in stem)
+        self.assertEqual(kinds[recitation], "recitation")
+        self.assertTrue(any(lecture["kind"] == "lecture"
+                            for lecture in calculus["lectures"]))
+        self.assertTrue(any(artifact.get("url")
+                            for artifact in calculus["artifacts"].values()))
+
     def test_wrong_image_ingest_with_text(self) -> None:
         question_bank_path = (self.wb / "courses" / "calculus-1" / "bank"
                               / "question_bank.json")
@@ -201,14 +295,14 @@ class TokenSecurityTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.wb = copy_demo(self.tmp)
         self.server = create_web_server(
-            self.wb, host="127.0.0.1", port=0, require_token=True,
+            self.wb, host="localhost", port=0, require_token=True,
             token="demo-web-token")
         thread = threading.Thread(target=self.server.serve_forever,
                                   daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.base = f"http://localhost:{self.server.server_address[1]}"
 
     def test_token_required_and_cookie(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:

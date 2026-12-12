@@ -15,7 +15,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m src.web",
         description="FolioForge 五标签页 Web 控制台")
     parser.add_argument("--data-dir", default=None)
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--lan", action="store_true",
                         help="监听 0.0.0.0 并强制校验 Web Token")

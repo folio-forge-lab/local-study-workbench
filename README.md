@@ -59,7 +59,7 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。它只
 │  ├─ demo_workspace/        完全虚构的示例工作区（calculus-1 / intro-cs）
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁与规则样例
-├─ tests/                    104 项离线单元测试（localhost / mock）
+├─ tests/                    100+ 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -75,6 +75,8 @@ FolioForge 不绑定任何学校、教学平台、账号或云端服务。它只
    ├─ course_meta.json  sessions_index.json  mastery.json
    ├─ bricks/*.bricks.json + bricks_index.json
    ├─ cheatsheets/<slug>_cheatsheet.{md,tex,pdf} + <slug>_weak_pack.*
+   ├─ materials/<类型>/<年份>/...     课程资料（PDF / 图片 / Markdown）
+   ├─ imports/<import_id>/            外部笔记包（PDF / Markdown / 知识砖）
    ├─ knowledge_map/kp_sources.json
    └─ bank/question_bank.json  wrong_book.json  exams/  kb_fts.sqlite
 ```
@@ -100,16 +102,38 @@ python -m src.planner brief --data-dir /tmp/my-workbench --date 2026-12-11
 
 # 3. 启动五标签页 Web 控制台（默认仅本机）
 python -m src.web --data-dir examples/demo_workspace --port 8765
-# 打开 http://127.0.0.1:8765/
+# 打开 http://localhost:8765/
 ```
 
-Web 控制台包含五个标签页：
+Web 控制台包含五个标签页（桌面 / 手机均为紧凑导航）：
 
-1. **Sprint · Recall**：今日冲刺拆包与到期/未来 7 天复习队列；
-2. **Knowledge Board**：砖块看板、逐讲热力图、只读讲义预览；
-3. **Workshop**：速查表/薄弱点汇编编译与预览、合订本清单；
-4. **Mock Exam**：笔试/OJ 组卷、3 级渐进提示、判分、图片错题入库；
-5. **Affairs**：DDL 分档、监控事件、通知队列与安全预览动作。
+1. **冲刺 · Sprint / Recall**：今日拆包与到期/未来 7 天复习队列；
+2. **看板 · Knowledge Board**：砖块看板、逐讲热力图、抽屉式讲义预览；
+3. **工坊 · Workshop**：速查表与合订本、**默认折叠的单讲笔记**（顶部一键全部展开 / 收起）、
+   按类型 / 年份收进手风琴的**课程资料**（做题状态切换、筛选、PDF 内嵌预览）；
+4. **考试 · Mock Exam**：笔试/OJ 组卷、3 级渐进提示、判分、图片错题入库；
+5. **事务 · Affairs**：DDL 可展开完整元数据与关联资料，PDF 在右侧抽屉内嵌预览。
+
+界面使用统一 Design Tokens（圆角、阴影层级、字重与语义色徽章），
+窄屏下导航不折行、卡片单列、触控按钮留足间距；深链支持
+`/#workshop`、`/#affairs` 等直接定位标签页。
+
+工坊的 **新建 / 生成笔记** 按钮会打开 `local-study-core` 的 Note Studio
+（`http://localhost:8768`）；生成完成后可一键推送回本工作台。
+
+### 课程资料目录约定
+
+把 PDF / 图片 / Markdown 放进：
+
+```text
+<data_dir>/courses/<course_slug>/materials/<类型>/<年份>/<文件>
+```
+
+- `类型` 可为 `真题`、`讲义`、`复习资料` 等（也支持 `exam` / `handout` 等英文关键词）；
+- 年份从文件名或上级目录中的 `20xx` 自动识别，缺失时归入「未标年份」；
+- 做题状态保存在 `state/materials_state.json`（未做 / 在做 / 已完成）；
+- 速查表与 `imports/` 中的导入笔记会自动出现在资料列表；
+- 资料接口只允许课程目录与已绑定上游源内的可预览文件，支持 Range 跳页。
 
 局域网访问使用 `--lan`（强制 Token）：
 
@@ -121,7 +145,7 @@ python -m src.web --data-dir /tmp/my-workbench --print-token   # 查看 Token
 ## HTTP 网关接入示例
 
 网关把同一套指令路由暴露为 `POST /api/bot/command`，供你自己的私有 IM 转发
-脚本调用；默认只监听 `127.0.0.1`。
+脚本调用；默认只监听 `localhost`。
 
 ```bash
 # 终端 A：启动网关（Token 也可以放在 STUDY_GATEWAY_TOKEN 环境变量里）
@@ -132,7 +156,7 @@ python -m src.gateway --data-dir /tmp/my-workbench --serve --port 8766 \
 python -m src.gateway --data-dir /tmp/my-workbench --cmd "/today"
 
 # 终端 B：HTTP 调用
-curl -s http://127.0.0.1:8766/api/bot/command \
+curl -s http://localhost:8766/api/bot/command \
   -H "Authorization: Bearer demo-token" \
   -H "Content-Type: application/json" \
   -d '{"request_id":"demo-1","text":"/today"}'
@@ -156,6 +180,59 @@ curl -s http://127.0.0.1:8766/api/bot/command \
 - 配置 `workspace.json.llm` 后支持自然语言；写操作会进入 60 秒二次确认
   （`state/pending_actions.json`），回复「确认 / 取消」完成多轮交互；
 - 未配置 LLM 时，非斜杠输入返回斜杠指令引导，绝不阻断主流程。
+
+## 标准插件导入接口（笔记 / 知识砖 / 课程元数据）
+
+本地网关（8766）提供稳定导入契约，供 `local-study-core` 的 Note Studio
+或任意第三方笔记工具推送产物：
+
+```http
+POST /api/v1/import/bundle
+Content-Type: application/json
+Authorization: Bearer <可选 Token>
+```
+
+```json
+{
+  "schema_version": "1.0",
+  "import_id": "可选，重复导入返回 409；overwrite=true 可覆盖",
+  "course": { "slug": "linear-algebra", "display_name": "线性代数",
+              "domain": "math", "semester": "2026-fall" },
+  "session": { "session_id": "2026-03-05_lecture-3",
+               "title": "第 3 讲", "lecture_date": "2026-03-05" },
+  "notes": { "markdown": "# …", "tex": "…",
+             "pdf_base64": "<BASE64>", "pdf_name": "lecture-3.pdf" },
+  "bricks": { "lecture_stem": "2026-03-05_lecture-3",
+              "bricks": [ { "brick_id": "…#b001", "title": "…",
+                            "kind": "theorem", "body_md": "…" } ] },
+  "metadata": { "pipeline": "local-study-core" }
+}
+```
+
+- 课程不存在时自动注册，并挂载指向 `courses/<slug>/imports` 的只读源；
+- 文件落在 `courses/<slug>/imports/<import_id>/`，写入原子替换；
+- 响应包含 `import_id`、`course_created`、文件校验和与预览路径；
+- 契约摘要可 `GET /api/v1/import/schema` 查询；
+- 知识砖仅落盘存档，不会被自动合并进现有砖块库，避免污染掌握度数据。
+
+```bash
+# 查询契约
+curl -s http://localhost:8766/api/v1/import/schema
+
+# 推送示例（PDF 需自行 Base64）
+curl -s http://localhost:8766/api/v1/import/bundle \
+  -H "Content-Type: application/json" \
+  -d '{"schema_version":"1.0","course":{"slug":"demo-import"},
+       "notes":{"markdown":"# 演示"}}'
+```
+
+端口约定（均只监听 localhost）：
+
+| 端口 | 服务 | 说明 |
+| --- | --- | --- |
+| 8765 | 本仓库 Web 控制台 | 五标签页界面 |
+| 8766 | 本仓库 HTTP 网关 | 指令接口 + `/api/v1/import/bundle` |
+| 8768 | `local-study-core` Note Studio | 拖拽式笔记生成，可回链本仓库 |
 
 ## 设计边界：开源通用内核 vs 私有外部适配器
 
@@ -185,7 +262,7 @@ curl -s http://127.0.0.1:8766/api/bot/command \
 ## 安全与隐私
 
 - **上游只读**：扫描 `core_output` / `flat_dir` 时绝不写入、移动或删除上游文件；
-- **本机优先**：网关与 Web 默认绑定 `127.0.0.1`；`--lan` 强制 Token
+- **本机优先**：网关与 Web 默认绑定 `localhost`；`--lan` 强制 Token
   （`state/web_token.txt`，`--print-token` 查看），网关支持 Bearer Token；
 - **凭证不进仓库**：Gist 令牌只读环境变量 `STUDY_WORKBENCH_GIST_TOKEN` /
   `GITHUB_TOKEN`；通知通道凭证优先读环境变量；
@@ -208,7 +285,7 @@ python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
 CI 在 ubuntu / windows 上分别运行隐私门禁与单元测试（Python 3.11 / 3.12）；
-所有网络相关测试使用 `127.0.0.1` 本地服务或 `unittest.mock`，不访问外网。
+所有网络相关测试使用 `localhost` 本地服务或 `unittest.mock`，不访问外网。
 
 ## 可选依赖
 

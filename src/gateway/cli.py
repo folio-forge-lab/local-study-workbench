@@ -19,7 +19,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--cmd", default="", help="直接执行一条指令后退出")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--serve", action="store_true", help="启动 HTTP 网关")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--token", default=None)
     parser.add_argument("--print-token", action="store_true",

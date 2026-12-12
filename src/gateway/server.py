@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本地 HTTP 网关：POST /api/bot/command（默认 127.0.0.1，Bearer Token 可选）。"""
+"""本地 HTTP 网关：命令接口 + 标准插件导入接口（默认 localhost，Token 可选）。"""
 from __future__ import annotations
 
 import json
@@ -11,11 +11,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..common.atomic import atomic_write_text
+from ..common.net import is_local_host
 from ..common.workspace import Workspace
+from ..contracts.models import ContractError
+from .imports import (
+    MAX_IMPORT_BYTES,
+    BundleConflict,
+    BundleError,
+    import_bundle,
+    import_schema,
+)
 from .router import CommandRouter
 
 MAX_BODY_BYTES = 64 * 1024
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+COMMAND_PATH = "/api/bot/command"
+IMPORT_PATH = "/api/v1/import/bundle"
+LOCAL_HOSTS = {"localhost", "::1"}
 TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
 
 
@@ -61,10 +72,11 @@ class GatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address, router_factory: Callable[[], CommandRouter],
-                 token: str = "") -> None:
+                 token: str = "", data_dir: str | Path | None = None) -> None:
         super().__init__(address, GatewayHandler)
         self.router_factory = router_factory
         self.token = token
+        self.data_dir = Path(data_dir) if data_dir is not None else None
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -95,14 +107,30 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return bool(supplied) and secrets.compare_digest(supplied, token)
 
     def do_GET(self):
-        if self.path.split("?")[0] == "/health":
-            self._send_json({"ok": True, "service": "folioforge-gateway",
-                             "auth": bool(getattr(self.server, "token", ""))})
+        path = self.path.split("?")[0]
+        if path == "/health":
+            self._send_json({
+                "ok": True,
+                "service": "folioforge-gateway",
+                "auth": bool(getattr(self.server, "token", "")),
+                "command": COMMAND_PATH,
+                "import": IMPORT_PATH,
+            })
+            return
+        if path == "/api/v1/import/schema":
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            self._send_json(import_schema())
             return
         self._send_json({"ok": False, "error": "Not Found"}, status=404)
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/api/bot/command":
+        path = self.path.split("?")[0]
+        if path not in (COMMAND_PATH, IMPORT_PATH):
             self._send_json({"ok": False, "error": "Not Found"}, status=404)
             return
         if not self._authorized():
@@ -118,7 +146,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Content-Length 无效"},
                             status=400)
             return
-        if size <= 0 or size > MAX_BODY_BYTES:
+        limit = MAX_IMPORT_BYTES if path == IMPORT_PATH else MAX_BODY_BYTES
+        if size <= 0 or size > limit:
             self._send_json({"ok": False, "error": "请求体为空或过大"},
                             status=400)
             return
@@ -133,6 +162,40 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "请求体必须是 JSON 对象"},
                             status=400)
             return
+        if path == IMPORT_PATH:
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "import_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            try:
+                workspace = Workspace.open(data_dir)
+                result = import_bundle(workspace, payload)
+            except BundleConflict as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "import_conflict",
+                                           "message": str(exc)}}, status=409)
+                return
+            except (BundleError, ContractError, ValueError) as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "import_invalid",
+                                           "message": str(exc)}}, status=400)
+                return
+            except OSError as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "import_failed",
+                                           "message": str(exc)}}, status=500)
+                return
+            except Exception as exc:  # noqa: BLE001 - 网关不崩溃
+                self._send_json({"ok": False,
+                                 "error": {"code": "internal_error",
+                                           "message": f"{type(exc).__name__}: {exc}"}},
+                                status=500)
+                return
+            self._send_json(result)
+            return
         try:
             router = self.server.router_factory()
             response = router.handle(payload)
@@ -145,7 +208,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send_json(response)
 
 
-def create_server(data_dir: str | Path, *, host: str = "127.0.0.1",
+def create_server(data_dir: str | Path, *, host: str = "localhost",
                   port: int = 8766, token: str | None = None,
                   now_provider=None, llm=None,
                   router: CommandRouter | None = None) -> GatewayServer:
@@ -156,14 +219,15 @@ def create_server(data_dir: str | Path, *, host: str = "127.0.0.1",
     else:
         factory = lambda: CommandRouter(  # noqa: E731
             Workspace.open(data_dir), llm=llm, now_provider=now_provider)
-    return GatewayServer((host, int(port)), factory, token=effective_token)
+    return GatewayServer((host, int(port)), factory, token=effective_token,
+                         data_dir=data_dir)
 
 
-def serve(data_dir: str | Path, *, host: str = "127.0.0.1", port: int = 8766,
+def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
           token: str | None = None) -> int:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
-    if not effective_token and host not in LOCAL_HOSTS:
+    if not effective_token and not is_local_host(host):
         print("拒绝启动：非本机监听必须配置 Bearer Token"
               f"（--token 或环境变量 {TOKEN_ENV}）。", file=sys.stderr)
         return 2

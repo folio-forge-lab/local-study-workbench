@@ -92,11 +92,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def _start_http(routes: dict[str, tuple[bytes, str]]):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server = ThreadingHTTPServer(("localhost", 0), _Handler)
     server.routes = routes
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    base = f"http://127.0.0.1:{server.server_address[1]}"
+    base = f"http://localhost:{server.server_address[1]}"
     return server, base
 
 

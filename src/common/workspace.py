@@ -64,6 +64,8 @@ def standard_course_paths(course_dir: Path) -> dict[str, Path]:
         "question_bank": course_dir / "bank" / "question_bank.json",
         "wrong_book": course_dir / "bank" / "wrong_book.json",
         "fts_db": course_dir / "bank" / "kb_fts.sqlite",
+        "materials_dir": course_dir / "materials",
+        "imports_dir": course_dir / "imports",
     }
 
 
@@ -138,7 +140,8 @@ class Workspace:
 
     def ensure_course_layout(self, slug: str) -> dict[str, Path]:
         paths = self.paths(slug)
-        for key in ("bricks_dir", "cheatsheets_dir", "knowledge_map_dir", "bank_dir"):
+        for key in ("bricks_dir", "cheatsheets_dir", "knowledge_map_dir",
+                    "bank_dir", "materials_dir", "imports_dir"):
             paths[key].mkdir(parents=True, exist_ok=True)
         return paths
 

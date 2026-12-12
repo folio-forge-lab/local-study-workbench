@@ -2,6 +2,7 @@
 """网关：斜杠命令、NL 确认状态机、Bearer Token 与 CLI 调试。"""
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -21,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from _demo_support import copy_demo, load_json  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import CommandRouter, create_server  # noqa: E402
+from src.web import data as web_data  # noqa: E402
 
 
 class Clock:
@@ -195,14 +197,14 @@ class GatewayHttpTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.wb = copy_demo(self.tmp)
-        self.server = create_server(self.wb, host="127.0.0.1", port=0,
+        self.server = create_server(self.wb, host="localhost", port=0,
                                     token="demo-gateway-token")
         thread = threading.Thread(target=self.server.serve_forever,
                                   daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.base = f"http://localhost:{self.server.server_address[1]}"
 
     def _post(self, payload, headers=None):
         request = urllib.request.Request(
@@ -261,6 +263,146 @@ class GatewayHttpTests(unittest.TestCase):
         payload = json.loads(cp.stdout)
         self.assertTrue(payload["ok"])
         self.assertIn("2 门", payload["message"])
+
+
+class GatewayImportTests(unittest.TestCase):
+    """标准插件导入：PDF / Markdown / 知识砖 / 课程元数据。"""
+
+    PDF = (b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+           b"trailer\n<<>>\n%%EOF\n")
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.server = create_server(self.wb, host="localhost", port=0,
+                                    token="demo-gateway-token")
+        thread = threading.Thread(target=self.server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.auth = {"Authorization": "Bearer demo-gateway-token"}
+
+    def _post(self, payload, path="/api/v1/import/bundle", headers=None):
+        request = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", **(headers or {})},
+            method="POST")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.loads(
+                response.read().decode("utf-8"))
+
+    def _bundle(self, **overrides):
+        bundle = {
+            "schema_version": "1.0",
+            "import_id": "demo-import-1",
+            "course": {"slug": "demo-import", "display_name": "导入演示课",
+                       "domain": "math", "semester": "2026-fall"},
+            "session": {"session_id": "2026-03-05_lecture-3",
+                        "title": "第 3 讲：演示", "lecture_date": "2026-03-05"},
+            "notes": {
+                "markdown": "# 第 3 讲\n\n演示公式 $a^2+b^2=c^2$。\n",
+                "pdf_base64": base64.b64encode(self.PDF).decode("ascii"),
+                "pdf_name": "../第3讲.pdf",
+            },
+            "bricks": [{"brick_id": "2026-03-05_lecture-3#b001",
+                        "title": "演示定理", "kind": "theorem",
+                        "body_md": "演示正文"}],
+            "metadata": {"pipeline": "demo"},
+        }
+        bundle.update(overrides)
+        return bundle
+
+    def test_import_schema_and_bundle(self) -> None:
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/schema", headers=self.auth)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            schema = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(schema["ok"])
+        self.assertEqual(schema["endpoint"], "/api/v1/import/bundle")
+        self.assertIn("notes", schema["fields"])
+
+        status, payload = self._post(self._bundle(), headers=self.auth)
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["import_id"], "demo-import-1")
+        self.assertTrue(payload["course_created"])
+        self.assertIn("pdf", payload["preview"])
+
+        import_dir = (self.wb / "courses" / "demo-import" / "imports"
+                      / "demo-import-1")
+        self.assertEqual((import_dir / "notes" / "第3讲.pdf").read_bytes(),
+                         self.PDF)
+        self.assertTrue((import_dir / "notes" / "notes.md").is_file())
+        self.assertTrue((import_dir / "bricks" / "2026-03-05_lecture-3"
+                         ".bricks.json").is_file())
+        metadata = json.loads((import_dir / "metadata.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(metadata["metadata"]["pipeline"], "demo")
+        raw_metadata = (import_dir / "metadata.json").read_text(
+            encoding="utf-8")
+        self.assertNotIn("pdf_base64", raw_metadata)
+
+        courses = load_json(self.wb / "courses.json")
+        self.assertIn("demo-import",
+                      [row["course_slug"] for row in courses["courses"]])
+
+        workspace = Workspace.open(self.wb)
+        materials = web_data.materials_view(workspace, "demo-import")
+        items = materials["courses"][0]["items"]
+        imported = next(item for item in items
+                        if item["name"] == "第3讲.pdf")
+        self.assertEqual(imported["category"], "导入笔记")
+        self.assertEqual(imported["root"], "imports")
+
+    def test_import_conflict_overwrite_and_invalid(self) -> None:
+        self.assertTrue(self._post(self._bundle(), headers=self.auth)[1]["ok"])
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/bundle",
+            data=json.dumps(self._bundle()).encode("utf-8"),
+            headers={"Content-Type": "application/json", **self.auth},
+            method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=30)
+        self.assertEqual(ctx.exception.code, 409)
+
+        status, payload = self._post(
+            self._bundle(overwrite=True), headers=self.auth)
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["overwritten"])
+
+        bad = self._bundle(import_id="demo-bad", notes={
+            "pdf_base64": base64.b64encode(b"not a pdf").decode("ascii")})
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/bundle",
+            data=json.dumps(bad).encode("utf-8"),
+            headers={"Content-Type": "application/json", **self.auth},
+            method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=30)
+        self.assertEqual(ctx.exception.code, 400)
+
+        bad_slug = self._bundle(course={"slug": "Bad Slug!"})
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/bundle",
+            data=json.dumps(bad_slug).encode("utf-8"),
+            headers={"Content-Type": "application/json", **self.auth},
+            method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=30)
+        self.assertEqual(ctx.exception.code, 400)
+
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/bundle",
+            data=json.dumps(self._bundle()).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=30)
+        self.assertEqual(ctx.exception.code, 401)
 
 
 if __name__ == "__main__":

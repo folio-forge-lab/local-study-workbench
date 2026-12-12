@@ -1052,7 +1052,7 @@ python -m src.notifier channels --data-dir <dir>
 
 # 指令网关与 Web 控制台
 python -m src.gateway --data-dir <dir> --cmd "/today"
-python -m src.gateway --data-dir <dir> --serve [--host 127.0.0.1] [--port 8766] \
+python -m src.gateway --data-dir <dir> --serve [--host localhost] [--port 8766] \
   [--token <token>] [--print-token]
 python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 ```
@@ -1083,12 +1083,13 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 网关命令：`python -m src.gateway --data-dir <dir> --serve [--host --port --token]`；
 命令行调试：`python -m src.gateway --data-dir <dir> --cmd "/today"`。
 
-- 默认监听 `127.0.0.1:8766`；非本机监听必须配置 Token；
+- 默认监听 `localhost:8766`；非本机监听必须配置 Token；
 - Token 解析顺序：`--token` > 环境变量 `STUDY_GATEWAY_TOKEN` >
   `workspace.json.gateway.token` > `state/gateway_token.txt`；
   配置了 Token 时要求 `Authorization: Bearer <token>`（或 `X-Gateway-Token`），
   否则返回 401；
-- 请求体 JSON 上限 64KB；`GET /health` 无鉴权返回服务状态；
+- 指令请求体 JSON 上限 64KB；导入接口上限 128MB（PDF 80MB）；
+  `GET /health` 无鉴权返回服务状态与可用接口；
 - 响应 `message` 为可直接转发到 IM 的纯文本；`confirm` 在自然语言写操作
   待确认时返回 `{id, summary, expires_at}`。
 
@@ -1184,13 +1185,15 @@ python -m src.web --data-dir <dir> --port 8765 --lan     # 局域网 + 强制 To
 python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
 ```
 
-- **五个标签页**：`Sprint · Recall`（今日冲刺与间隔记忆）、
-  `Knowledge Board`（砖块看板与热力图）、`Workshop`（速查表与合订本工坊）、
-  `Mock Exam`（在线笔试 / OJ 限时 + 3 级渐进提示）、
-  `Affairs`（DDL 与监控事件）；
+- **五个标签页**：`冲刺`（今日冲刺与间隔记忆）、
+  `看板`（砖块看板与热力图）、`工坊`（速查表、默认折叠的单讲笔记、
+  按类型/年份折叠的课程资料）、`考试`（在线笔试 / OJ 限时 + 3 级渐进提示）、
+  `事务`（DDL 完整详情、关联资料与监控事件）；
+- 统一 Design Tokens（圆角、阴影层级、字重、语义色徽章）；窄屏单列、
+  导航横向滚动不折行；深链 `/#workshop` 等可直接定位；
 - 公式渲染复用仓库内 vendored KaTeX（`src/web/assets/katex/`），
   完全离线，不依赖任何 CDN；
-- 默认 `127.0.0.1` 无需 Token；`--lan` 监听 `0.0.0.0` 并强制校验
+- 默认 `localhost` 无需 Token；`--lan` 监听 `0.0.0.0` 并强制校验
   `state/web_token.txt`。Token 可通过 `?token=`、`Authorization: Bearer`、
   `X-Web-Token` 或 Cookie `folioforge_token` 提供（首次带 `?token=` 访问
   页面会自动写入 Cookie）。
@@ -1208,13 +1211,19 @@ HTTP API：
 | GET | `/api/affairs` | DDL 分档、监控事件与通知队列 |
 | GET | `/api/lecture?course=&stem=` | 只读讲义 Markdown |
 | GET | `/api/cheatsheet?course=` | 速查表 Markdown |
+| GET | `/api/materials?course=` | 课程资料（类型/年份/状态/预览 URL） |
+| GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
 | GET / POST | `/api/chat` | 隔离问答（GET 读历史，POST `{message}`） |
 | POST | `/api/action` | 控制台动作 `{action, args}`（白名单） |
 | POST | `/api/ingest/wrong-image` | 图片/文本错题入库 |
 
+资料根 `root` 仅允许：`materials`、`cheatsheets`、`imports`、`upstream`
+（`upstream` 必须带已绑定的 `source`）；路径会做 resolve + relative_to 收敛，
+拒绝目录穿越；单文件上限 256MB。
+
 控制台动作白名单：`bricks.build`、`bricks.review`、`compendium.build`、
 `exam.paper`、`exam.hint`、`exam.grade`、`ddl.add`、`ddl.complete`、
-`watchers.run`、`notifier.flush`、`sessions.refresh`。
+`material.status`、`watchers.run`、`notifier.flush`、`sessions.refresh`。
 
 聊天历史 `state/web_chat_history.json`：
 
@@ -1249,6 +1258,69 @@ HTTP API：
 成功后写入 `question_bank.json`（必要时新建题目）、重建 FTS 索引、
 写入 `wrong_book.json`（答错 +1），并把关联砖块标记为 `red`。
 
+### 6.3 标准插件导入 `POST /api/v1/import/bundle`
+
+供 `local-study-core` Note Studio 或任意第三方工具推送笔记包。
+网关默认 `localhost:8766`，鉴权与 `/api/bot/command` 一致。
+
+请求字段：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `schema_version` | 否 | 固定 `1.0` |
+| `import_id` / `bundle_id` | 否 | 缺省按日期 + 会话 + 哈希生成；重复默认 409 |
+| `overwrite` | 否 | `true` 时覆盖同名导入 |
+| `course.slug` | 是 | `^[a-z0-9][a-z0-9._-]{0,63}$`；不存在时自动注册 |
+| `course.display_name` / `domain` / `semester` | 否 | 课程元数据 |
+| `session` | 否 | `session_id` / `title` / `lecture_date` / `section` |
+| `notes.markdown` / `notes.tex` | 否 | 单文件 ≤ 5MB |
+| `notes.pdf_base64` / `pdf_name` | 否 | 必须 `%PDF-` 开头，≤ 80MB；文件名会清洗 |
+| `bricks` | 否 | 数组或含 `bricks` 的对象；每块至少 `brick_id` + `title` |
+| `metadata` | 否 | 原样写入 `metadata.json`，不参与索引 |
+
+落盘位置（全部在课程目录内，原子替换）：
+
+```text
+courses/<slug>/imports/<import_id>/
+├─ metadata.json          # 收到时间、来源、会话/课程元数据、文件校验和
+├─ notes/notes.md
+├─ notes/notes.tex
+├─ notes/<pdf_name>.pdf
+└─ bricks/<lecture_stem>.bricks.json
+```
+
+安全与边界：
+
+- 新课程自动注册 `source_id=imported-bundles` 的 `flat_dir` 只读源，
+  指向 `courses/<slug>/imports`，不触碰任何外部上游；
+- 知识砖只存档，不自动合并进 `bricks/` 与掌握度，避免污染复习状态；
+- 请求体上限 128MB；非法 Base64、非 PDF、非法 slug、缺砖块字段均返回 400；
+- 响应：
+
+```json
+{
+  "ok": true,
+  "import_id": "2026-03-05-lecture-3-1a2b3c4d",
+  "course_slug": "linear-algebra",
+  "course_created": true,
+  "overwritten": false,
+  "files": [{"path": "notes/notes.md", "bytes": 1234, "sha256": "…"}],
+  "preview": {
+    "pdf": "/api/file?course=linear-algebra&root=imports&path=…",
+    "markdown": "/api/file?course=linear-algebra&root=imports&path=…"
+  },
+  "warnings": []
+}
+```
+
+`GET /api/v1/import/schema` 返回同一契约的机器可读摘要。
+
+### 6.4 与 `local-study-core` 的互链
+
+- 工坊的「新建 / 生成笔记」按钮打开 `http://localhost:8768`（Note Studio）；
+- Note Studio 生成完成后通过本节接口推送 PDF / Markdown / 知识砖；
+- 导入文件自动出现在 8765 工坊的「导入笔记」资料组，可内嵌预览。
+
 ---
 
 ## 7. 版本与兼容策略
@@ -1263,6 +1335,7 @@ HTTP API：
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.4 | Web 视觉系统重构（折叠笔记 / 资料手风琴 / DDL 详情 / PDF 抽屉 / 响应式）；课程资料 API 与 `material.status`；标准插件导入 `/api/v1/import/bundle`；统一 localhost |
 | 2026-12-11 | 1.3 | 指令网关（斜杠 / 自然语言确认状态机 / Bearer Token）与五标签页 Web 控制台（离线 KaTeX、隔离问答、图片错题入库） |
 | 2026-12-11 | 1.2 | 通用公开监控（rss/github_release/html_selector）、DDL 生命周期与 ICS 导出、晨间简报、多通道分级通知队列与待确认状态 |
 | 2026-12-11 | 1.1 | 确定性砖块、速查表编译（新固定文件名）、模拟考、`question_bank` 新增 `chapter`/`brick_ids`、`workspace.json` 新增 `sync_dir`/`llm`/`tex` |

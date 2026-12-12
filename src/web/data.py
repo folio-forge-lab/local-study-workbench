@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..bricks import (
     daily_sprint,
@@ -42,6 +44,15 @@ KIND_LABELS = {
     "example": "例题", "pitfall": "易错", "code": "代码",
     "note": "笔记", "analysis": "分析",
 }
+MATERIAL_STATUSES = {"todo": "未做", "doing": "在做", "done": "已完成"}
+MATERIAL_STATUS_ORDER = ("todo", "doing", "done")
+MATERIAL_ROOTS = ("materials", "cheatsheets", "imports", "upstream")
+MATERIAL_CATEGORIES = ("真题", "讲义", "复习资料", "导入笔记", "其他")
+PREVIEW_SUFFIXES = {".pdf", ".md", ".markdown", ".txt", ".png", ".jpg",
+                    ".jpeg", ".webp", ".gif"}
+INLINE_SUFFIXES = PREVIEW_SUFFIXES
+YEAR_RE = re.compile(r"(20\d{2})")
+MATERIAL_KEY_SEP = "::"
 
 
 class WebError(RuntimeError):
@@ -61,6 +72,270 @@ def _stamp(now: datetime | None = None) -> str:
 
 def _status_label(status: str) -> str:
     return STATUS_LABELS.get(status, "未评")
+
+
+# ------------------------------------------------------------ 课程资料 ----
+def materials_state_path(root: Path) -> Path:
+    return Path(root) / "state" / "materials_state.json"
+
+
+def _load_material_status(root: Path) -> dict[str, str]:
+    payload = _read_json(materials_state_path(root), {})
+    items = payload.get("items") if isinstance(payload, dict) else {}
+    if not isinstance(items, dict):
+        return {}
+    return {str(key): str(value) for key, value in items.items()
+            if str(value) in MATERIAL_STATUSES}
+
+
+def _save_material_status(root: Path, items: dict[str, str]) -> None:
+    with FileLock(str(Path(root) / "state" / ".materials.lock"),
+                  tag="materials", timeout=10.0):
+        atomic_write_json(materials_state_path(root), {
+            "schema_version": "1.0",
+            "updated_at": _stamp(),
+            "items": items,
+        })
+
+
+def _material_key(slug: str, root: str, source_id: str, rel: str) -> str:
+    return MATERIAL_KEY_SEP.join((str(slug), str(root), str(source_id),
+                                  str(rel).replace("\\", "/")))
+
+
+def _category_for(folder: str, name: str) -> str:
+    text = f"{folder} {name}".casefold()
+    rules = (
+        ("导入笔记", ("import", "导入")),
+        ("真题", ("真题", "试卷", "考题", "exam", "paper", "midterm",
+                  "final", "quiz")),
+        ("讲义", ("讲义", "课件", "板书", "handout", "slide", "lecture",
+                  "notes")),
+        ("复习资料", ("复习", "速查", "总结", "摘要", "review", "cheat",
+                      "summary", "compendium")),
+    )
+    for label, tokens in rules:
+        if any(token in text for token in tokens):
+            return label
+    return "其他"
+
+
+def _year_for(*values: str) -> str:
+    for value in values:
+        match = YEAR_RE.search(str(value or ""))
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _media_kind(suffix: str) -> str:
+    if suffix == ".pdf":
+        return "pdf"
+    if suffix in (".md", ".markdown", ".txt"):
+        return "text"
+    if suffix in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        return "image"
+    return "file"
+
+
+def _material_item(workspace: Workspace, binding, *, root: str, rel: str,
+                   name: str, source_id: str = "", category: str = "",
+                   year: str = "", title: str = "", status_map=None,
+                   extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    suffix = Path(name).suffix.lower()
+    status = (status_map or {}).get(
+        _material_key(binding.course_slug, root, source_id, rel), "todo")
+    item = {
+        "key": _material_key(binding.course_slug, root, source_id, rel),
+        "course": binding.course_slug,
+        "course_name": binding.display_name or binding.course_slug,
+        "root": root,
+        "source_id": source_id,
+        "path": rel,
+        "name": name,
+        "suffix": suffix,
+        "category": category or _category_for("", name),
+        "year": year or _year_for(name, rel),
+        "title": title or Path(name).stem,
+        "status": status if status in MATERIAL_STATUSES else "todo",
+        "kind": _media_kind(suffix),
+        "url": "/api/file?course=%s&root=%s&source=%s&path=%s" % (
+            quote(binding.course_slug, safe=""), quote(root, safe=""),
+            quote(source_id, safe=""),
+            quote(rel.replace("\\", "/"), safe="/")),
+        "size": 0,
+        "mtime": "",
+    }
+    if extra:
+        item.update(extra)
+    return item
+
+
+def _iter_course_materials(workspace: Workspace, binding,
+                           status_map: dict[str, str]
+                           ) -> list[dict[str, Any]]:
+    course_dir = workspace.course_dir(binding.course_slug)
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(item: dict[str, Any], absolute: Path) -> None:
+        key = str(absolute.resolve()).casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        try:
+            stat = absolute.stat()
+            item["size"] = int(stat.st_size)
+            item["mtime"] = datetime.fromtimestamp(stat.st_mtime).isoformat(
+                timespec="seconds")
+        except OSError:
+            pass
+        items.append(item)
+
+    for root_name in ("materials", "cheatsheets", "imports"):
+        base = course_dir / root_name
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(base)
+            if any(part.startswith(".") or part == "__pycache__"
+                   for part in rel.parts):
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in PREVIEW_SUFFIXES:
+                continue
+            rel_text = rel.as_posix()
+            folder = rel.parts[0] if len(rel.parts) > 1 else ""
+            if root_name == "imports":
+                category = "导入笔记"
+            elif root_name == "cheatsheets":
+                category = "复习资料"
+            else:
+                category = _category_for(folder, path.name)
+            item = _material_item(
+                workspace, binding, root=root_name, rel=rel_text,
+                name=path.name, category=category, status_map=status_map)
+            add(item, path)
+
+    source_map = {source.source_id: source for source in binding.sources}
+    for entry in _sessions_raw(workspace, binding.course_slug).get("sessions") or []:
+        if not isinstance(entry, dict):
+            continue
+        pdf_rel = str(entry.get("notes_pdf") or "").strip()
+        source_id = str(entry.get("source_id") or "")
+        source = source_map.get(source_id)
+        if not pdf_rel or source is None:
+            continue
+        root = resolve_source_root(source, workspace.root)
+        absolute = (root / pdf_rel).resolve()
+        try:
+            absolute.relative_to(root.resolve())
+        except ValueError:
+            continue
+        if not absolute.is_file():
+            continue
+        date = str(entry.get("lecture_date") or "")
+        item = _material_item(
+            workspace, binding, root="upstream", rel=pdf_rel,
+            name=absolute.name, source_id=source_id, category="讲义",
+            year=_year_for(date, pdf_rel),
+            title=str(entry.get("title") or absolute.stem),
+            status_map=status_map,
+            extra={"lecture_stem": str(entry.get("session_id") or "")})
+        add(item, absolute)
+
+    rank = {key: index for index, key in enumerate(MATERIAL_CATEGORIES)}
+    items.sort(key=lambda item: (
+        rank.get(item["category"], len(rank)),
+        -(int(item["year"]) if str(item["year"]).isdigit() else 0),
+        item["name"].casefold()))
+    return items
+
+
+def materials_view(workspace: Workspace, slug: str = "") -> dict[str, Any]:
+    status_map = _load_material_status(workspace.root)
+    bindings = [workspace.binding(slug)] if str(slug or "").strip() else \
+        list(workspace.courses)
+    courses = []
+    for binding in bindings:
+        items = _iter_course_materials(workspace, binding, status_map)
+        categories = {label: 0 for label in MATERIAL_CATEGORIES}
+        statuses = {key: 0 for key in MATERIAL_STATUS_ORDER}
+        for item in items:
+            categories[item["category"]] = categories.get(item["category"], 0) + 1
+            statuses[item["status"]] = statuses.get(item["status"], 0) + 1
+        courses.append({
+            "slug": binding.course_slug,
+            "name": binding.display_name or binding.course_slug,
+            "items": items,
+            "categories": categories,
+            "statuses": statuses,
+            "years": sorted({item["year"] for item in items if item["year"]},
+                            reverse=True),
+        })
+    return {"ok": True, "courses": courses,
+            "status_labels": MATERIAL_STATUSES}
+
+
+def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
+                     source_id: str = "") -> dict[str, Any]:
+    binding = workspace.binding(slug)
+    course_dir = workspace.course_dir(binding.course_slug)
+    root = str(root or "materials").strip()
+    rel = str(rel or "").replace("\\", "/").strip()
+    if not rel or "\x00" in rel or rel.startswith("/") or \
+            ".." in rel.split("/"):
+        raise WebError("资料路径非法。")
+    if root in ("materials", "cheatsheets", "imports"):
+        base = (course_dir / root).resolve()
+        target = (base / rel).resolve()
+    elif root == "upstream":
+        source = next((item for item in binding.sources
+                       if item.source_id == str(source_id).strip()), None)
+        if source is None:
+            raise WebError(f"未找到上游源：{source_id}")
+        base = resolve_source_root(source, workspace.root).resolve()
+        target = (base / rel).resolve()
+    else:
+        raise WebError(f"不支持的资料根：{root}")
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise WebError("资料路径越界。") from None
+    if not target.is_file():
+        raise WebError("资料文件不存在。")
+    if target.suffix.lower() not in PREVIEW_SUFFIXES:
+        raise WebError("该文件类型不支持内嵌预览。")
+    if target.stat().st_size > 256 * 1024 * 1024:
+        raise WebError("资料文件过大，无法内嵌预览。")
+    return {"path": target, "suffix": target.suffix.lower(),
+            "name": target.name}
+
+
+def set_material_status(workspace: Workspace, slug: str, root: str, rel: str,
+                        status: str, source_id: str = "") -> dict[str, Any]:
+    status = str(status or "").strip()
+    if status not in MATERIAL_STATUSES:
+        raise WebError("资料状态必须是 todo / doing / done。")
+    resolve_material(workspace, slug, root, rel, source_id)
+    key = _material_key(workspace.binding(slug).course_slug, root,
+                        source_id, rel)
+    with FileLock(str(workspace.root / "state" / ".materials.lock"),
+                  tag="materials", timeout=10.0):
+        payload = _read_json(materials_state_path(workspace.root), {})
+        items = payload.get("items") if isinstance(payload, dict) else {}
+        if not isinstance(items, dict):
+            items = {}
+        items[key] = status
+        atomic_write_json(materials_state_path(workspace.root), {
+            "schema_version": "1.0",
+            "updated_at": _stamp(),
+            "items": items,
+        })
+    return {"ok": True, "key": key, "status": status,
+            "status_label": MATERIAL_STATUSES[status]}
 
 
 def _course_rows(workspace: Workspace):
@@ -247,6 +522,20 @@ def _sessions_raw(workspace: Workspace, slug: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _lecture_kind(entry: dict[str, Any]) -> tuple[str, str]:
+    source_kind = str(entry.get("source_kind") or "").strip()
+    title = str(entry.get("title") or "")
+    if any(token in title for token in ("真题", "试卷", "考题")):
+        return "exam", "真题"
+    if source_kind == "recitation" or any(
+            token in title for token in ("习题课", "习题", "复习课")):
+        return "recitation", "习题课"
+    if source_kind in ("summary", "compendium") or any(
+            token in title for token in ("摘要", "总结", "串讲", "速查")):
+        return "summary", "摘要"
+    return "lecture", "讲义"
+
+
 def workshop_view(workspace: Workspace) -> dict[str, Any]:
     courses = []
     for binding, _course_dir in _course_rows(workspace):
@@ -260,26 +549,82 @@ def workshop_view(workspace: Workspace) -> dict[str, Any]:
                 ("weak_md", f"{binding.course_slug}_weak_pack.md"),
                 ("weak_pdf", f"{binding.course_slug}_weak_pack.pdf")):
             path = sheet_dir / name
-            artifacts[key] = {
-                "exists": path.is_file(),
-                "size": path.stat().st_size if path.is_file() else 0,
+            exists = path.is_file()
+            artifact = {
+                "exists": exists,
+                "size": path.stat().st_size if exists else 0,
                 "mtime": datetime.fromtimestamp(path.stat().st_mtime)
-                .isoformat(timespec="seconds") if path.is_file() else "",
+                .isoformat(timespec="seconds") if exists else "",
+                "url": "",
             }
+            if exists and path.suffix.lower() in (".pdf", ".md"):
+                artifact["url"] = "/api/file?course=%s&root=cheatsheets&source=&path=%s" % (
+                    quote(binding.course_slug, safe=""), quote(name, safe=""))
+            artifacts[key] = artifact
         sessions = _sessions_raw(workspace, binding.course_slug)
-        lectures = [{
-            "stem": entry.get("session_id"),
-            "date": entry.get("lecture_date"),
-            "title": entry.get("title"),
-            "source_kind": entry.get("source_kind"),
-            "notes_markdown": entry.get("notes_markdown"),
-        } for entry in sessions.get("sessions") or []
-            if isinstance(entry, dict)]
+        source_map = {source.source_id: source for source in binding.sources}
+        brick_counts: dict[str, int] = {}
+        index_payload = _read_json(paths["bricks_index"], {})
+        for row in index_payload.get("lectures") or []:
+            if isinstance(row, dict):
+                brick_counts[str(row.get("lecture_stem") or "")] = int(
+                    row.get("brick_count") or 0)
+        lectures = []
+        for entry in sessions.get("sessions") or []:
+            if not isinstance(entry, dict):
+                continue
+            kind, kind_label = _lecture_kind(entry)
+            source_id = str(entry.get("source_id") or "")
+            pdf_rel = str(entry.get("notes_pdf") or "").strip()
+            pdf = None
+            if pdf_rel and source_id in source_map:
+                pdf = {
+                    "root": "upstream",
+                    "source_id": source_id,
+                    "path": pdf_rel,
+                    "name": Path(pdf_rel).name,
+                    "url": "/api/file?course=%s&root=upstream&source=%s&path=%s" % (
+                        quote(binding.course_slug, safe=""),
+                        quote(source_id, safe=""),
+                        quote(pdf_rel, safe="/")),
+                }
+            stem = str(entry.get("session_id") or "")
+            lectures.append({
+                "stem": stem,
+                "date": entry.get("lecture_date"),
+                "title": entry.get("title"),
+                "source_kind": entry.get("source_kind"),
+                "source_id": source_id,
+                "notes_markdown": entry.get("notes_markdown"),
+                "kind": kind,
+                "kind_label": kind_label,
+                "brick_count": brick_counts.get(stem, 0),
+                "status": entry.get("status") or "",
+                "pdf": pdf,
+            })
         compendium = load_compendium_context(
             workspace, binding.course_slug)["contexts"]
+        comp_pdf: dict[str, str] = {}
+        for report in sessions.get("sources") or []:
+            if not isinstance(report, dict):
+                continue
+            info = report.get("compendium")
+            if isinstance(info, dict) and str(info.get("pdf") or "").strip():
+                comp_pdf[str(report.get("source_id") or "")] = str(info["pdf"])
+        for context in compendium:
+            source_id = str(context.get("source_id") or "")
+            rel = comp_pdf.get(source_id)
+            if rel:
+                context["pdf"] = rel
+                context["pdf_url"] = (
+                    "/api/file?course=%s&root=upstream&source=%s&path=%s" % (
+                        quote(binding.course_slug, safe=""),
+                        quote(source_id, safe=""), quote(rel, safe="/")))
         courses.append({
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
+            "domain": binding.domain,
+            "semester": binding.semester,
             "artifacts": artifacts,
             "lectures": lectures,
             "compendium": compendium,
@@ -334,6 +679,29 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
 def affairs_view(workspace: Workspace, *, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now()
     buckets = bucketize(workspace.root / "ddls.json", now)
+    material_courses = materials_view(workspace)["courses"]
+    attachments = {
+        row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"][:8]
+        for row in material_courses
+    }
+    def norm(text: Any) -> str:
+        return re.sub(r"[\s（）()【】\[\]_\-·.]+", "",
+                      str(text or "")).casefold()
+
+    alias: dict[str, str] = {}
+    for binding in workspace.courses:
+        alias[norm(binding.course_slug)] = binding.course_slug
+        if binding.display_name:
+            alias[norm(binding.display_name)] = binding.course_slug
+
+    def attach(row: dict[str, Any]) -> dict[str, Any]:
+        raw = str(row.get("course") or "").strip()
+        slug = alias.get(norm(raw), raw)
+        row["attachments"] = attachments.get(slug, [])
+        return row
+
+    for key in buckets:
+        buckets[key] = [attach(item) for item in buckets[key]]
     events_path = workspace.root / "watch_events.json"
     events: list[dict[str, Any]] = []
     if events_path.is_file():
@@ -348,8 +716,9 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None) -> dict[s
     return {
         "ok": True,
         "ddls": buckets,
-        "pending_ddls": list_ddls(workspace.root / "ddls.json",
-                                  bucket="pending", now=now),
+        "pending_ddls": [attach(item) for item in
+                         list_ddls(workspace.root / "ddls.json",
+                                   bucket="pending", now=now)],
         "events": events[:20],
         "notify": {
             "items": queue_items[:10],
@@ -472,6 +841,14 @@ def run_action(workspace: Workspace, action: str,
             str(args.get("question_id") or ""),
             result=str(args.get("result") or "wrong"),
             note=str(args.get("note") or "web"))
+    if action == "material.status":
+        binding = require_course()
+        return set_material_status(
+            workspace, binding.course_slug,
+            str(args.get("root") or "materials"),
+            str(args.get("path") or ""),
+            str(args.get("status") or ""),
+            str(args.get("source_id") or ""))
     if action == "ddl.complete":
         return {"ok": True, "item": complete_ddl(
             workspace.root / "ddls.json", args.get("id"), by="web")}

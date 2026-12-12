@@ -144,14 +144,14 @@ class FlushTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.wb = copy_demo(self.tmp)
         self.now = datetime(2026, 12, 11, 9, 0)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _CaptureHandler)
+        self.server = ThreadingHTTPServer(("localhost", 0), _CaptureHandler)
         self.server.posts = []
         self.server.response_status = 200
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.base = f"http://localhost:{self.server.server_address[1]}"
         config = load_json(self.wb / "workspace.json")
         config["notifier"] = {
             "default": "webhook",

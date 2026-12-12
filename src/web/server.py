@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""五标签页 Web 控制台 HTTP 服务（默认 127.0.0.1，局域网模式强制 Token）。"""
+"""五标签页 Web 控制台 HTTP 服务（默认 localhost，局域网模式强制 Token）。"""
 from __future__ import annotations
 
 import base64
@@ -9,10 +9,11 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from ..bricks.library import BricksError
 from ..common.atomic import atomic_write_text
+from ..common.net import is_local_host
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
 from . import data
@@ -21,7 +22,7 @@ from .page import PAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 COOKIE_NAME = "folioforge_token"
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+LOCAL_HOSTS = {"localhost", "::1"}
 ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
 CONTENT_TYPES = {
     ".js": "application/javascript; charset=utf-8",
@@ -34,6 +35,15 @@ CONTENT_TYPES = {
     ".ttf": "font/ttf",
     ".svg": "image/svg+xml",
     ".map": "application/json; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".md": "text/plain; charset=utf-8",
+    ".markdown": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
 }
 
 
@@ -154,7 +164,20 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         try:
             workspace = self._workspace()
-            if path == "/api/overview":
+            if path == "/api/materials":
+                query = parse_qs(parsed.query or "")
+                course = (query.get("course") or [""])[0]
+                self._json(data.materials_view(workspace, course))
+            elif path == "/api/file":
+                query = parse_qs(parsed.query or "")
+                resolved = data.resolve_material(
+                    workspace,
+                    (query.get("course") or [""])[0],
+                    (query.get("root") or ["materials"])[0],
+                    (query.get("path") or [""])[0],
+                    (query.get("source") or [""])[0])
+                self._serve_file(resolved["path"], resolved["suffix"])
+            elif path == "/api/overview":
                 self._json(data.overview(workspace))
             elif path == "/api/sprint":
                 self._json(data.sprint_view(workspace))
@@ -207,6 +230,68 @@ class WebHandler(BaseHTTPRequestHandler):
         content_type = CONTENT_TYPES.get(target.suffix.lower(),
                                          "application/octet-stream")
         self._send(target.read_bytes(), content_type=content_type)
+
+    def _serve_file(self, target: Path, suffix: str) -> None:
+        """内嵌预览：PDF/图片/文本 inline，并支持单段 Range 以便阅读器跳页。"""
+        size = target.stat().st_size
+        headers = {
+            "Content-Type": CONTENT_TYPES.get(suffix,
+                                              "application/octet-stream"),
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": "inline; filename*=UTF-8''%s"
+                                   % quote(target.name, safe=""),
+        }
+        start = None
+        end = None
+        header = (self.headers.get("Range") or "").strip()
+        if header.lower().startswith("bytes="):
+            spec = header[6:].split(",", 1)[0].strip()
+            left, _, right = spec.partition("-")
+            try:
+                if not left and right:
+                    length = int(right)
+                    if length > 0:
+                        start = max(0, size - length)
+                        end = size - 1
+                elif left:
+                    start = int(left)
+                    end = int(right) if right else size - 1
+            except ValueError:
+                start = None
+                end = None
+        if start is not None and 0 <= start < size:
+            end = size - 1 if end is None else min(end, size - 1)
+            if end >= start:
+                length = end - start + 1
+                self.send_response(206)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Range",
+                                 f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                with target.open("rb") as stream:
+                    stream.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = stream.read(min(262144, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
+        self.send_response(200)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with target.open("rb") as stream:
+            while True:
+                chunk = stream.read(262144)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
 
     # ------------------------------------------------------------ POST 路由 ----
     def do_POST(self):
@@ -281,7 +366,7 @@ class WebHandler(BaseHTTPRequestHandler):
                        status=500)
 
 
-def create_web_server(data_dir: str | Path, *, host: str = "127.0.0.1",
+def create_web_server(data_dir: str | Path, *, host: str = "localhost",
                       port: int = 8765, require_token: bool = False,
                       token: str | None = None) -> WebServer:
     root = Path(data_dir).expanduser().resolve()
@@ -292,11 +377,11 @@ def create_web_server(data_dir: str | Path, *, host: str = "127.0.0.1",
                      token=effective_token, require_token=require_token)
 
 
-def serve(data_dir: str | Path, *, host: str = "127.0.0.1", port: int = 8765,
+def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8765,
           lan: bool = False) -> int:
     if lan:
         host = "0.0.0.0"
-    require_token = lan or host not in LOCAL_HOSTS
+    require_token = lan or not is_local_host(host)
     server = create_web_server(data_dir, host=host, port=port,
                                require_token=require_token)
     actual = server.server_address

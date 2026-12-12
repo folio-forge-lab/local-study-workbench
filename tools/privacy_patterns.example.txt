@@ -1,7 +1,7 @@
 # 隐私规则文件样例（不含任何真实值）
 #
 # 用法：把本文件复制到仓库之外的私有位置，默认路径为
-#   E:\.secrets\privacy_patterns.txt
+#   <仓库上级目录>/.secrets/privacy_patterns.txt
 # 或用 --rules / LOCAL_STUDY_PRIVACY_RULES 指定其他位置。
 #
 # 每行一条，格式为 <类型>|<内容>：

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""local-study-core 公开仓库隐私门禁。
+r"""local-study-workbench 公开仓库隐私门禁。
 
 用法：
     python tools/check_privacy.py             # 扫描仓库内全部公开文件
     python tools/check_privacy.py --list      # 只看检查项（值一律打码）
     python tools/check_privacy.py <路径>...   # 只扫指定文件 / 目录
 
-规则文件默认读取 E:\.secrets\privacy_patterns.txt，
+规则文件默认读取仓库上级目录的 .secrets/privacy_patterns.txt，
 可用 --rules 或环境变量 LOCAL_STUDY_PRIVACY_RULES 覆盖。
 本仓库内置的 tools/privacy_patterns.ci.txt 始终叠加生效（用于声明
 KaTeX 等已人工确认的二进制资产），两份文件按并集合并。
@@ -52,7 +52,8 @@ BASE = Path(__file__).resolve().parent.parent
 
 # 本机私有规则优先；不存在时回退到仓库内置 CI 规则，保证公开环境开箱可用。
 DEFAULT_RULES = Path(os.environ.get(
-    "LOCAL_STUDY_PRIVACY_RULES", r"E:\.secrets\privacy_patterns.txt"))
+    "LOCAL_STUDY_PRIVACY_RULES")
+    or (BASE.parent / ".secrets" / "privacy_patterns.txt"))
 FALLBACK_RULES = BASE / "tools" / "privacy_patterns.ci.txt"
 
 MAX_FILE_BYTES = 8 * 1024 * 1024

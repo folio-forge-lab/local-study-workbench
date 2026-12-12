@@ -33,10 +33,14 @@
    禁止任何桌面聊天客户端 UI 自动化或窗口操控。
 10. **凭证**：Gist 同步令牌只从环境变量读取；通知通道凭证优先读取环境变量，
     不得把真实 token / 密码写进仓库或示例数据。
-11. **网关与 Web 安全**：默认只绑定 `127.0.0.1`；`--lan` 必须启用 Token
+11. **网关与 Web 安全**：默认只绑定 `localhost`；`--lan` 必须启用 Token
     （`state/web_token.txt`），网关非本机监听必须配置 Bearer Token；
     不得把控制台部署到公网。
 12. **行尾**：全仓库 LF；`.ps1` / `.bat` / `.cmd` 为 CRLF（见 `.gitattributes`）。
+13. **标准导入边界**：`POST /api/v1/import/bundle` 只写
+    `courses/<slug>/imports/<import_id>/`；课程不存在时自动注册只读
+    `imported-bundles` 源；知识砖只存档，禁止自动合并进 `bricks/` 或
+    `mastery.json`，避免污染复习状态。
 
 ## 3. 验证门禁（提交前必跑）
 
@@ -53,6 +57,13 @@ python tools/check_privacy.py --rules tools/privacy_patterns.ci.txt
 ## 4. 常用入口
 
 ```bash
+# Web 控制台（8765）与网关（8766）
+python -m src.web --data-dir <dir> --port 8765
+python -m src.gateway --data-dir <dir> --serve --port 8766
+
+# 下游 Note Studio（另一个仓库，localhost:8768）
+# 工坊「新建 / 生成笔记」会打开它；推送走 /api/v1/import/bundle
+
 # 初始化课程（可重复执行，幂等）
 python -m src.ingest init-course --data-dir <dir> --slug <slug> --name "<显示名>" \
   --source "source_id=..;kind=lecture;layout=core_output;root=..;prefix=.."
