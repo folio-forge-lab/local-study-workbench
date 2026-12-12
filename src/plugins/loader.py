@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -22,6 +23,10 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PLUGINS_DIR = REPO_ROOT / "plugins"
+PLUGINS_DIR_ENV = "FOLIOFORGE_PLUGINS_DIR"
+HOST_API_VERSION = "1.6"
+HOST_API_PARTS = (1, 6)
+HOST_API_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})$")
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.py$")
 TAB_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -31,11 +36,37 @@ class PluginError(RuntimeError):
     """插件清单不合法或加载失败。"""
 
 
+def plugins_root() -> Path:
+    """插件安装目录：默认 ``<仓库根>/plugins``，可用环境变量覆盖。"""
+    override = (os.environ.get(PLUGINS_DIR_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return DEFAULT_PLUGINS_DIR
+
+
+def check_host_api(value: Any, *, plugin_id: str = "") -> str:
+    """校验插件声明的 host_api 是否兼容宿主（同主版本且次版本不超前）。"""
+    text = str(value or "").strip()
+    label = plugin_id or "插件"
+    match = HOST_API_RE.match(text)
+    if not match:
+        raise PluginError(
+            f"{label} 缺少合法的 host_api（宿主支持 {HOST_API_VERSION}）。")
+    major, minor = int(match.group(1)), int(match.group(2))
+    host_major, host_minor = HOST_API_PARTS
+    if major != host_major or minor > host_minor:
+        raise PluginError(
+            f"{label} 与宿主 API 不兼容：插件要求 {major}.{minor}，"
+            f"宿主支持 {host_major}.{host_minor}。")
+    return f"{major}.{minor}"
+
+
 @dataclass
 class PluginManifest:
     plugin_id: str
     name: str
     version: str = "0.0.0"
+    host_api: str = ""
     description: str = ""
     default_enabled: bool = False
     entry: str = "plugin.py"
@@ -53,6 +84,7 @@ class PluginManifest:
             "id": self.plugin_id,
             "name": self.name,
             "version": self.version,
+            "host_api": self.host_api,
             "description": self.description,
             "default_enabled": bool(self.default_enabled),
             "entry": self.entry,
@@ -132,16 +164,17 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def load_manifest(path: Path) -> PluginManifest:
+def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
     payload = _read_json(path)
     if not isinstance(payload, dict):
         raise PluginError(f"插件清单必须是 JSON 对象：{path}")
     plugin_id = str(payload.get("id") or "").strip()
     if not PLUGIN_ID_RE.match(plugin_id):
         raise PluginError(f"插件 id 非法：{plugin_id!r}（应为小写字母开头的标识）")
-    if plugin_id != path.parent.name:
+    if check_dir and plugin_id != path.parent.name:
         raise PluginError(
             f"插件目录名与 id 不一致：{path.parent.name!r} != {plugin_id!r}")
+    host_api = check_host_api(payload.get("host_api"), plugin_id=plugin_id)
     entry = str(payload.get("entry") or "plugin.py").strip()
     if not ENTRY_RE.match(entry):
         raise PluginError(f"插件 {plugin_id} 的 entry 必须是单文件模块名：{entry!r}")
@@ -150,6 +183,7 @@ def load_manifest(path: Path) -> PluginManifest:
         plugin_id=plugin_id,
         name=name,
         version=str(payload.get("version") or "0.0.0"),
+        host_api=host_api,
         description=str(payload.get("description") or ""),
         default_enabled=bool(payload.get("default_enabled")),
         entry=entry,
@@ -168,10 +202,14 @@ def load_manifest(path: Path) -> PluginManifest:
     )
 
 
-def discover(plugins_dir: str | Path | None = None
+def discover(plugins_dir: str | Path | None = None,
+             errors: dict[str, str] | None = None
              ) -> dict[str, PluginManifest]:
-    """扫描 ``plugins/<plugin_id>/plugin.json``，按 id 排序返回清单。"""
-    root = Path(plugins_dir or DEFAULT_PLUGINS_DIR)
+    """扫描 ``plugins/<plugin_id>/plugin.json``，按 id 排序返回清单。
+
+    单个插件的清单错误只记录到 ``errors``（按目录名），不影响其它插件与宿主。
+    """
+    root = Path(plugins_dir) if plugins_dir else plugins_root()
     manifests: dict[str, PluginManifest] = {}
     if not root.is_dir():
         return manifests
@@ -181,7 +219,12 @@ def discover(plugins_dir: str | Path | None = None
         manifest_path = child / "plugin.json"
         if not manifest_path.is_file():
             continue
-        manifest = load_manifest(manifest_path)
+        try:
+            manifest = load_manifest(manifest_path)
+        except PluginError as exc:
+            if errors is not None:
+                errors[child.name] = str(exc)
+            continue
         manifests[manifest.plugin_id] = manifest
     return manifests
 

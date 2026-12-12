@@ -45,6 +45,7 @@ class CreatePluginTests(unittest.TestCase):
             encoding="utf-8"))
         self.assertEqual(manifest["id"], "demo_pulse")
         self.assertFalse(manifest["default_enabled"])
+        self.assertTrue(manifest["host_api"])
         self.assertEqual(manifest["nav_tabs"][0]["id"], "demo_pulse")
         self.assertEqual(manifest["gateway_commands"][0]["name"],
                          "demo_pulse")

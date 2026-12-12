@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""微内核插件系统：清单发现、模块加载与注册表。"""
+"""微内核插件系统：清单发现、模块加载、分发安装与注册表。"""
 from __future__ import annotations
 
 from .loader import (
     DEFAULT_PLUGINS_DIR,
+    HOST_API_VERSION,
     PluginError,
     PluginManifest,
     discover,
     load_module,
+    plugins_root,
 )
 from .registry import (
     PluginRegistry,
@@ -17,6 +19,7 @@ from .registry import (
 
 __all__ = [
     "DEFAULT_PLUGINS_DIR",
+    "HOST_API_VERSION",
     "PluginError",
     "PluginManifest",
     "PluginRegistry",
@@ -24,4 +27,5 @@ __all__ = [
     "discover",
     "learning_data_hits",
     "load_module",
+    "plugins_root",
 ]

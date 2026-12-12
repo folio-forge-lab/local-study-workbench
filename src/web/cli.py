@@ -17,6 +17,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--plugins-dir", default=None,
+                        help="插件安装目录（默认 <仓库>/plugins，可用 "
+                             "FOLIOFORGE_PLUGINS_DIR 覆盖）")
     parser.add_argument("--lan", action="store_true",
                         help="监听 0.0.0.0 并强制校验 Web Token")
     parser.add_argument("--print-token", action="store_true",
@@ -40,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"（已写入 {token_path(workspace.root)}）", file=sys.stderr)
             return 0
         return serve(workspace.root, host=args.host, port=args.port,
-                     lan=args.lan)
+                     lan=args.lan, plugins_dir=args.plugins_dir)
     except (WorkspaceError, OSError, ValueError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

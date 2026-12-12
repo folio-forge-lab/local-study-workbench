@@ -2,6 +2,7 @@
   "id": "habit_pulse",
   "name": "习惯脉冲（Habit Pulse）",
   "version": "1.0.0",
+  "host_api": "1.6",
   "description": "每日 / 每周习惯打卡、连续天数与完成热力图；数据只保存在本机 habits/ 目录。",
   "default_enabled": false,
   "entry": "plugin.py",

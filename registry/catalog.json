@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-12",
+  "plugins": [
+    {
+      "id": "study_pack",
+      "name": "学习与考试（Study Pack）",
+      "version": "1.0.0",
+      "host_api": "1.6",
+      "category": "study",
+      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。",
+      "source_type": "official",
+      "bundle_path": "registry/bundles/study_pack",
+      "verified": true
+    },
+    {
+      "id": "quick_inbox",
+      "name": "灵感剪藏（Quick Inbox）",
+      "version": "1.0.0",
+      "host_api": "1.6",
+      "category": "capture",
+      "description": "随手记录一句话或网页链接，本地整理、归档，并可转存为空间里的 Markdown 资料。",
+      "source_type": "official",
+      "bundle_path": "registry/bundles/quick_inbox",
+      "verified": true
+    },
+    {
+      "id": "habit_pulse",
+      "name": "习惯脉冲（Habit Pulse）",
+      "version": "1.0.0",
+      "host_api": "1.6",
+      "category": "life",
+      "description": "每日 / 每周习惯打卡、连续天数、周达成率与最近 8 周完成热力图。",
+      "source_type": "official",
+      "bundle_path": "registry/bundles/habit_pulse",
+      "verified": true
+    }
+  ]
+}

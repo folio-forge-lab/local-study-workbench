@@ -36,6 +36,7 @@ def _write_probe_plugin(plugins_dir: Path) -> Path:
         "id": "probe_pack",
         "name": "探针插件",
         "version": "0.1.0",
+        "host_api": "1.6",
         "description": "测试用最小插件",
         "default_enabled": True,
         "entry": "plugin.py",
@@ -220,7 +221,8 @@ class ProbePluginContractTests(unittest.TestCase):
         broken = self.tmp / "broken_plugins" / "broken_pack"
         broken.mkdir(parents=True)
         (broken / "plugin.json").write_text(json.dumps({
-            "id": "broken_pack", "name": "坏插件", "default_enabled": True,
+            "id": "broken_pack", "name": "坏插件", "host_api": "1.6",
+            "default_enabled": True,
             "entry": "plugin.py"}), encoding="utf-8")
         (broken / "plugin.py").write_text(
             "raise RuntimeError('boom')\n", encoding="utf-8")

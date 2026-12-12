@@ -45,17 +45,26 @@
     原始载荷归档，**不得触发学习钩子**；`study`（或未分类的历史工作区）
     才在 Study Pack 启用时触发。
 14. **微内核边界**：宿主固定「概览 / 空间与资料 / 事务与监控」三个标签；
-    插件实现、路由注册与前端脚本必须位于 `plugins/<plugin_id>/`，
-    `src/bricks`、`src/exam`、`src/compendium` 只是兼容转发层；
+    插件代码安装到 `plugins/<plugin_id>/`（git 忽略，克隆后为空），
+    官方包源在 `registry/bundles/`，`src/bricks`、`src/exam`、
+    `src/compendium` 只是兼容转发层；
+    插件清单必须声明 `host_api`（当前 `1.6`），不兼容时拒绝加载并提示；
     插件启停状态只写 `<工作区>/state/plugins.json`，停用绝不清删任何数据；
-    插件未启用时不得暴露其接口（404）或网关指令（`plugin_disabled`）。
+    插件未启用时不得暴露其接口（404）或网关指令（`plugin_disabled`）；
+    单个插件的清单 / 模块 / 卡片 / 接口 / 指令异常必须被隔离，
+    不得拖垮核心三标签与其它插件。
+15. **插件选择权**：安装任何插件前必须先读取 `registry/catalog.json` 并向用户
+    展示可安装清单（名称、分类、来源、简介），得到明确选择后才安装；
+    **禁止未经询问默认全量安装**。第三方来源优先使用
+    `python tools/plugin_manager.py install-url`（自带路径穿越拦截与
+    `host_api` 校验）；插件私有数据只写 `<工作区>/plugin_data/<id>/`。
     新插件先用 `tools/create_plugin.py` 脚手架，并遵循
     `docs/plugin-guide.md` 的清单 / 钩子 / 数据隔离规范。
-15. **双模式验收**：任何改动必须分别验证「纯空工作区（插件关闭）」
+16. **双模式验收**：任何改动必须分别验证「纯空工作区（插件关闭）」
     与「含历史学习数据（自动启用）/ 多插件并存」形态；外部桥接脚本使用的
     `/api/overview`、`/api/sprint`、`/api/recall`、`/api/board`、
     `/api/action`、`/api/bot/command` 契约字段不得改变。
-16. **隐私字面量**：仓库内统一使用 `localhost`，禁止写入具体回环 IP
+17. **隐私字面量**：仓库内统一使用 `localhost`，禁止写入具体回环 IP
     字面量；测试客户端如需回环地址应在运行时动态拼装。
 
 ## 3. 验证门禁（提交前必跑）
@@ -81,9 +90,17 @@ python -m src.gateway --data-dir <dir> --serve --port 8766
 curl -s http://localhost:8765/api/plugins
 curl -s -X POST http://localhost:8765/api/plugins/study_pack/toggle -d "{}"
 
+# 插件市场与初始化向导（Web 8765 与网关 8766 同路径）
+curl -s http://localhost:8765/api/v1/plugins/catalog
+curl -s http://localhost:8765/api/v1/setup/status
+python tools/setup.py --data-dir <dir>                       # 交互向导（默认全不勾选）
+python tools/plugin_manager.py list                          # 清单与安装状态
+python tools/plugin_manager.py install <id...> --data-dir <dir>
+python tools/plugin_manager.py install-url <repo或zip> --ref main --subdir plugins/demo
+
 # 一键生成插件骨架（清单 / 入口 / 前端脚本 / 基础测试）
 python tools/create_plugin.py <plugin_id> --name "<显示名>"
-# 规范见 docs/plugin-guide.md；习惯插件示例：plugins/habit_pulse/
+# 规范见 docs/plugin-guide.md；官方包源示例：registry/bundles/habit_pulse/
 
 # 下游 Note Studio（另一个仓库，localhost:8768）
 # 空间的「Note Studio」按钮会打开它；推送走 /api/v1/import/bundle

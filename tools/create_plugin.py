@@ -20,6 +20,12 @@ import re
 import sys
 from pathlib import Path
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.plugins.loader import HOST_API_VERSION  # noqa: E402
+
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
@@ -36,6 +42,7 @@ def _plugin_json(plugin_id: str, name: str) -> dict:
         "id": plugin_id,
         "name": name,
         "version": "0.1.0",
+        "host_api": HOST_API_VERSION,
         "description": "由 tools/create_plugin.py 生成的插件骨架；按需修改。",
         "default_enabled": False,
         "entry": "plugin.py",
@@ -72,10 +79,22 @@ def _plugin_json(plugin_id: str, name: str) -> dict:
 
 
 PLUGIN_PY = '''# -*- coding: utf-8 -*-
-"""{name} 插件入口（脚手架生成）。"""
+"""{name} 插件入口（脚手架生成）。
+
+插件私有数据统一放在 ``<工作区>/plugin_data/<plugin_id>/``；
+停用 / 卸载插件不会删除该目录。
+"""
 from __future__ import annotations
 
+from pathlib import Path
+
 PLUGIN_ID = "{plugin_id}"
+
+
+def plugin_data_dir(workspace) -> Path:
+    path = Path(workspace.root) / "plugin_data" / PLUGIN_ID
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def on_load(context: dict) -> None:

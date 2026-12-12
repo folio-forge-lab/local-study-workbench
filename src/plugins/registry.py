@@ -35,7 +35,9 @@ from .loader import (
     PluginManifest,
     discover,
     load_module,
+    plugins_root,
 )
+from .manager import restore_official_bundle
 
 STATE_RELPATH = Path("state") / "plugins.json"
 SCHEMA_VERSION = "1.0"
@@ -112,9 +114,10 @@ class PluginRegistry:
                  plugins_dir: str | Path | None = None) -> None:
         self.root = Path(workspace_root).expanduser().resolve()
         self.plugins_dir = (Path(plugins_dir).expanduser().resolve()
-                            if plugins_dir else DEFAULT_PLUGINS_DIR)
-        self.manifests: dict[str, PluginManifest] = discover(self.plugins_dir)
+                            if plugins_dir else plugins_root())
         self.errors: dict[str, str] = {}
+        self.manifests: dict[str, PluginManifest] = discover(
+            self.plugins_dir, self.errors)
         self._modules: dict[str, Any] = {}
         self.state, self.auto_enabled = self._load_state()
 
@@ -125,6 +128,9 @@ class PluginRegistry:
     def _default_state(self) -> tuple[dict[str, dict[str, Any]],
                                       list[str]]:
         hits = learning_data_hits(self.root)
+        if hits and STUDY_PLUGIN_ID not in self.manifests:
+            if restore_official_bundle(STUDY_PLUGIN_ID, self.plugins_dir):
+                self.manifests = discover(self.plugins_dir, self.errors)
         state: dict[str, dict[str, Any]] = {}
         auto: list[str] = []
         stamp = _stamp()
@@ -150,6 +156,14 @@ class PluginRegistry:
         if isinstance(payload, dict):
             raw = payload.get("plugins")
             raw = raw if isinstance(raw, dict) else {}
+            restored = False
+            for plugin_id, entry in raw.items():
+                if isinstance(entry, dict) and entry.get("enabled") is True \
+                        and plugin_id not in self.manifests:
+                    if restore_official_bundle(plugin_id, self.plugins_dir):
+                        restored = True
+            if restored:
+                self.manifests = discover(self.plugins_dir, self.errors)
             meta = payload.get("meta")
             meta = dict(meta) if isinstance(meta, dict) else {}
             state: dict[str, dict[str, Any]] = {}
@@ -196,6 +210,9 @@ class PluginRegistry:
                 if self.enabled(plugin_id)]
 
     def describe(self) -> dict[str, Any]:
+        tabs = self.nav_tabs()
+        widgets = [dict(item) for manifest in self.enabled_manifests()
+                   for item in manifest.overview_widgets]
         plugins = []
         for plugin_id, manifest in sorted(self.manifests.items()):
             entry = self.state.get(plugin_id, {})
@@ -211,11 +228,36 @@ class PluginRegistry:
             if plugin_id in self.errors:
                 item["error"] = self.errors[plugin_id]
             plugins.append(item)
+        for name, message in sorted(self.errors.items()):
+            if name in self.manifests:
+                continue
+            plugins.append({
+                "id": name,
+                "name": name,
+                "version": "",
+                "host_api": "",
+                "description": "",
+                "default_enabled": False,
+                "entry": "",
+                "builtin": False,
+                "nav_tabs": [],
+                "overview_widgets": [],
+                "api_handlers": [],
+                "actions": [],
+                "import_hooks": [],
+                "gateway_commands": [],
+                "enabled": False,
+                "auto_enabled": False,
+                "state_source": "",
+                "updated_at": "",
+                "loaded": False,
+                "broken": True,
+                "error": message,
+            })
         return {
             "plugins": plugins,
-            "nav_tabs": self.nav_tabs(),
-            "widgets": [dict(item) for manifest in self.enabled_manifests()
-                        for item in manifest.overview_widgets],
+            "nav_tabs": tabs,
+            "widgets": widgets,
         }
 
     def toggle(self, plugin_id: str) -> dict[str, Any]:
@@ -276,6 +318,7 @@ class PluginRegistry:
         context = {
             "workspace_root": str(self.root),
             "plugins_dir": str(self.plugins_dir),
+            "plugin_data_dir": str(self.root / "plugin_data" / plugin_id),
             "plugin_id": plugin_id,
             "registry": self,
         }
@@ -304,6 +347,8 @@ class PluginRegistry:
     def nav_tabs(self) -> list[dict[str, Any]]:
         tabs: list[dict[str, Any]] = []
         for manifest in self.enabled_manifests():
+            if self.module(manifest.plugin_id) is None:
+                continue
             for entry in manifest.nav_tabs:
                 tab = dict(entry)
                 tab["plugin_id"] = manifest.plugin_id

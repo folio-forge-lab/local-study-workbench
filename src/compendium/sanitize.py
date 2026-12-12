@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""兼容转发层：实现位于 plugins/study_pack/compendium/sanitize.py。"""
+"""兼容转发层：实现位于 registry/bundles/study_pack/compendium/sanitize.py。"""
 from __future__ import annotations
 
-from plugins.study_pack.compendium import sanitize as _impl
+from registry.bundles.study_pack.compendium import sanitize as _impl
 
 
 def __getattr__(name: str):

@@ -343,6 +343,42 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;
   background:var(--faint)}
 .dot.on{background:var(--green)}
+/* ---------- 首次启动向导 / 插件市场 ---------- */
+.setup-mask{position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:70;
+  display:flex;align-items:center;justify-content:center;padding:18px}
+.setup-panel{width:min(880px,100%);max-height:88vh;overflow:auto;background:#fff;
+  border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow-lg);padding:22px 24px}
+.setup-kicker{font-size:11px;font-weight:700;letter-spacing:.14em;color:var(--blue);text-transform:uppercase}
+.setup-panel h2{font-size:21px;letter-spacing:-.02em;margin:3px 0 6px}
+.setup-panel .sub{font-size:12.5px}
+.setup-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:16px}
+.setup-card{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);
+  border-radius:12px;padding:12px;background:#fcfdff;cursor:pointer;transition:all .15s ease}
+.setup-card.on{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-ring);background:#fff}
+.setup-card input{width:16px;height:16px;margin-top:2px;flex:none}
+.setup-card b{font-size:13.5px}
+.setup-card .meta{margin-top:3px}
+.setup-card p{font-size:11.5px;color:var(--muted);margin:5px 0 0}
+.setup-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;align-items:center}
+.setup-note{font-size:11.5px;color:var(--muted)}
+.pm-tabs{display:flex;gap:6px;margin:2px 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.pm-tab{border:1px solid var(--line);background:#fff;border-radius:9px;padding:5px 13px;
+  font-size:12.5px;cursor:pointer;color:var(--muted)}
+.pm-tab.active{background:var(--blue);border-color:var(--blue);color:#fff}
+.pm-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+.pm-toolbar select{height:32px;font-size:12px}
+.pm-warn{border:1px dashed rgba(180,83,9,.35);background:rgba(245,158,11,.08);
+  border-radius:10px;padding:9px 11px;font-size:11.5px;color:#92400e;margin:8px 0 10px}
+.market-row{border:1px solid var(--line);border-radius:12px;padding:11px 12px;
+  background:#fcfdff;display:flex;gap:12px;align-items:flex-start}
+.market-row .market-main{flex:1;min-width:0}
+.market-row b{font-size:13.5px}
+.market-row .meta{margin-top:3px}
+.market-row p.meta{margin-top:5px}
+.market-actions{display:flex;gap:6px;align-items:center;flex:none}
+.url-form{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;background:#f8fafc}
+.url-form .grid3{display:grid;grid-template-columns:1.2fr 1.2fr 1fr;gap:8px}
+@media(max-width:960px){.setup-grid{grid-template-columns:1fr}.url-form .grid3{grid-template-columns:1fr}}
 .widget .item{padding:8px 0}
 @media(max-width:960px){.onboard-steps{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}}
 
@@ -734,43 +770,296 @@ function rebuildNav(){
     switchTab("today");
   }
 }
-async function openPluginCenter(){
+async function openPluginCenter(activeTab){
+  activeTab = activeTab === "market" ? "market" : "installed";
   let data;
   try{ data = await refreshPlugins(true, true); }
   catch(err){ toast("读取插件列表失败：" + err.message); return; }
+  showModal("插件中心", `
+    <div class="pm-tabs">
+      <button class="pm-tab ${activeTab==="installed"?"active":""}" data-ptab="installed">已安装</button>
+      <button class="pm-tab ${activeTab==="market"?"active":""}" data-ptab="market">插件市场</button>
+    </div>
+    <div id="pm-body"></div>`);
+  $$("#modal-body [data-ptab]").forEach(btn=>{
+    btn.onclick = ()=>openPluginCenter(btn.dataset.ptab);
+  });
+  const body = $("#pm-body");
+  if(activeTab === "market"){ await renderMarketTab(body); }
+  else { renderInstalledTab(body, data); }
+}
+function pluginStatusBadge(plugin){
+  if(plugin.error) return badge("red","加载异常");
+  return plugin.enabled ? badge("green","已启用") : badge("slate","已停用");
+}
+function renderInstalledTab(body, data){
   const rows = (data.plugins || []).map(plugin=>`
     <div class="plugin-row">
       <div class="plugin-main">
-        <div><b>${esc(plugin.name)}</b> ${badge("slate","v"+esc(plugin.version))}
-          ${plugin.error?badge("red","加载失败"):plugin.enabled?badge("green","已启用"):badge("slate","已停用")}
+        <div><b>${esc(plugin.name)}</b>${plugin.version?" "+badge("slate","v"+esc(plugin.version)):""}
+          ${pluginStatusBadge(plugin)}
+          ${plugin.broken?badge("amber","清单异常"):""}
           ${plugin.auto_enabled?badge("blue","旧数据自动启用"):""}</div>
         <div class="meta">${esc(plugin.description||"")}</div>
         ${plugin.error?`<div class="meta" style="color:var(--red)">${esc(plugin.error)}</div>`:""}
       </div>
-      <button class="btn ${plugin.enabled?"":"primary"} small"
-        data-plugin-toggle="${esc(plugin.id)}">${plugin.enabled?"停用":"启用"}</button>
+      <div class="actions">
+        ${plugin.broken?"":`<button class="btn ${plugin.enabled?"":"primary"} small"
+          data-plugin-toggle="${esc(plugin.id)}">${plugin.enabled?"停用":"启用"}</button>`}
+        <button class="btn ghost small" data-plugin-uninstall="${esc(plugin.id)}">卸载</button>
+      </div>
     </div>`).join("");
   const studio = data.studio || {};
   const studioBadge = studio.ready === true ? badge("green","已连接")
     : studio.ready === false ? badge("slate","未连接") : badge("slate","未探测");
-  showModal("插件中心", `
-    <p class="sub">仓内插件 ${(data.plugins||[]).length} 个 · 外部伴生引擎 1 个；
-      状态为打开面板时的实时探测。启停立即生效，停用不会删除任何工作区数据。</p>
+  body.innerHTML = `
+    <p class="sub">已安装 ${(data.plugins||[]).length} 个插件 · 外部伴生引擎 1 个。
+      启停立即生效；卸载只删除代码，不会删除任何数据。</p>
     <div class="plugin-list">
-      ${rows || '<div class="empty">plugins/ 目录下还没有插件。</div>'}
+      ${rows || '<div class="empty">还没有安装任何插件；到「插件市场」挑选模块，或通过仓库 URL 安装。</div>'}
       <div class="plugin-row">
         <div class="plugin-main">
           <div><b>Note Studio</b> ${badge("violet","外部引擎")} ${studioBadge}</div>
           <div class="meta">讲义 / 笔记生成器，本机离线运行、实时探测；生成完成后可把 PDF、Markdown 与笔记推送到空间。</div>
         </div>
-        <button class="btn small" data-studio-open="1">打开 / 唤醒</button>
+        <div class="actions"><button class="btn small" data-studio-open="1">打开 / 唤醒</button></div>
       </div>
-    </div>`);
-  $$("#modal-body [data-plugin-toggle]").forEach(btn=>{
+    </div>`;
+  body.querySelectorAll("[data-plugin-toggle]").forEach(btn=>{
     btn.onclick = ()=>togglePlugin(btn.dataset.pluginToggle, btn);
   });
-  const studioBtn = $("#modal-body [data-studio-open]");
+  body.querySelectorAll("[data-plugin-uninstall]").forEach(btn=>{
+    btn.onclick = ()=>uninstallPlugin(btn.dataset.pluginUninstall, btn);
+  });
+  const studioBtn = body.querySelector("[data-studio-open]");
   if(studioBtn) studioBtn.onclick = ()=>openStudio(studioBtn);
+}
+async function uninstallPlugin(pluginId, btn){
+  if(!window.confirm(`卸载插件 ${pluginId}？只会删除插件代码，不会删除任何数据（plugin_data/、clips/、habits/ 等都会保留）。`)) return;
+  if(btn){ btn.disabled = true; btn.textContent = "卸载中…"; }
+  try{
+    await api("/api/v1/plugins/uninstall",
+      {method:"POST", body:JSON.stringify({id:pluginId})});
+    await refreshPlugins(true, true);
+    const active = document.querySelector("#tabs .tab.active");
+    if(active && !BASE_TABS[active.dataset.tab] &&
+       !(PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){
+      switchTab("today");
+    }
+    loadToday();
+    toast("插件已卸载，用户数据保持不变");
+    openPluginCenter("installed");
+  }catch(err){
+    toast("卸载失败：" + err.message);
+    if(btn){ btn.disabled = false; btn.textContent = "卸载"; }
+  }
+}
+async function renderMarketTab(body){
+  body.innerHTML = `<div class="empty">正在读取插件市场…</div>`;
+  let catalog;
+  try{ catalog = await loadCatalog(); }
+  catch(err){ body.innerHTML = `<div class="empty">读取插件市场失败：${esc(err.message)}</div>`; return; }
+  const entries = catalog.plugins || [];
+  const categories = Array.from(new Set(entries.map(item=>item.category)));
+  body.innerHTML = `
+    <div class="pm-toolbar">
+      <select id="market-cat"><option value="">全部类别</option>
+        ${categories.map(cat=>`<option value="${esc(cat)}">${esc(CATEGORY_LABELS[cat]||cat)}</option>`).join("")}
+      </select>
+      <select id="market-src">
+        <option value="">全部来源</option>
+        <option value="official">官方</option>
+        <option value="third">社区</option>
+      </select>
+      <span class="spacer" style="flex:1"></span>
+      <button class="btn small" id="market-url-toggle">+ 通过仓库 URL 安装</button>
+    </div>
+    <div class="pm-warn">社区插件由第三方维护：收录不代表官方背书，不保证适配性与安全性；安装前请自行审阅代码并备份数据。</div>
+    <div class="plugin-list" id="market-list"></div>
+    <div id="market-url-form"></div>`;
+  const list = body.querySelector("#market-list");
+  const paint = ()=>{
+    const cat = body.querySelector("#market-cat").value;
+    const src = body.querySelector("#market-src").value;
+    const rows = entries.filter(entry=>
+      (!cat || entry.category === cat) &&
+      (!src || (src === "official"
+        ? entry.source_type === "official"
+        : entry.source_type !== "official")));
+    list.innerHTML = rows.length ? rows.map(entry=>`
+      <div class="market-row">
+        <div class="market-main">
+          <div><b>${esc(entry.name)}</b> ${pluginSourceBadge(entry)}
+            ${badge("slate","v"+esc(entry.version))}
+            ${entry.verified?badge("blue","已验证适配"):badge("amber","社区来源")}</div>
+          <div class="meta">${esc(CATEGORY_LABELS[entry.category]||entry.category)} · 来源：${esc(sourceText(entry.source_type))}</div>
+          <p class="meta">${esc(entry.description||"")}</p>
+          ${entry.error?`<div class="meta" style="color:var(--red)">${esc(entry.error)}</div>`:""}
+        </div>
+        <div class="market-actions">
+          ${entry.installed
+            ? badge(entry.enabled?"green":"slate", entry.enabled?"已安装 · 已启用":"已安装 · 已停用")
+            : `<button class="btn primary small" data-market-install="${esc(entry.id)}">安装并启用</button>`}
+        </div>
+      </div>`).join("") : `<div class="empty">没有符合筛选条件的插件。</div>`;
+    list.querySelectorAll("[data-market-install]").forEach(btn=>{
+      btn.onclick = ()=>installFromMarket(btn.dataset.marketInstall, btn);
+    });
+  };
+  body.querySelector("#market-cat").onchange = paint;
+  body.querySelector("#market-src").onchange = paint;
+  const urlForm = body.querySelector("#market-url-form");
+  body.querySelector("#market-url-toggle").onclick = ()=>{
+    if(urlForm.innerHTML){ urlForm.innerHTML = ""; return; }
+    urlForm.innerHTML = `
+      <div class="url-form">
+        <div class="field"><label>GitHub 仓库或 ZIP 地址</label>
+          <input id="market-repo-url"
+            placeholder="https://github.com/&lt;owner&gt;/&lt;repo&gt; 或 https://…/plugin.zip"></div>
+        <div class="grid3">
+          <div class="field"><label>分支 / 标签（可选，默认 main）</label>
+            <input id="market-repo-ref" placeholder="main"></div>
+          <div class="field"><label>子目录（可选）</label>
+            <input id="market-repo-subdir" placeholder="plugins/demo"></div>
+          <div class="field"><label>&nbsp;</label>
+            <button class="btn primary" id="market-url-install">安装</button></div>
+        </div>
+        <p class="meta">不保证适配性与安全性；安装前会校验 plugin.json 与 host_api，并拦截路径穿越。</p>
+      </div>`;
+    urlForm.querySelector("#market-url-install").onclick = ()=>installFromUrl(urlForm);
+  };
+  paint();
+}
+async function installFromMarket(pluginId, btn){
+  if(btn){ btn.disabled = true; btn.textContent = "安装中…"; }
+  try{
+    const result = await api("/api/v1/plugins/install",
+      {method:"POST", body:JSON.stringify({ids:[pluginId]})});
+    const failed = (result.results||[]).find(item=>!item.ok);
+    if(failed) throw new Error(failed.error || "安装失败");
+    await refreshPlugins(true, true);
+    loadToday();
+    toast("插件已安装并启用");
+    openPluginCenter("market");
+  }catch(err){
+    toast("安装失败：" + err.message);
+    if(btn){ btn.disabled = false; btn.textContent = "安装并启用"; }
+  }
+}
+async function installFromUrl(form){
+  const url = (form.querySelector("#market-repo-url").value || "").trim();
+  if(!url){ toast("请填写 GitHub 仓库或 ZIP 地址"); return; }
+  const btn = form.querySelector("#market-url-install");
+  btn.disabled = true; btn.textContent = "安装中…";
+  try{
+    const result = await api("/api/v1/plugins/install",{method:"POST",
+      body:JSON.stringify({repo_url: url,
+        ref: (form.querySelector("#market-repo-ref").value || "").trim(),
+        subdir: (form.querySelector("#market-repo-subdir").value || "").trim()})});
+    const failed = (result.results||[]).find(item=>!item.ok);
+    if(failed) throw new Error(failed.error || "安装失败");
+    await refreshPlugins(true, true);
+    loadToday();
+    toast("社区插件已安装并启用");
+    openPluginCenter("market");
+  }catch(err){
+    toast("安装失败：" + err.message);
+    btn.disabled = false; btn.textContent = "安装";
+  }
+}
+/* ---------- 首次启动向导 ---------- */
+const CATEGORY_LABELS = {study:"学习", life:"生活", capture:"灵感收集",
+  productivity:"效率", other:"其他"};
+const SOURCE_LABELS = {official:"官方", github:"社区仓库", zip:"社区 ZIP"};
+function sourceText(sourceType){ return SOURCE_LABELS[sourceType] || sourceType || "社区"; }
+function pluginSourceBadge(entry){
+  return entry.source_type === "official" ? badge("green","官方")
+    : badge("violet","社区");
+}
+async function loadCatalog(){
+  const data = await api("/api/v1/plugins/catalog");
+  return data.catalog || {plugins: []};
+}
+async function maybeShowSetupWizard(){
+  let status;
+  try{ status = await api("/api/v1/setup/status"); }
+  catch(err){ return; }
+  const setup = status.setup || {};
+  if(!setup.wizard_required) return;
+  let catalog;
+  try{ catalog = await loadCatalog(); }
+  catch(err){ return; }
+  showSetupWizard(catalog.plugins || []);
+}
+function showSetupWizard(entries){
+  if($("#setup-mask") || !entries.length) return;
+  const mask = document.createElement("div");
+  mask.className = "setup-mask";
+  mask.id = "setup-mask";
+  mask.innerHTML = `<div class="setup-panel" role="dialog" aria-modal="true"
+      aria-label="选择你的工作台模块">
+    <div class="setup-kicker">首次启动 · 按需下载</div>
+    <h2>选择你的工作台模块</h2>
+    <p class="sub">所有模块都按需下载到本机，默认全不勾选；之后随时可以在「插件中心」安装、启用或卸载。社区插件不保证适配性与安全性。</p>
+    <div class="setup-grid">
+      ${entries.map(entry=>`
+        <label class="setup-card" data-setup-card="${esc(entry.id)}">
+          <input type="checkbox" value="${esc(entry.id)}">
+          <div>
+            <div><b>${esc(entry.name)}</b> ${pluginSourceBadge(entry)}
+              ${badge("slate","v"+esc(entry.version))}</div>
+            <div class="meta">${esc(CATEGORY_LABELS[entry.category]||entry.category)} · ${esc(sourceText(entry.source_type))}</div>
+            <p>${esc(entry.description||"")}</p>
+          </div>
+        </label>`).join("")}
+    </div>
+    <div class="setup-actions">
+      <button class="btn primary" id="setup-install">下载并启用所选模块</button>
+      <button class="btn ghost" id="setup-skip">暂不下载，进入纯净底座</button>
+      <span class="setup-note">不想安装任何模块时，请选择右侧按钮。</span>
+    </div>
+  </div>`;
+  document.body.appendChild(mask);
+  mask.querySelectorAll("input[type=checkbox]").forEach(box=>{
+    box.onchange = ()=>{
+      const card = box.closest(".setup-card");
+      if(card) card.classList.toggle("on", box.checked);
+    };
+  });
+  mask.querySelector("#setup-skip").onclick = async ()=>{
+    try{
+      await api("/api/v1/setup/complete",
+        {method:"POST", body:JSON.stringify({skipped:true})});
+      toast("已进入纯净底座；随时可以在「插件中心」安装模块");
+      mask.remove();
+    }catch(err){ toast(err.message); }
+  };
+  mask.querySelector("#setup-install").onclick = async (event)=>{
+    const btn = event.target;
+    const ids = Array.from(mask.querySelectorAll("input:checked"))
+      .map(box=>box.value);
+    if(!ids.length){ toast("请先勾选要安装的模块，或选择纯净底座"); return; }
+    btn.disabled = true; btn.textContent = "正在下载并启用…";
+    try{
+      const result = await api("/api/v1/plugins/install",
+        {method:"POST", body:JSON.stringify({ids})});
+      const failed = (result.results||[]).filter(item=>!item.ok);
+      const okIds = ids.filter(id=>!failed.some(item=>item.id === id));
+      await api("/api/v1/setup/complete",
+        {method:"POST", body:JSON.stringify({skipped:false, installed: okIds})});
+      if(failed.length){
+        toast("部分模块安装失败：" + failed.map(item=>item.id + "：" + item.error).join("；"));
+      }else{
+        toast("模块已安装并启用");
+      }
+      mask.remove();
+      await refreshPlugins(true, true);
+      loadToday();
+    }catch(err){
+      toast("安装失败：" + err.message);
+      btn.disabled = false; btn.textContent = "下载并启用所选模块";
+    }
+  };
 }
 async function togglePlugin(pluginId, btn){
   if(btn){ btn.disabled = true; btn.textContent = "切换中…"; }
@@ -966,7 +1255,11 @@ function bindEmptyActions(root){
       else if(kind === "affairs") switchTab("affairs");
       else if(kind === "today") switchTab("today");
       else if(kind === "plugin-center") openPluginCenter();
-      else if(kind === "enable-study") togglePlugin("study_pack", btn);
+      else if(kind === "enable-study"){
+        const study = (PLUGIN_META.plugins||[]).find(item=>item.id === "study_pack");
+        if(study) togglePlugin("study_pack", btn);
+        else openPluginCenter("market");
+      }
     };
   });
 }
@@ -1014,10 +1307,10 @@ function renderOnboarding(overview){
       <div class="study-cta">
         <div>
           <b>需要备考刷题？</b>
-          <span class="sub">知识砖看板、间隔复习、模拟考试与速查表都在 Study Pack 插件里，可随时一键启用或停用。</span>
+          <span class="sub">知识砖看板、间隔复习、模拟考试与速查表都在 Study Pack 官方插件里，可在插件市场按需安装。</span>
         </div>
         <button class="btn ${studyEnabled?"":"primary"}" data-empty="enable-study"
-          ${studyEnabled?"disabled":""}>${studyEnabled?"学习与考试插件已启用":"一键启用学习与考试插件（Study Pack）"}</button>
+          ${studyEnabled?"disabled":""}>${studyEnabled?"学习与考试插件已启用":"去插件市场安装学习插件（Study Pack）"}</button>
       </div></div>`;
   }else{
     slot.innerHTML = "";
@@ -1633,6 +1926,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   }else{
     switchTab("today");
   }
+  maybeShowSetupWizard();
 });
 $("#plugin-center").onclick = ()=>openPluginCenter();
 </script>

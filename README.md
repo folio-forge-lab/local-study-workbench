@@ -6,13 +6,13 @@
 
 FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学平台、账号或云服务。
 首次打开一个空工作区，只会看到「概览 / 空间与资料 / 事务与监控」三个基础标签；
-不启用学习插件时，界面里不会出现课程、看板或考试术语。需要更多能力，再到
-右上角「插件中心」按需打开。
+插件默认不随仓库下载，首次启动会弹出「选择你的工作台模块」向导（默认全不勾选），
+也可以选择纯净底座；之后随时能在右上角「插件中心 → 插件市场」按需安装。
 
 ## 喂给 AI Agent 的一键配置指令
 
 把下面整段话复制给本机任意 AI CLI（Qoder / Codex / Claude Code 等），Agent 会按
-[AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md) 完成环境检测、服务启动、插件开启与跨仓对接；
+[AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md) 完成环境检测、服务启动、插件安装与跨仓对接；
 所有软件安装与系统配置改动都会先征得你的同意：
 
 ```text
@@ -22,8 +22,11 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
    （主体是标准库、零第三方运行时依赖；缺失的可选增强依赖按需安装）；
 2) 启动工作台 Web：python -m src.web --data-dir <我的工作区目录> --port 8765；
    需要指令网关时再启动 python -m src.gateway --data-dir <我的工作区目录> --serve --port 8766；
-3) 按需启用插件：在「插件中心」开启 quick_inbox（灵感剪藏）/ habit_pulse（习惯打卡）/
-   study_pack（学习复习），用不到的保持停用；也可调用 POST /api/plugins/<id>/toggle；
+3) 插件默认不随仓库下载。必须先读取 registry/catalog.json，把每个插件的名称、分类、
+   来源（官方 / 社区）与简介逐项展示给我，并明确询问要安装哪些模块；
+   禁止未经询问默认全量安装。得到我的选择后再执行：
+   python tools/plugin_manager.py install <我选择的 id...> --data-dir <我的工作区目录>
+   （或者用 python tools/setup.py --data-dir <我的工作区目录> 走交互向导）；
 4) 自动探测同级目录 ../local-study-core：存在则在插件中心点一次 Note Studio 验证唤醒链路；
    不存在就跳过，工作台独立运行不受影响（详见下文「Note Studio 联动」）；
 5) 需要扩展新插件时运行 python tools/create_plugin.py <plugin_id> --name "显示名"；
@@ -52,16 +55,19 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | 空间与资料 | 新建生活 / 项目 / 工作 / 学习空间，按类型和年份收资料，内嵌预览 PDF / Markdown |
 | 事务与监控 | 管理 DDL、周期性琐事、网页变动提醒、通知队列，导出 `.ics` 日历 |
 
-右上角「插件中心」负责启停插件和连接 Note Studio。插件停用只解除挂载，
-不会删除已有数据；重新启用后原样恢复。支持深链直达，例如 `/#spaces`、
-`/#affairs`、`/#clips`。
+右上角「插件中心」分「已安装」与「插件市场」两页：启停、卸载与安装都在这里完成；
+插件代码统一安装在 git 忽略的 `plugins/` 目录，停用或卸载只解除挂载、删除代码，
+不会删除任何数据。旧工作区升级后，已启用的官方插件会自动从 `registry/bundles/`
+补齐代码，无需手工迁移。支持深链直达，例如 `/#spaces`、`/#affairs`、`/#clips`。
 
 旧工作区如果已有知识砖、题库、掌握度或速查表等学习数据，`study_pack` 会在首次
-加载时自动启用，平滑迁移；全新空工作区保持干净底座。
+加载时自动启用并补齐安装，平滑迁移；全新空工作区保持干净底座。
 
-## 三款内置插件
+## 三款官方插件（按需下载）
 
-三款插件默认都关闭，可在右上角「插件中心」一键开启：
+主仓库默认不内置插件代码：安装目录 `plugins/` 已被 `.gitignore` 忽略，克隆后为空；
+官方插件以安装包形式放在 `registry/bundles/`，目录清单见 `registry/catalog.json`。
+首次启动的模块向导、插件市场、CLI 与网关 API 都从同一份清单安装：
 
 | 插件 | 用一句话说 | 日常怎么用 |
 | --- | --- | --- |
@@ -69,8 +75,9 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、间隔复习、模拟考、速查表；启用后才会出现「看板 / 复习 / 考试」标签 |
 
-启用后，插件会按需增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供
-`/clip`、`/clips`，Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`。
+安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
+增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
+Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`。
 接口、数据格式与开发方式见后文和 [docs/plugin-guide.md](docs/plugin-guide.md)。
 
 ## 3 分钟快速上手
@@ -91,9 +98,10 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
    资料和待办（生活演示）；看完可以一键清空，不会影响你后来自己建的内容。
 2. **建自己的空间**：在「空间与资料」点「新建空间」，填名称并选分类：
    生活 / 项目 / 工作 / 学习。分类只用于分组，之后可以按自己的习惯使用。
-3. **按需开插件**：点右上角「插件中心」，先启用最想用的一款。想收灵感和链接就开
-   Quick Inbox；想养成小习惯就开 Habit Pulse；已有课程资料或准备复习时再开
-   Study Pack。
+3. **选择要安装的模块**：首次打开空工作区会弹出「选择你的工作台模块」向导，
+   默认全不勾选；勾选后点「下载并启用所选模块」，或选择「暂不下载，进入纯净底座」。
+   之后可在「插件中心 → 插件市场」随时安装、启停或卸载。
+   命令行等价物：`python tools/setup.py --data-dir ./my-workbench`。
 4. **唤醒 Note Studio（可选）**：在空间卡片或「插件中心」点 Note Studio。
    首次使用需另行安装 `local-study-core`；服务默认在本机 8768 端口启动，
    生成完成后可以把讲义推回当前空间。没安装时界面会给出安装提示，不影响主工作台。
@@ -123,7 +131,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
 | 隐私门禁 | 提交前 / CI 强制扫描，命中只输出打码片段 | `tools/check_privacy.py` |
 
-### Study Pack 插件（`plugins/study_pack/`）
+### Study Pack 插件（官方包源 `registry/bundles/study_pack/`）
 
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
@@ -136,7 +144,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 > `src/bricks` / `src/exam` / `src/compendium` 只是兼容转发层，
 > 核心实现与路由注册完全位于插件内，旧脚本导入路径保持不变。
 
-### Habit Pulse 插件（`plugins/habit_pulse/`）
+### Habit Pulse 插件（官方包源 `registry/bundles/habit_pulse/`）
 
 纯生活场景的习惯打卡插件（默认关闭，插件中心一键开启）：
 
@@ -148,7 +156,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 | 网关指令 | `/habit [list\|new\|done\|stats]` | `POST /api/bot/command` |
 | 独立存储 | `<工作区>/habits/habits.json`，停用不删数据 | `habits/` |
 
-### Quick Inbox 插件（`plugins/quick_inbox/`）
+### Quick Inbox 插件（官方包源 `registry/bundles/quick_inbox/`）
 
 灵感剪藏：随手记录文本想法或网页链接，本地整理后转存为空间资料
 （默认关闭，插件中心一键开启）：
@@ -164,6 +172,53 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
 
+## 插件分发与插件市场
+
+插件基于同一份目录清单 `registry/catalog.json` 分发，支持三类来源：
+
+| `source_type` | 字段 | 说明 |
+| --- | --- | --- |
+| `official` | `bundle_path` | 官方安装包，随仓库放在 `registry/bundles/`，`verified: true` |
+| `github` | `repo_url` / `ref` / `subdir` | 第三方 GitHub 仓库归档（默认 `main`，可指定分支与子目录） |
+| `zip` | `url` / 可选 `sha256` | 第三方 ZIP 地址；`verified` 恒为 `false` |
+
+两条命令行入口：
+
+```bash
+python tools/setup.py --data-dir ./my-workbench      # 初始化向导：默认全不勾选
+python tools/plugin_manager.py list                  # 查看清单与本地安装状态
+python tools/plugin_manager.py install study_pack quick_inbox --data-dir ./my-workbench
+python tools/plugin_manager.py install-url https://github.com/<owner>/<repo> --ref main
+python tools/plugin_manager.py uninstall habit_pulse --data-dir ./my-workbench
+```
+
+Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用）：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/v1/plugins/catalog` | 目录清单 + 本地安装状态 + 加载健康状态 |
+| POST | `/api/v1/plugins/install` | `ids` 批量安装，或 `repo_url` / `ref` / `subdir` 仓库安装 |
+| POST | `/api/v1/plugins/uninstall` | 卸载插件代码（保留全部用户数据） |
+| GET | `/api/v1/setup/status` | 初始化状态与是否需要首启向导 |
+| POST | `/api/v1/setup/complete` | 记录“已安装所选”或“仅纯净底座” |
+
+安全与隔离边界：
+
+- **host_api 校验**：插件清单必须声明 `host_api`（当前宿主为 `1.6`），主版本不同
+  或次版本超前会被拒绝加载，并在插件中心显示不兼容原因；
+- **路径穿越拦截**：ZIP / 仓库归档先在临时目录解压，绝对路径、`..` 逃逸与
+  符号链接条目一律拒绝，校验通过后才原子移入 `plugins/<id>/`；
+- **异常熔断**：单个插件的导航、概览卡片、接口或网关指令异常只标记该插件
+  「加载异常」并跳过，核心三标签与其余插件不受影响；
+- **数据隔离**：新插件的私有数据统一放在 `<工作区>/plugin_data/<id>/`；
+  历史插件的 `clips/`、`habits/`、`courses/<slug>/bricks/` 路径继续兼容；
+- **卸载保数据**：卸载只删除 `plugins/<id>/` 代码目录并清理启停状态，
+  `plugin_data/`、`clips/`、`habits/`、学习数据都不会被触碰。
+
+> **社区插件免责声明**：`catalog.json` 中的社区条目仅作索引收录，不代表官方背书；
+> 官方不对第三方插件的适配性、安全性或后续维护作任何担保。安装前请自行审阅代码、
+> 备份数据，并确认其 `host_api` 与当前宿主匹配。
+
 ## 架构与目录
 
 ```text
@@ -171,7 +226,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 ├─ src/
 │  ├─ common/          原子写、文件锁、工作区解析、上游只读扫描、Note Studio 探测/唤醒
 │  ├─ contracts/       数据契约 dataclass、加载校验与默认值兼容
-│  ├─ plugins/         微内核：清单发现、状态文件、热切换与钩子聚合
+│  ├─ plugins/         微内核：清单发现、host_api 校验、异常熔断、分发安装与状态
 │  ├─ ingest/          资料入库管线（init-course / import-questions + FTS5）
 │  ├─ onboarding/      零数据引导（生活/项目演示、首空间、Study Pack 提示）
 │  ├─ watchers/        公开数据源适配器与规则引擎
@@ -179,18 +234,18 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 │  ├─ notifier/        分级通知队列与多通道发送器
 │  ├─ gateway/         双层指令路由、本地 HTTP 网关与导入管线
 │  ├─ web/             三基础标签 Web 控制台 + vendored KaTeX
-│  └─ bricks|exam|compendium/   兼容转发层（实现位于 plugins/study_pack）
-├─ plugins/
-│  ├─ study_pack/      plugin.json + plugin.py + 学习内核 + web/*.js
-│  ├─ habit_pulse/     习惯打卡插件（habits/ 独立数据 + /habit 网关指令）
-│  └─ quick_inbox/     灵感剪藏插件（clips/ 独立数据 + /clip /clips 网关指令）
+│  └─ bricks|exam|compendium/   兼容转发层（实现位于 registry/bundles/study_pack）
+├─ plugins/                  插件安装区（git 忽略，仅保留 .gitkeep；克隆后为空）
+├─ registry/
+│  ├─ catalog.json           插件目录清单（官方 / GitHub / ZIP 来源）
+│  └─ bundles/               官方安装包源（study_pack / habit_pulse / quick_inbox）
 ├─ docs/data-contracts.md   工作区布局与全部文件 Schema（含插件契约 §7）
-├─ docs/plugin-guide.md     插件清单字段、挂载面、钩子与脚手架规范
+├─ docs/plugin-guide.md     插件清单字段、挂载面、钩子、分发与社区收录规范
 ├─ examples/
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
-├─ tools/                    隐私门禁、规则样例与 create_plugin.py 脚手架
-├─ tests/                    160 项离线单元测试（localhost / mock）
+├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py
+├─ tests/                    183 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -201,7 +256,8 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 <data_dir>/
 ├─ workspace.json  courses.json  ddls.json          # 空间 / 待办（含 repeat）
 ├─ watch_rules.json  watch_events.json  notify_queue.json
-├─ calendar.ics  briefs/  state/plugins.json
+├─ calendar.ics  briefs/  state/plugins.json  state/setup.json
+├─ plugin_data/<plugin_id>/                          # 新插件私有数据（隔离）
 └─ courses/<space_slug>/
    ├─ course_meta.json  sessions_index.json          # category: life/project/work/study
    ├─ materials/<类型>/<年份>/...                     # 空间资料（PDF / 图片 / Markdown）
@@ -257,20 +313,26 @@ python -m src.web --data-dir /tmp/my-workbench --print-token   # 查看 Token
 ## 插件开发（微内核契约）
 
 ```text
-plugins/<plugin_id>/
-├─ plugin.json    # id / name / version / default_enabled / nav_tabs /
-│                 # overview_widgets / api_handlers / actions / import_hooks /
-│                 # gateway_commands
+plugins/<plugin_id>/          # 安装后的位置（git 忽略）
+├─ plugin.json    # id / name / version / host_api / default_enabled /
+│                 # nav_tabs / overview_widgets / api_handlers / actions /
+│                 # import_hooks / gateway_commands
 ├─ plugin.py      # on_load / on_enable / on_disable + handler 函数
 └─ web/*.js       # window.FolioForge.registerTab(id, render) 前端入口
 ```
 
-- 启停状态保存在 `<工作区>/state/plugins.json`；
-- 停用只解除挂载，不删除任何数据；
-- 清单中声明的 handler 按同名属性从 `plugin.py` 解析；
+- `host_api` 为必填字段（当前宿主 `1.6`）；主版本不同或次版本超前会被拒绝加载；
+- 启停状态保存在 `<工作区>/state/plugins.json`；初始化结果在 `state/setup.json`；
+- 停用只解除挂载，卸载只删除代码目录，均不删除任何数据；
+- 清单中声明的 handler 按同名属性从 `plugin.py` 解析，单条异常会被隔离并
+  标记该插件「加载异常」；
+- 插件私有数据写入 `<工作区>/plugin_data/<plugin_id>/`（生命周期钩子的 `ctx`
+  里也提供 `plugin_data_dir`）；历史 `clips/`、`habits/` 路径继续兼容；
+- 开发完成后可用 `python tools/plugin_manager.py install-url <仓库地址>` 本地验证，
+  或把包源与 `registry/catalog.json` 条目一并提交；
 - 一键脚手架：`python tools/create_plugin.py <plugin_id> --name "显示名"`
   （生成清单、入口、前端脚本与基础测试）；
-- 字段细节、钩子签名、导入分流与示例见
+- 字段细节、钩子签名、分发流程与社区收录规范见
   [docs/plugin-guide.md](docs/plugin-guide.md) 与
   [docs/data-contracts.md §7](docs/data-contracts.md)。
 
@@ -449,14 +511,15 @@ Note Studio 侧的安装与环境要求见其仓库 README；本仓库只约定�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 160 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 183 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
-覆盖微内核插件加载、热切换、双模式（纯净底座 / 学习模式）、
-导入钩子与桥接契约；CI 在 ubuntu / windows 上分别运行隐私门禁与单元测试
-（Python 3.11 / 3.12）；所有网络相关测试使用 `localhost` 本地服务或
-`unittest.mock`，不访问外网。
+覆盖微内核插件加载、host_api 兼容校验、官方 / GitHub / ZIP 安装、路径穿越拦截、
+故障插件熔断隔离、卸载保数据、首启向导 API、升级自动补齐、热切换、
+双模式（纯净底座 / 学习模式）、导入钩子与桥接契约；CI 在 ubuntu / windows 上
+分别运行隐私门禁与单元测试（Python 3.11 / 3.12）；所有网络相关测试使用
+`localhost` 本地服务或 `unittest.mock`，不访问外网。
 
 ## 可选依赖
 
@@ -483,3 +546,22 @@ python tools/check_privacy.py                            # 0 处敏感命中
 2. 每个 PR 只做一件事，新增 / 修改字段必须先改契约文档；
 3. 提交前必须通过 `unittest` 与 `tools/check_privacy.py`；
 4. 严禁提交任何真实机构、账号、Cookie、令牌或私有学习数据。
+
+### 社区插件收录规范
+
+欢迎把你的插件提交到 `registry/catalog.json`（PR 只新增条目，不复制第三方代码）：
+
+- 必填字段：`id`（小写标识，与插件清单一致）、`name`、`version`、`host_api`、
+  `category`、`description`、`source_type`；
+- `source_type=github` 需提供 `repo_url`，可选 `ref`（默认 `main`）与 `subdir`；
+  `source_type=zip` 需提供 `url`，建议同时给出 `sha256`；
+- `host_api` 必须与目标宿主主版本一致且次版本不超前（当前宿主为 `1.6`）；
+- 仓库中的插件清单必须包含合法的 `plugin.json`（`id` / `entry` / `host_api`），
+  并保证安装后能被宿主发现与加载；
+- 收录条目的 `verified` 保持 `false`；只有在官方测试过适配性后才可能被标记。
+
+### 社区插件免责声明
+
+索引收录不代表官方背书：官方不对任何第三方插件的功能、适配性、安全性、
+许可证合规或后续维护作出担保。安装、启用与升级社区插件属于使用者自己的决定，
+请自行审阅源码、备份工作区数据，并自行承担相应风险。

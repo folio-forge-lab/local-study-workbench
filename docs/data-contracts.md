@@ -1430,14 +1430,17 @@ courses/<slug>/imports/<import_id>/
 ## 7. 微内核插件系统（v1.6）
 
 宿主只内置三个通用标签与事务 / 监控能力；学习与考试等能力全部以插件
-交付。插件目录固定在仓库根：
+交付。插件代码安装目录在仓库根（git 忽略），官方包源在 `registry/bundles/`：
 
 ```text
-plugins/
+plugins/                # 安装区（git 忽略；克隆后为空）
 └─ <plugin_id>/
    ├─ plugin.json        声明式清单
    ├─ plugin.py          生命周期钩子与 handler 入口
    └─ web/*.js           前端渲染脚本（经 /plugin-assets/ 提供）
+registry/
+├─ catalog.json         插件目录清单（official / github / zip）
+└─ bundles/<plugin_id>/ 官方安装包源
 ```
 
 ### 7.1 清单字段 `plugin.json`
@@ -1446,6 +1449,7 @@ plugins/
 | --- | --- | --- |
 | `id` | str | 小写字母开头；必须与目录名一致 |
 | `name` / `version` / `description` | str | 展示信息 |
+| `host_api` | str | 必填；宿主 API 版本（当前 `1.6`），不兼容时拒绝加载 |
 | `default_enabled` | bool | 首次加载默认值（空工作区） |
 | `entry` | str | 入口模块文件名，默认 `plugin.py` |
 | `nav_tabs[]` | list | `{id,label,icon,render,handler}`；`render` 为相对插件目录的前端脚本 |
@@ -1466,7 +1470,9 @@ extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加学习产物
 overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 ```
 
-`ctx` 至少包含 `workspace_root`、`plugins_dir`、`plugin_id`、`registry`。
+`ctx` 至少包含 `workspace_root`、`plugins_dir`、`plugin_data_dir`、
+`plugin_id`、`registry`。插件私有数据统一写入
+`<工作区>/plugin_data/<plugin_id>/`（`clips/`、`habits/` 等历史路径继续兼容）。
 handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
 统一登记响应 `files` 清单）、
@@ -1492,6 +1498,11 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - **自动兼容**：若工作区已存在 `bricks/`、`banks/` 或
   `courses/*/{bricks,bank,mastery.json,cheatsheets}` 等历史学习数据，
   自动将 `study_pack` 置为启用（`source=auto`）；
+- **升级补齐**：状态文件中 `enabled: true` 的官方插件若缺少
+  `plugins/<id>/` 代码目录，宿主会在启动 / 校验时从
+  `registry/bundles/<id>` 自动补齐；
+- 首次启动向导结果写入 `state/setup.json`
+  （`{completed_at, skipped, installed, mode}`），写入后不再弹出；
 - 全新空工作区：`study_pack` 默认关闭，呈现纯净的事务与空间底座；
 - 启停经 `POST /api/plugins/<id>/toggle` 实时落盘，下一请求立即生效；
 - 停用绝不清删数据；重新启用后知识砖、题库与掌握度原样可用。
@@ -1500,7 +1511,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 `src/bricks`、`src/exam`、`src/compendium` 保留为轻量转发模块（含
 `python -m src.bricks` 等 CLI 入口），实现与路由注册完全位于
-`plugins/study_pack/`。外部脚本按旧路径导入（包括
+`registry/bundles/study_pack/`。外部脚本按旧路径导入（包括
 `src.bricks.library._collect_index`、`src.bricks.splitter.build_lecture_payload`、
 `src.bricks.llm.feynman_check`）保持不变。
 

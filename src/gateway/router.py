@@ -249,11 +249,12 @@ class CommandRouter:
         handler = entry.get("handler")
         try:
             outcome = handler(self.workspace, list(argv))
-        except (WorkspaceError, ContractError, ValueError, OSError,
-                RuntimeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - 第三方插件异常不得拖垮网关
             return self._response(
-                False, text, f"指令失败：{exc}", {"code": "command_failed"},
-                error={"code": "command_failed", "message": str(exc)},
+                False, text, f"插件指令执行失败：{exc}",
+                {"code": "plugin_command_failed"},
+                error={"code": "plugin_command_failed",
+                       "message": f"{type(exc).__name__}: {exc}"},
                 request_id=request_id)
         if not isinstance(outcome, dict):
             return self._response(

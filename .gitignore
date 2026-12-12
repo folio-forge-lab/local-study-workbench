@@ -22,3 +22,7 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# 插件安装区：代码不进入主仓（官方包源在 registry/bundles/）
+plugins/*
+!plugins/.gitkeep

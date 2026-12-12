@@ -20,7 +20,9 @@ from ..common.studio import open_studio, probe_studio, studio_url
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
 from ..onboarding import clear_demo, create_course, load_demo
-from ..plugins import DEFAULT_PLUGINS_DIR, PluginRegistry, RegistryError
+from ..plugins import PluginRegistry, RegistryError
+from ..plugins import api as plugin_api
+from ..plugins.loader import plugins_root
 from . import data
 from .page import PAGE
 
@@ -89,14 +91,17 @@ class WebServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address, data_dir: Path, token: str = "",
-                 require_token: bool = False) -> None:
+                 require_token: bool = False,
+                 plugins_dir: Path | None = None) -> None:
         super().__init__(address, WebHandler)
         self.data_dir = Path(data_dir)
+        self.plugins_dir = (Path(plugins_dir) if plugins_dir
+                            else plugins_root())
         self.token = token
         self.require_token = require_token
 
     def registry(self) -> PluginRegistry:
-        return PluginRegistry(self.data_dir)
+        return PluginRegistry(self.data_dir, plugins_dir=self.plugins_dir)
 
 
 class WebHandler(BaseHTTPRequestHandler):
@@ -209,6 +214,19 @@ class WebHandler(BaseHTTPRequestHandler):
             probe = (query.get("probe") or ["1"])[0] != "0"
             self._json(self._plugins_payload(probe=probe))
             return
+        if path == "/api/v1/plugins/catalog":
+            try:
+                self._json(plugin_api.catalog_payload(
+                    self.server.data_dir, self.server.plugins_dir))
+            except Exception as exc:  # noqa: BLE001 - 目录清单不可用时友好报错
+                self._json({"ok": False,
+                            "error": {"code": "catalog_failed",
+                                      "message": str(exc)}}, status=400)
+            return
+        if path == "/api/v1/setup/status":
+            self._json(plugin_api.setup_status_payload(
+                self.server.data_dir, self.server.plugins_dir))
+            return
         try:
             workspace = self._workspace()
             if path == "/api/spaces":
@@ -279,7 +297,7 @@ class WebHandler(BaseHTTPRequestHandler):
         if not PLUGIN_ASSET_ID_RE.match(plugin_id) or not rest:
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return
-        base = (DEFAULT_PLUGINS_DIR / plugin_id).resolve()
+        base = (self.server.plugins_dir / plugin_id).resolve()
         if not base.is_dir():
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return
@@ -394,7 +412,16 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             workspace = self._workspace()
             registry = self._registry()
-            if path == "/api/chat":
+            if path == "/api/v1/plugins/install":
+                self._json(plugin_api.install_payload(
+                    payload, self.server.data_dir, self.server.plugins_dir))
+            elif path == "/api/v1/plugins/uninstall":
+                self._json(plugin_api.uninstall_payload(
+                    payload, self.server.data_dir, self.server.plugins_dir))
+            elif path == "/api/v1/setup/complete":
+                self._json(plugin_api.setup_complete_payload(
+                    payload, self.server.data_dir, self.server.plugins_dir))
+            elif path == "/api/chat":
                 self._json(data.chat(workspace,
                                      str(payload.get("message") or "")))
             elif path == "/api/v1/onboarding/demo/load":
@@ -435,24 +462,29 @@ class WebHandler(BaseHTTPRequestHandler):
 
 def create_web_server(data_dir: str | Path, *, host: str = "localhost",
                       port: int = 8765, require_token: bool = False,
-                      token: str | None = None) -> WebServer:
+                      token: str | None = None,
+                      plugins_dir: str | Path | None = None) -> WebServer:
     root = Path(data_dir).expanduser().resolve()
+    plugin_root = (Path(plugins_dir).expanduser().resolve()
+                   if plugins_dir else plugins_root())
     ensure_token_needed = require_token
     effective_token = ""
     if ensure_token_needed:
         effective_token = token or ensure_token(root)
-    PluginRegistry(root).bootstrap()
+    PluginRegistry(root, plugins_dir=plugin_root).bootstrap()
     return WebServer((host, int(port)), root,
-                     token=effective_token, require_token=require_token)
+                     token=effective_token, require_token=require_token,
+                     plugins_dir=plugin_root)
 
 
 def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8765,
-          lan: bool = False) -> int:
+          lan: bool = False, plugins_dir: str | Path | None = None) -> int:
     if lan:
         host = "0.0.0.0"
     require_token = lan or not is_local_host(host)
     server = create_web_server(data_dir, host=host, port=port,
-                               require_token=require_token)
+                               require_token=require_token,
+                               plugins_dir=plugins_dir)
     actual = server.server_address
     print(f"FolioForge Web 控制台：http://{host}:{actual[1]}/")
     if server.require_token:

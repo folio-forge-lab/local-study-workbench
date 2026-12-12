@@ -4,18 +4,20 @@
 事务与监控」三个基础标签与通用事务能力；导航、首页卡片、HTTP 接口、
 控制台动作、导入钩子与网关指令全部由插件声明并动态挂载。
 
-- 参考实现：[`plugins/study_pack/`](../plugins/study_pack/)、
-  [`plugins/habit_pulse/`](../plugins/habit_pulse/)、
-  [`plugins/quick_inbox/`](../plugins/quick_inbox/)
+- 参考实现（官方包源）：
+  [`registry/bundles/study_pack/`](../registry/bundles/study_pack/)、
+  [`registry/bundles/habit_pulse/`](../registry/bundles/habit_pulse/)、
+  [`registry/bundles/quick_inbox/`](../registry/bundles/quick_inbox/)
+- 目录清单：[`registry/catalog.json`](../registry/catalog.json)
 - 一键脚手架：`python tools/create_plugin.py <plugin_id> --name "显示名"`
 - 数据契约总览：[`docs/data-contracts.md`](data-contracts.md) §7
 
 ---
 
-## 1. 目录结构
+## 1. 目录结构与安装位置
 
 ```text
-plugins/<plugin_id>/
+plugins/<plugin_id>/        # 安装后的插件位置（git 忽略，克隆后为空）
 ├─ plugin.json          声明式清单（必需）
 ├─ plugin.py            入口模块：生命周期钩子 + handler 函数（默认）
 ├─ web/<name>.js        前端按需脚本（由 nav_tabs[].render 引用）
@@ -23,11 +25,16 @@ plugins/<plugin_id>/
 tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
 ```
 
+- 官方插件以安装包形式放在 `registry/bundles/<plugin_id>/`，通过目录清单、
+  首次启动向导、插件市场或 CLI 安装到 `plugins/<plugin_id>/`；
+- `plugins/*` 已被 `.gitignore` 忽略：安装任何官方或第三方插件都不会污染
+  主仓体积与 `git status`；`plugins/.gitkeep` 仅用于保留空目录；
 - `plugin.json` 的 `id` 必须与目录名一致，形如 `^[a-z][a-z0-9_]{0,31}$`；
 - 入口文件默认 `plugin.py`，只允许单文件模块名；
 - 插件模块可以使用绝对导入 `from src.common...`（宿主公共库）；
-- 插件数据应写入 `<工作区>/<plugin_id 或自定义目录>/`，不要写进宿主的
-  `courses/` 或学习数据目录（除非插件就是学习插件的导入钩子）。
+- 插件私有数据写入 `<工作区>/plugin_data/<plugin_id>/`，不要写进宿主的
+  `courses/` 或学习数据目录（除非插件就是学习插件的导入钩子）；
+  历史插件的 `clips/`、`habits/` 路径继续兼容，但新插件请使用 `plugin_data/`。
 
 ---
 
@@ -37,15 +44,21 @@ tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
 | --- | --- | --- |
 | `id` | str | 唯一 ID，与目录名一致 |
 | `name` / `version` / `description` | str | 展示信息 |
+| `host_api` | str | **必填**，声明兼容的宿主 API 版本（当前 `1.6`） |
 | `default_enabled` | bool | 空工作区首次加载时的默认状态 |
 | `entry` | str | 入口模块文件名，默认 `plugin.py` |
-| `builtin` | bool | 仓内插件标记（默认 true） |
+| `builtin` | bool | 仓内官方插件标记（默认 true） |
 | `nav_tabs[]` | list | 顶部导航标签 |
 | `overview_widgets[]` | list | 「概览」首页卡片 |
 | `api_handlers[]` | list | Web / Gateway 动态 HTTP 接口 |
 | `actions[]` | list | 接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | 接入 `POST /api/v1/import/bundle` 的载荷钩子 |
 | `gateway_commands[]` | list | 指令网关快捷指令（如 `/habit`） |
+
+`host_api` 兼容规则：主版本必须与宿主一致，次版本不得高于宿主
+（宿主 `1.6` 可加载 `1.0`–`1.6`，拒绝 `2.x` 与 `1.7+`）。不兼容的插件
+会在发现阶段被标记为「加载异常」，其导航、卡片、接口与指令全部跳过，
+但不影响核心三标签与其它正常插件。
 
 所有 handler 都按**同名属性**从入口模块解析；缺失或不可调用时该条会被跳过
 并记录到插件中心的 `error` 字段，不会拖垮宿主。
@@ -164,13 +177,14 @@ extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加字段
 overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 ```
 
-- `ctx` 至少包含 `workspace_root / plugins_dir / plugin_id / registry`；
+- `ctx` 至少包含 `workspace_root / plugins_dir / plugin_data_dir /
+  plugin_id / registry`；
 - 生命周期钩子失败只记录错误，不影响宿主；
 - 停用只解除挂载：接口 404、导航与卡片消失，**数据必须保留**。
 
 ---
 
-## 4. 启停状态与迁移
+## 4. 启停状态、初始化与迁移
 
 `<工作区>/state/plugins.json` 保存启停状态：
 
@@ -184,6 +198,11 @@ overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 
 - 首次加载按 `default_enabled` 初始化；检测到历史学习数据会自动启用
   `study_pack`；
+- **升级自动补齐**：若状态文件中某官方插件为 `enabled: true` 但
+  `plugins/<id>/` 不存在（例如主仓瘦身后重新拉取），宿主会在启动或校验时
+  自动从 `registry/bundles/<id>` 补齐代码，不丢失已启用模块；
+- `<工作区>/state/setup.json` 记录首次启动向导结果（`skipped` 表示选择了
+  纯净底座）；写入后不再弹出向导；
 - `GET /api/plugins` 返回清单、状态、导航与卡片元数据；
   `POST /api/plugins/<id>/toggle` 热切换，下一请求立即生效；
 - 不要直接编辑运行中服务的状态文件；用接口切换。
@@ -194,13 +213,41 @@ overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 
 - 写入使用 `src.common.atomic.atomic_write_json`（原子覆盖）；
 - 读改写需互斥时使用 `src.common.locking.FileLock`；
-- 插件数据放在独立目录（示例：`habits/habits.json`），
-  加载时容忍文件缺失/损坏，未知字段忽略、缺失字段回填；
+- 插件私有数据统一放在 `<工作区>/plugin_data/<plugin_id>/`（钩子 `ctx` 提供
+  `plugin_data_dir`）；历史 `clips/`、`habits/`、`courses/<slug>/bricks/`
+  路径继续兼容；
+- 停用与卸载都不会删除 `plugin_data/` 或其它用户数据目录；
+- 加载时容忍文件缺失/损坏，未知字段忽略、缺失字段回填；
 - 不要在公开仓库写入任何真实个人数据、绝对路径或令牌。
 
 ---
 
-## 6. 脚手架
+## 6. 分发、安装与安全边界
+
+目录清单 `registry/catalog.json` 描述三类来源，字段见 README
+「插件分发与插件市场」：
+
+```bash
+python tools/setup.py --data-dir ./my-workbench          # 交互向导，默认全不勾选
+python tools/plugin_manager.py list
+python tools/plugin_manager.py install <id...> --data-dir ./my-workbench
+python tools/plugin_manager.py install-url <repo或zip> [--ref] [--subdir]
+python tools/plugin_manager.py uninstall <id> --data-dir ./my-workbench
+```
+
+安装器的安全边界（第三方源同样适用）：
+
+- 仅允许 http(s) 下载，体积与 ZIP 条目数有上限；
+- 解压拦截绝对路径、`..` 穿越与符号链接条目；
+- 在暂存目录完成 `plugin.json`（含 `host_api`）校验后才原子移入
+  `plugins/<id>/`；
+- 单个插件的清单、模块、卡片、接口或网关指令异常都会被隔离，
+  只标记「加载异常」，不影响宿主与其它插件；
+- 卸载只删除 `plugins/<id>/` 代码并清理启停状态，绝不触碰数据目录。
+
+---
+
+## 7. 脚手架
 
 ```bash
 python tools/create_plugin.py demo_pulse --name "演示脉冲"
@@ -213,7 +260,8 @@ plugins/demo_pulse/{__init__.py,plugin.json,plugin.py,web/demo_pulse.js}
 tests/test_demo_pulse_plugin.py
 ```
 
-骨架默认 `default_enabled=false`，包含：
+骨架默认 `default_enabled=false`，清单包含 `host_api`，并演示
+`plugin_data/<id>/` 数据目录约定，包含：
 
 - 一个「演示脉冲」导航标签与前端渲染函数；
 - 一个概览卡片 `demo_pulse_home`；
@@ -225,7 +273,7 @@ tests/test_demo_pulse_plugin.py
 
 ---
 
-## 7. 测试与提交
+## 8. 测试与提交
 
 ```bash
 python -m unittest tests.test_<plugin_id>_plugin -v
@@ -238,3 +286,18 @@ python tools/check_privacy.py
   数据持久化与边界（重复打卡、空数据、损坏文件）；
 - 提交前隐私门禁必须 0 命中；公开提交使用 `FolioForgeBot`
   身份并遵循根目录 `AGENT_BOOTSTRAP.md` 的红线。
+
+---
+
+## 9. 社区插件收录规范与免责声明
+
+向 `registry/catalog.json` 提交 PR 时（只新增条目，不复制第三方代码）：
+
+- 必填：`id`、`name`、`version`、`host_api`、`category`、`description`、
+  `source_type`；
+- `source_type=github`：`repo_url` 必填，`ref`（默认 `main`）与 `subdir` 可选；
+- `source_type=zip`：`url` 必填，`sha256` 建议提供（安装器会校验）；
+- 社区条目的 `verified` 必须为 `false`；`host_api` 需与目标宿主兼容；
+- 插件仓库必须包含合法的 `plugin.json`，且安装后能被宿主正常发现与加载；
+- 收录不代表官方背书：官方不对第三方插件的功能、适配性、安全性、许可证合规
+  或后续维护作任何担保。使用者需自行审阅代码、备份工作区数据并承担风险。

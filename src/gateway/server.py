@@ -17,6 +17,8 @@ from ..common.studio import open_studio
 from ..common.workspace import Workspace
 from ..contracts.models import ContractError
 from ..plugins import PluginRegistry
+from ..plugins import api as plugin_api
+from ..plugins.loader import plugins_root
 from .imports import (
     MAX_IMPORT_BYTES,
     BundleConflict,
@@ -31,6 +33,11 @@ COMMAND_PATH = "/api/bot/command"
 COMMANDS_PATH = "/api/bot/commands"
 IMPORT_PATH = "/api/v1/import/bundle"
 STUDIO_PATH = "/api/v1/studio/open"
+CATALOG_PATH = "/api/v1/plugins/catalog"
+INSTALL_PATH = "/api/v1/plugins/install"
+UNINSTALL_PATH = "/api/v1/plugins/uninstall"
+SETUP_STATUS_PATH = "/api/v1/setup/status"
+SETUP_COMPLETE_PATH = "/api/v1/setup/complete"
 LOCAL_HOSTS = {"localhost", "::1"}
 TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
 
@@ -77,11 +84,14 @@ class GatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address, router_factory: Callable[[], CommandRouter],
-                 token: str = "", data_dir: str | Path | None = None) -> None:
+                 token: str = "", data_dir: str | Path | None = None,
+                 plugins_dir: str | Path | None = None) -> None:
         super().__init__(address, GatewayHandler)
         self.router_factory = router_factory
         self.token = token
         self.data_dir = Path(data_dir) if data_dir is not None else None
+        self.plugins_dir = (Path(plugins_dir).expanduser().resolve()
+                            if plugins_dir else plugins_root())
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -119,7 +129,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             plugins: list[str] = []
             if data_dir is not None:
                 plugins = [manifest.plugin_id for manifest in
-                           PluginRegistry(data_dir).enabled_manifests()]
+                           PluginRegistry(
+                               data_dir,
+                               plugins_dir=self.server.plugins_dir
+                           ).enabled_manifests()]
             self._send_json({
                 "ok": True,
                 "service": "folioforge-gateway",
@@ -128,6 +141,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "commands": COMMANDS_PATH,
                 "import": IMPORT_PATH,
                 "studio": STUDIO_PATH,
+                "catalog": CATALOG_PATH,
                 "plugins": plugins,
             })
             return
@@ -151,9 +165,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if data_dir is None:
                 self._send_json({"ok": False, "plugins": []}, status=503)
                 return
-            payload = PluginRegistry(data_dir).describe()
+            payload = PluginRegistry(
+                data_dir, plugins_dir=self.server.plugins_dir).describe()
             payload["ok"] = True
             self._send_json(payload)
+            return
+        if path in (CATALOG_PATH, SETUP_STATUS_PATH):
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "setup_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            try:
+                if path == CATALOG_PATH:
+                    self._send_json(plugin_api.catalog_payload(
+                        data_dir, self.server.plugins_dir))
+                else:
+                    self._send_json(plugin_api.setup_status_payload(
+                        data_dir, self.server.plugins_dir))
+            except Exception as exc:  # noqa: BLE001 - 网关不崩溃
+                self._send_json({"ok": False,
+                                 "error": {"code": "request_failed",
+                                           "message": str(exc)}},
+                                status=400)
             return
         if path == COMMANDS_PATH:
             if not self._authorized():
@@ -167,7 +209,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "plugins": [],
                                  "commands": []}, status=503)
                 return
-            registry = PluginRegistry(data_dir)
+            registry = PluginRegistry(
+                data_dir, plugins_dir=self.server.plugins_dir)
             plugins = []
             commands = []
             for plugin_id, manifest in sorted(registry.manifests.items()):
@@ -201,7 +244,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         data_dir = getattr(self.server, "data_dir", None)
         if data_dir is not None:
-            registry = PluginRegistry(data_dir)
+            registry = PluginRegistry(
+                data_dir, plugins_dir=self.server.plugins_dir)
             handler = registry.find_route("GET", path)
             if handler is not None:
                 if not self._authorized():
@@ -225,7 +269,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path not in (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH):
+        if path not in (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH,
+                        INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH):
             self._send_json({"ok": False, "error": "Not Found"}, status=404)
             return
         if not self._authorized():
@@ -259,6 +304,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         if path == STUDIO_PATH:
             self._send_json(open_studio())
+            return
+        if path in (INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH):
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "setup_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            try:
+                if path == INSTALL_PATH:
+                    self._send_json(plugin_api.install_payload(
+                        payload, data_dir, self.server.plugins_dir))
+                elif path == UNINSTALL_PATH:
+                    self._send_json(plugin_api.uninstall_payload(
+                        payload, data_dir, self.server.plugins_dir))
+                else:
+                    self._send_json(plugin_api.setup_complete_payload(
+                        payload, data_dir, self.server.plugins_dir))
+            except (ValueError, OSError) as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "request_failed",
+                                           "message": str(exc)}},
+                                status=400)
+            except Exception as exc:  # noqa: BLE001 - 网关不崩溃
+                self._send_json({"ok": False,
+                                 "error": {"code": "internal_error",
+                                           "message":
+                                               f"{type(exc).__name__}: {exc}"}},
+                                status=500)
             return
         if path == IMPORT_PATH:
             data_dir = getattr(self.server, "data_dir", None)
@@ -309,21 +384,25 @@ class GatewayHandler(BaseHTTPRequestHandler):
 def create_server(data_dir: str | Path, *, host: str = "localhost",
                   port: int = 8766, token: str | None = None,
                   now_provider=None, llm=None,
-                  router: CommandRouter | None = None) -> GatewayServer:
+                  router: CommandRouter | None = None,
+                  plugins_dir: str | Path | None = None) -> GatewayServer:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
-    PluginRegistry(workspace.root).bootstrap()
+    plugin_root = (Path(plugins_dir).expanduser().resolve()
+                   if plugins_dir else plugins_root())
+    PluginRegistry(workspace.root, plugins_dir=plugin_root).bootstrap()
     if router is not None:
         factory = lambda: router  # noqa: E731
     else:
         factory = lambda: CommandRouter(  # noqa: E731
             Workspace.open(data_dir), llm=llm, now_provider=now_provider)
     return GatewayServer((host, int(port)), factory, token=effective_token,
-                         data_dir=data_dir)
+                         data_dir=data_dir, plugins_dir=plugin_root)
 
 
 def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
-          token: str | None = None) -> int:
+          token: str | None = None,
+          plugins_dir: str | Path | None = None) -> int:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
     if not effective_token and not is_local_host(host):
@@ -331,7 +410,8 @@ def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
               f"（--token 或环境变量 {TOKEN_ENV}）。", file=sys.stderr)
         return 2
     server = create_server(data_dir, host=host, port=port,
-                           token=effective_token or None)
+                           token=effective_token or None,
+                           plugins_dir=plugins_dir)
     actual = server.server_address
     print(f"FolioForge Gateway 已启动：http://{host}:{actual[1]}/api/bot/command")
     print("Bearer Token：" + ("已启用" if effective_token else "未启用（仅本机）"))

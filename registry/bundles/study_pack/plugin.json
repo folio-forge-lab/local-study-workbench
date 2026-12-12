@@ -2,6 +2,7 @@
   "id": "study_pack",
   "name": "学习与考试（Study Pack）",
   "version": "1.0.0",
+  "host_api": "1.6",
   "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。",
   "default_enabled": false,
   "entry": "plugin.py",
