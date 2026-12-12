@@ -13,7 +13,7 @@ from .server import ensure_token, serve, token_path
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m src.web",
-        description="FolioForge 五标签页 Web 控制台")
+        description="FolioForge 个人事务与空间工作台 Web 控制台")
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8765)

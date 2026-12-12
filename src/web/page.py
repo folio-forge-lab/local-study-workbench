@@ -1,12 +1,9 @@
 # -*- coding: utf-8 -*-
-"""五标签页 Web 控制台页面（单文件、零外部 CDN、离线 KaTeX）。
+"""FolioForge 微内核 Web 控制台页面（单文件、零外部 CDN、离线 KaTeX）。
 
-设计目标：
-* 统一 Design Tokens：卡片圆角、柔和阴影、字体字重层级、语义色徽章；
-* 单讲笔记默认折叠，支持全局展开/收起与按需懒加载；
-* 课程资料按类型/年份折叠成手风琴，支持做题状态与 PDF 内嵌预览；
-* DDL 可展开完整元数据，并通过右侧抽屉预览关联资料；
-* 窄屏下导航不折行、卡片单列、触控按钮留足间距。
+宿主固定三个通用标签：概览 / 空间与资料 / 事务与监控；
+学习考试等能力由已启用插件通过 ``/api/plugins`` 声明的 ``nav_tabs``
+动态注入导航与面板，渲染脚本从 ``/plugin-assets/`` 按需加载。
 """
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>FolioForge · 学习工作台</title>
+<title>FolioForge · 个人事务与空间工作台</title>
 <link rel="stylesheet" href="/assets/katex/katex.min.css">
 <style>
 :root{
@@ -70,6 +67,7 @@ button{font:inherit}
 .tab:hover{background:var(--soft);color:var(--text)}
 .tab.active{background:#fff;color:var(--blue);border-color:rgba(37,99,235,.18);
   box-shadow:var(--shadow-1);font-weight:650}
+.tab .tab-icon{margin-right:4px;font-size:12px;opacity:.85}
 .top-actions{display:flex;align-items:center;gap:8px;flex:none}
 .svc{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);
   background:var(--soft);border:1px solid var(--line);border-radius:var(--radius-pill);
@@ -152,9 +150,9 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .item:last-child{border-bottom:0}
 .item .title{font-weight:600}
 .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:7px}
-.course-block{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;
+.space-block{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;
   background:#fcfdff}
-.course-block h3{margin:0 0 6px;font-size:13.5px}
+.space-block h3{margin:0 0 6px;font-size:13.5px}
 .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
 .kv div{background:var(--soft);border-radius:9px;padding:8px 9px}
 .kv b{display:block;font-size:11px;color:var(--muted);font-weight:550}
@@ -166,13 +164,13 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .heat-cell.green{background:var(--green)}.heat-cell.unrated{background:#cbd5e1;color:#334155}
 .heat-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* ---------- 工坊：课程 / 资料 / 单讲 ---------- */
-.course-card{padding:0;overflow:hidden}
-.course-hd{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;
+/* ---------- 空间：资料 / 笔记 ---------- */
+.space-card{padding:0;overflow:hidden}
+.space-hd{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;
   padding:15px 16px 12px;background:linear-gradient(180deg,rgba(37,99,235,.05),transparent)}
-.course-hd h2{font-size:16px;letter-spacing:-.01em}
-.course-hd .actions{margin-left:auto}
-.course-body{padding:0 16px 16px}
+.space-hd h2{font-size:16px;letter-spacing:-.01em}
+.space-hd .actions{margin-left:auto}
+.space-body{padding:0 16px 16px}
 .artifact-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:4px 0 6px}
 .artifact{display:flex;align-items:center;gap:9px;background:var(--soft);border:1px solid transparent;
   border-radius:10px;padding:8px 10px;min-height:46px}
@@ -292,7 +290,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   pointer-events:none;transition:opacity .2s;z-index:60;max-width:90vw;text-align:center}
 #toast.show{opacity:.96}
 
-/* ---------- 新手引导 / 弹窗 ---------- */
+/* ---------- 新手引导 / 插件中心 ---------- */
 .onboard-card{background:linear-gradient(135deg,rgba(37,99,235,.10),rgba(124,58,237,.07)),#fff;
   border:1px solid rgba(37,99,235,.18);border-radius:16px;padding:18px 20px;margin-bottom:14px;
   box-shadow:var(--shadow)}
@@ -307,6 +305,11 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .onboard-step p{font-size:11.5px;color:var(--muted);margin:0 0 8px}
 .onboard-step .btn{width:100%}
 .onboard-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.study-cta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  margin-top:14px;padding-top:13px;border-top:1px dashed rgba(37,99,235,.25)}
+.study-cta .sub{color:var(--muted);font-size:12px}
+.study-cta b{display:block;font-size:13px;color:var(--ink)}
+.study-cta .btn{margin-left:auto}
 .demo-banner{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;
   background:linear-gradient(135deg,rgba(22,101,52,.08),rgba(37,99,235,.06)),#fff;
   border-color:rgba(22,101,52,.2)}
@@ -316,7 +319,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   transition:opacity .18s;z-index:50}
 .modal-mask.open{opacity:1;pointer-events:auto}
 .modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-46%) scale(.98);opacity:0;
-  pointer-events:none;width:min(620px,calc(100vw - 24px));max-height:86vh;overflow:auto;
+  pointer-events:none;width:min(660px,calc(100vw - 24px));max-height:86vh;overflow:auto;
   background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);
   z-index:51;transition:opacity .18s,transform .18s}
 .modal.open{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
@@ -329,6 +332,16 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
 .field label{font-size:11.5px;color:var(--muted);font-weight:600}
 .field input,.field select{width:100%}
+.plugin-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.plugin-row{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--line);
+  border-radius:12px;padding:12px;background:#fcfdff}
+.plugin-row .plugin-main{flex:1;min-width:0}
+.plugin-row .plugin-main b{font-size:13.5px}
+.plugin-row .meta{margin-top:3px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;
+  background:var(--faint)}
+.dot.on{background:var(--green)}
+.widget .item{padding:8px 0}
 @media(max-width:960px){.onboard-steps{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}}
 
 /* ---------- 响应式 ---------- */
@@ -345,9 +358,9 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   .svc{display:none}
   main{padding:10px 10px 56px}
   .card{padding:12px;border-radius:12px}
-  .course-hd{padding:12px 12px 9px}
-  .course-hd .actions{margin-left:0;width:100%}
-  .course-body{padding:0 12px 12px}
+  .space-hd{padding:12px 12px 9px}
+  .space-hd .actions{margin-left:0;width:100%}
+  .space-body{padding:0 12px 12px}
   .actions .btn{min-height:36px}
   .toolbar input[type=search]{flex:1 1 100%;min-width:0;width:100%}
   .toolbar select{flex:1 1 42%;min-width:0}
@@ -360,6 +373,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   .pdf-frame{height:62vh}
   :root{--drawer-w:100vw}
   .drawer{border-left:0}
+  .study-cta .btn{margin-left:0;width:100%}
 }
 @media(max-width:420px){
   .brand b{display:none}
@@ -372,17 +386,16 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 <header class="topbar">
   <div class="brand">
     <div class="logo">F</div>
-    <div><b>FolioForge</b><small>学习工作台</small></div>
+    <div><b>FolioForge</b><small>个人事务与空间工作台</small></div>
   </div>
   <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="today">冲刺</button>
-    <button class="tab" data-tab="board">看板</button>
-    <button class="tab" data-tab="workshop">工坊</button>
-    <button class="tab" data-tab="exam">考试</button>
-    <button class="tab" data-tab="affairs">事务</button>
+    <button class="tab active" data-tab="today">概览</button>
+    <button class="tab" data-tab="spaces">空间与资料</button>
+    <button class="tab" data-tab="affairs">事务与监控</button>
   </nav>
   <div class="top-actions">
     <span class="svc" id="service-status"><i></i>本地</span>
+    <button class="btn ghost small" id="plugin-center">插件中心</button>
     <button class="btn ghost small" id="chat-toggle">助手</button>
   </div>
 </header>
@@ -392,59 +405,51 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
     <div id="onboarding-slot"></div>
     <div class="card hero">
       <div>
-        <h1>今日冲刺</h1>
-        <p class="sub">先清红色砖块，再处理到期复习与临近 DDL。</p>
+        <h1>今日概览</h1>
+        <p class="sub">先清逾期待办，再看活跃空间与监控提醒。</p>
       </div>
       <div class="stat-row" id="overview-stats">
-        <div class="stat"><b>—</b><span>课程</span></div>
-        <div class="stat"><b>—</b><span>砖块</span></div>
-        <div class="stat"><b>—</b><span>待复习</span></div>
-        <div class="stat"><b>—</b><span>7 天内 DDL</span></div>
+        <div class="stat"><b>—</b><span>活跃空间</span></div>
+        <div class="stat"><b>—</b><span>资料文件</span></div>
+        <div class="stat"><b>—</b><span>逾期 / 24h 内</span></div>
+        <div class="stat"><b>—</b><span>监控提醒</span></div>
       </div>
     </div>
     <div class="grid2">
       <div class="card">
-        <div class="card-hd"><h2>Sprint · 今日拆包</h2><span class="badge blue">优先红/黄</span></div>
-        <div id="sprint-body"></div>
+        <div class="card-hd"><h2>今日待办</h2>
+          <div class="actions" style="margin-left:auto">
+            <button class="btn small" data-empty="ddl">添加待办</button>
+            <button class="btn ghost small" data-empty="affairs">全部待办</button>
+          </div></div>
+        <div id="today-ddls"></div>
       </div>
       <div class="card">
-        <div class="card-hd"><h2>Recall · 间隔记忆</h2><span class="badge">到期优先</span></div>
-        <div id="recall-body"></div>
+        <div class="card-hd"><h2>活跃空间</h2>
+          <div class="actions" style="margin-left:auto">
+            <button class="btn ghost small" data-empty="spaces">打开空间</button>
+          </div></div>
+        <div id="today-spaces"></div>
       </div>
     </div>
+    <div class="card">
+      <div class="card-hd"><h2>监控提醒</h2><span class="sub">网页变动与公告事件</span></div>
+      <div id="today-events"></div>
+    </div>
+    <div class="grid2" id="plugin-widgets" style="display:none"></div>
   </section>
 
-  <section class="panel" id="tab-board">
-    <div class="card">
-      <div class="card-hd"><h2>Knowledge Board · 热力图</h2>
-        <span class="sub">按讲次统计红 / 黄 / 绿 / 未评</span></div>
-      <div id="heatmap"></div>
-    </div>
-    <div class="card">
-      <div class="card-hd"><h2>砖块列表</h2></div>
-      <div class="toolbar">
-        <input type="search" id="board-search" placeholder="搜索标题 / 考点 / brick_id">
-        <select id="board-kind">
-          <option value="">全部类型</option>
-          <option value="definition">定义</option><option value="theorem">定理</option>
-          <option value="method">方法</option><option value="pitfall">易错</option>
-          <option value="code">代码</option><option value="note">笔记</option>
-        </select>
-        <button class="btn ghost" id="board-rebuild">刷新知识砖</button>
-      </div>
-      <div id="board-list"></div>
-    </div>
-  </section>
-
-  <section class="panel" id="tab-workshop">
+  <section class="panel" id="tab-spaces">
     <div class="card">
       <div class="card-hd">
         <div>
-          <h2>笔记工坊</h2>
-          <p class="sub">讲义默认折叠；课程资料按类型 / 年份收进手风琴，PDF 直接内嵌预览。</p>
+          <h2>空间与资料</h2>
+          <p class="sub">生活、项目、工作与学习空间统一收纳；资料按类型 / 年份归档，PDF 与 Markdown 可内嵌预览。</p>
         </div>
         <div class="actions">
-          <button class="btn primary" id="open-studio">新建 / 生成笔记</button>
+          <button class="btn primary" id="open-studio">Note Studio</button>
+          <button class="btn small" data-empty="space">新建空间</button>
+          <button class="btn small" data-empty="ddl">添加待办</button>
         </div>
       </div>
       <div class="toolbar">
@@ -463,43 +468,19 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
         </div>
       </div>
     </div>
-    <div id="workshop-body"></div>
-  </section>
-
-  <section class="panel" id="tab-exam">
-    <div class="card">
-      <div class="card-hd"><h2>Mock Exam · 在线笔试 / OJ 限时</h2></div>
-      <div class="toolbar">
-        <select id="exam-course"></select>
-        <select id="exam-mode">
-          <option value="written">笔试</option><option value="oj">OJ 限时</option>
-        </select>
-        <input type="number" id="exam-count" value="5" min="1" max="30" style="width:84px">
-        <input type="number" id="exam-seed" placeholder="随机种子（可选）" style="width:130px">
-        <button class="btn primary" id="exam-generate">生成试卷</button>
-      </div>
-      <div id="paper"></div>
-    </div>
-    <div class="card">
-      <div class="card-hd"><h2>图片错题入库</h2><span class="sub">支持 OCR / 视觉钩子，失败时手动补题干</span></div>
-      <div class="toolbar">
-        <select id="ingest-course"></select>
-        <input type="file" id="ingest-image" accept="image/*">
-        <input id="ingest-bricks" placeholder="关联知识点（可选，逗号分隔）" style="min-width:260px">
-      </div>
-      <textarea id="ingest-text" placeholder="手动题干（无本地 OCR 时必填；有图片时优先尝试 OCR/视觉钩子）"></textarea>
-      <div class="actions"><button class="btn primary" id="ingest-submit">录入错题</button></div>
-    </div>
+    <div id="spaces-body"></div>
   </section>
 
   <section class="panel" id="tab-affairs">
     <div class="card">
       <div class="card-hd">
-        <div><h2>DDL 事务中心</h2>
-          <p class="sub">点击条目展开完整正文与元数据；关联 PDF 在右侧抽屉内嵌预览。</p></div>
+        <div><h2>事务与监控</h2>
+          <p class="sub">DDL 与周期性琐事、网页变动监控、通知队列与日历导出都在这里。</p></div>
         <div class="actions">
+          <a class="btn ghost" href="/api/calendar.ics" download="calendar.ics">导出 .ics</a>
           <button class="btn ghost" id="watch-run">预览监控结果</button>
           <button class="btn ghost" id="notify-preview">预览待发通知</button>
+          <button class="btn primary small" data-empty="ddl">添加待办</button>
         </div>
       </div>
       <div id="affairs-body"></div>
@@ -546,19 +527,25 @@ const fmtStatus = s => ({"red":"红","yellow":"黄","green":"绿","":"未评"}[s
 const KIND_BADGE = {definition:["blue","定义"],theorem:["violet","定理"],
   method:["teal","方法"],example:["amber","例题"],pitfall:["red","易错"],
   code:["slate","代码"],note:["slate","笔记"],analysis:["green","分析"]};
-const LECTURE_BADGE = {lecture:["blue","讲义"],recitation:["amber","习题课"],
-  summary:["green","摘要"],exam:["violet","真题"]};
+const LECTURE_BADGE = {note:["slate","笔记"],lecture:["blue","讲义"],
+  exercise:["amber","习题"],recitation:["amber","习题课"],
+  summary:["green","摘要"],record:["violet","真题"],exam:["violet","真题"]};
 const CAT_BADGE = {"真题":["red","真题"],"讲义":["blue","讲义"],
   "复习资料":["green","复习资料"],"导入笔记":["violet","导入笔记"],"其他":["slate","其他"]};
-let BOARD = {bricks: [], courses: [], heatmap: []};
-let WORK = {courses: []};
-let MAT = {courses: [], status_labels: {}};
-let FILTER = {q:"", category:"", year:"", status:""};
-let ALL_OPEN = false;
-let CURRENT_PAPER = null;
-let LAST_AFFAIRS = null;
+const SPACE_CAT_BADGE = {life:["teal","生活"],project:["violet","项目"],
+  work:["amber","工作"],study:["blue","学习"],"":["slate","通用"]};
+const REPEAT_LABELS = {daily:"每天",weekly:"每周",monthly:"每月"};
+let SPACES = [];
+let MAT = {spaces: [], status_labels: {}};
 let LAST_OVERVIEW = null;
+let LAST_AFFAIRS = null;
+let FILTER = {q:"",category:"",year:"",status:""};
+let ALL_OPEN = false;
 let ONBOARDING_BUSY = false;
+let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
+const TAB_RENDERERS = {};
+const TAB_SCRIPTS = {};
+const BASE_TABS = {today: ()=>loadToday(), spaces: ()=>loadSpaces(), affairs: ()=>loadAffairs()};
 
 function toast(text){const t=$("#toast");t.textContent=text;t.classList.add("show");
   clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove("show"),2200);}
@@ -576,15 +563,18 @@ async function api(path, options){
   return data;
 }
 async function action(name,args){
-  const data = await api("/api/action",{method:"POST",body:JSON.stringify({action:name,args:args||{}})});
-  return data.result;
+  return api("/api/action",{method:"POST",body:JSON.stringify({action:name,args:args||{}})});
 }
 function fmtSize(bytes){const n=Number(bytes||0); if(!n) return "";
   if(n<1024) return n+" B"; if(n<1048576) return (n/1024).toFixed(1)+" KB";
   return (n/1048576).toFixed(1)+" MB";}
 function badge(cls,text){return `<span class="badge ${cls}">${esc(text)}</span>`;}
+function spaceCategoryBadge(space){
+  const item = SPACE_CAT_BADGE[space.category] || ["slate", space.category_label || "通用"];
+  return badge(item[0], space.category_label || item[1]);
+}
 
-/* ---------- 新手引导 / Note Studio / 弹窗 ---------- */
+/* ---------- 弹窗 / 抽屉 ---------- */
 function showModal(title, html){
   $("#modal-title").textContent = title;
   $("#modal-body").innerHTML = html;
@@ -603,10 +593,63 @@ $("#modal-close").onclick = closeModal;
 $("#modal-mask").onclick = closeModal;
 document.addEventListener("keydown", ev=>{ if(ev.key === "Escape") closeModal(); });
 
+function openDrawer(title, html){
+  $("#drawer-title").textContent = title || "预览";
+  $("#drawer-body").innerHTML = html;
+  $("#drawer").classList.add("open");
+  $("#drawer-mask").classList.add("open");
+}
+function closeDrawer(){
+  $("#drawer").classList.remove("open");
+  $("#drawer-mask").classList.remove("open");
+  $("#drawer-body").innerHTML = "";
+}
+$("#drawer-close").onclick = closeDrawer;
+$("#drawer-mask").onclick = closeDrawer;
+document.addEventListener("keydown", e=>{ if(e.key === "Escape") closeDrawer(); });
+function openPdf(url, title){
+  openDrawer(title || "PDF 预览", `
+    <div class="actions" style="margin:0 0 9px">
+      <a class="btn small" href="${esc(url)}" target="_blank" rel="noreferrer">新窗口打开</a>
+      <span class="meta">PDF 已内嵌，可直接滚动阅读</span>
+    </div>
+    <iframe class="pdf-frame" src="${esc(url)}" title="${esc(title||'PDF')}"></iframe>`);
+}
+function openMaterial(m){
+  if(!m) return;
+  if(m.kind === "pdf"){ openPdf(m.url, m.name); return; }
+  if(m.kind === "image"){
+    openDrawer(m.name, `<img class="preview" src="${esc(m.url)}" alt="${esc(m.name)}">
+      <div class="actions"><a class="btn small" href="${esc(m.url)}" target="_blank" rel="noreferrer">新窗口打开</a></div>`);
+    return;
+  }
+  if(m.kind === "text"){
+    openDrawer(m.name, `<div class="empty">加载中…</div>`);
+    fetch(m.url).then(r=>r.text()).then(text=>{
+      openDrawer(m.name, `<div class="md">${mdToHtml(text)}</div>`);
+      renderMath($("#drawer-body"));
+    }).catch(err=>openDrawer(m.name, `<div class="empty">${esc(err.message)}</div>`));
+    return;
+  }
+  window.open(m.url, "_blank", "noopener");
+}
+function openArtifact(url, name){
+  if(!url) return;
+  if(String(url).includes(".pdf") || String(name).toLowerCase().endsWith(".pdf")){
+    openPdf(url, name); return;
+  }
+  openDrawer(name, `<div class="empty">加载中…</div>`);
+  fetch(url).then(r=>r.text()).then(text=>{
+    openDrawer(name, `<div class="md">${mdToHtml(text)}</div>`);
+    renderMath($("#drawer-body"));
+  }).catch(err=>openDrawer(name, `<div class="empty">${esc(err.message)}</div>`));
+}
+
+/* ---------- Note Studio ---------- */
 function showStudioGuide(data){
   const message = (data && data.message) || "Note Studio 暂时不可用。";
   const help = (data && data.help) ||
-    "如果已安装 local-study-core，请把它放在本工作台同级目录；也可以直接在工坊导入 PDF / Markdown 讲义。";
+    "如果已安装 Note Studio，请把它放在本工作台同级目录；也可以直接在空间里导入 PDF / Markdown 资料。";
   const url = data && data.url ? String(data.url) : "";
   showModal("打开 Note Studio", `
     <p>${esc(message)}</p>
@@ -614,14 +657,13 @@ function showStudioGuide(data){
     <div class="actions">
       ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noreferrer">打开 Note Studio</a>` : ""}
       <button class="btn primary" id="studio-retry">重试</button>
-      <button class="btn" id="studio-workshop">去工坊导入资料</button>
+      <button class="btn" id="studio-spaces">去空间导入资料</button>
     </div>`);
   const retry = $("#studio-retry");
   if(retry) retry.onclick = ()=>{ closeModal(); openStudio(); };
-  const workshop = $("#studio-workshop");
-  if(workshop) workshop.onclick = ()=>{ closeModal(); switchTab("workshop"); };
+  const spaces = $("#studio-spaces");
+  if(spaces) spaces.onclick = ()=>{ closeModal(); switchTab("spaces"); };
 }
-
 async function openStudio(btn){
   const old = btn ? btn.textContent : "";
   if(btn){ btn.disabled = true; btn.textContent = "正在唤醒 Note Studio…"; }
@@ -648,25 +690,163 @@ async function openStudio(btn){
   }
 }
 
+/* ---------- 插件中心 / 动态导航 ---------- */
+async function refreshPlugins(probe, rebuild){
+  const data = await api("/api/plugins" + (probe ? "" : "?probe=0"));
+  PLUGIN_META = data;
+  if(rebuild) rebuildNav();
+  return data;
+}
+function loadScript(src){
+  if(TAB_SCRIPTS[src]) return TAB_SCRIPTS[src];
+  TAB_SCRIPTS[src] = new Promise((resolve, reject)=>{
+    const tag = document.createElement("script");
+    tag.src = src;
+    tag.onload = ()=>resolve();
+    tag.onerror = ()=>reject(new Error("脚本加载失败：" + src));
+    document.head.appendChild(tag);
+  });
+  return TAB_SCRIPTS[src];
+}
+function rebuildNav(){
+  $$("#tabs .tab[data-plugin-id]").forEach(el=>el.remove());
+  $$("main > .panel[data-plugin-id]").forEach(el=>el.remove());
+  (PLUGIN_META.nav_tabs || []).forEach(tab=>{
+    const btn = document.createElement("button");
+    btn.className = "tab";
+    btn.dataset.tab = tab.id;
+    btn.dataset.pluginId = tab.plugin_id;
+    btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}`;
+    btn.onclick = ()=>switchTab(tab.id);
+    $("#tabs").appendChild(btn);
+    const panel = document.createElement("section");
+    panel.className = "panel";
+    panel.id = "tab-" + tab.id;
+    panel.dataset.pluginId = tab.plugin_id;
+    $("main").appendChild(panel);
+  });
+  const active = document.querySelector("#tabs .tab.active");
+  if(active && !BASE_TABS[active.dataset.tab] &&
+     !(PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){
+    switchTab("today");
+  }
+}
+async function openPluginCenter(){
+  let data;
+  try{ data = await refreshPlugins(true, true); }
+  catch(err){ toast("读取插件列表失败：" + err.message); return; }
+  const rows = (data.plugins || []).map(plugin=>`
+    <div class="plugin-row">
+      <div class="plugin-main">
+        <div><b>${esc(plugin.name)}</b> ${badge("slate","v"+esc(plugin.version))}
+          ${plugin.error?badge("red","加载失败"):plugin.enabled?badge("green","已启用"):badge("slate","已停用")}
+          ${plugin.auto_enabled?badge("blue","旧数据自动启用"):""}</div>
+        <div class="meta">${esc(plugin.description||"")}</div>
+        ${plugin.error?`<div class="meta" style="color:var(--red)">${esc(plugin.error)}</div>`:""}
+      </div>
+      <button class="btn ${plugin.enabled?"":"primary"} small"
+        data-plugin-toggle="${esc(plugin.id)}">${plugin.enabled?"停用":"启用"}</button>
+    </div>`).join("");
+  const studio = data.studio || {};
+  const studioBadge = studio.ready === true ? badge("green","已连接")
+    : studio.ready === false ? badge("slate","未连接") : badge("slate","未探测");
+  showModal("插件中心", `
+    <p class="sub">插件启停实时生效；停用只解除挂载，不会删除任何工作区数据。</p>
+    <div class="plugin-list">
+      ${rows || '<div class="empty">plugins/ 目录下还没有插件。</div>'}
+      <div class="plugin-row">
+        <div class="plugin-main">
+          <div><b>Note Studio</b> ${badge("violet","外部插件")} ${studioBadge}</div>
+          <div class="meta">讲义 / 笔记生成器（localhost:8768）。生成完成后通过
+            /api/v1/import/bundle 推送 PDF、Markdown 与知识砖。</div>
+        </div>
+        <button class="btn small" data-studio-open="1">打开 / 唤醒</button>
+      </div>
+    </div>`);
+  $$("#modal-body [data-plugin-toggle]").forEach(btn=>{
+    btn.onclick = ()=>togglePlugin(btn.dataset.pluginToggle, btn);
+  });
+  const studioBtn = $("#modal-body [data-studio-open]");
+  if(studioBtn) studioBtn.onclick = ()=>openStudio(studioBtn);
+}
+async function togglePlugin(pluginId, btn){
+  if(btn){ btn.disabled = true; btn.textContent = "切换中…"; }
+  try{
+    const data = await api("/api/plugins/" + encodeURIComponent(pluginId) + "/toggle",
+      {method:"POST", body:"{}"});
+    await refreshPlugins(false, true);
+    toast(data.plugin && data.plugin.enabled ? "插件已启用" : "插件已停用");
+    const active = document.querySelector("#tabs .tab.active");
+    if(active && !BASE_TABS[active.dataset.tab] &&
+       !(PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){
+      switchTab("today");
+    }
+    loadToday();
+    openPluginCenter();
+  }catch(err){
+    toast("切换插件失败：" + err.message);
+    if(btn){ btn.disabled = false; btn.textContent = "重试"; }
+  }
+}
+
+/* ---------- 标签切换 ---------- */
+function switchTab(name){
+  const isBase = Boolean(BASE_TABS[name]);
+  const pluginTab = (PLUGIN_META.nav_tabs||[]).find(tab=>tab.id === name);
+  if(!isBase && !pluginTab) name = "today";
+  $$("#tabs .tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
+  $$("main > .panel").forEach(panel=>panel.classList.toggle("active",panel.id==="tab-"+name));
+  try{ history.replaceState(null,"","#"+name); }catch(e){}
+  if(BASE_TABS[name]){ BASE_TABS[name](); return; }
+  loadPluginTab(name);
+}
+async function loadPluginTab(name){
+  const tab = (PLUGIN_META.nav_tabs||[]).find(item=>item.id === name);
+  if(!tab) return;
+  const panel = $("#tab-" + name);
+  if(!panel) return;
+  if(!tab._loaded){
+    if(!tab.render){
+      panel.innerHTML = `<div class="card"><div class="empty">插件未声明渲染入口。</div></div>`;
+      return;
+    }
+    try{
+      await loadScript("/plugin-assets/" + tab.plugin_id + "/" + tab.render);
+      tab._loaded = true;
+    }catch(err){
+      panel.innerHTML = `<div class="card"><div class="empty">插件脚本加载失败：${esc(err.message)}</div></div>`;
+      return;
+    }
+  }
+  const render = TAB_RENDERERS[name];
+  if(!render){
+    panel.innerHTML = `<div class="card"><div class="empty">插件没有注册渲染函数：${esc(name)}</div></div>`;
+    return;
+  }
+  try{ render(panel); }
+  catch(err){ panel.innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`; }
+}
+$$("#tabs .tab").forEach(btn=>btn.onclick=()=>switchTab(btn.dataset.tab));
+
+/* ---------- 新手引导 / 演示数据 ---------- */
 async function loadDemo(btn){
   if(ONBOARDING_BUSY) return;
   ONBOARDING_BUSY = true;
   const old = btn ? btn.textContent : "";
-  if(btn){ btn.disabled = true; btn.textContent = "正在写入演示课程…"; }
+  if(btn){ btn.disabled = true; btn.textContent = "正在写入演示数据…"; }
   try{
     const data = await api("/api/v1/onboarding/demo/load", {method:"POST", body:"{}"});
-    toast(data.already ? "演示课程已经在工作区中" : "演示课程已加载，开始体验吧");
+    toast(data.already ? "演示数据已经在工作区中" : "演示数据已加载");
     switchTab("today");
   }catch(err){
-    toast("加载演示课程失败：" + err.message);
+    toast("加载演示数据失败：" + err.message);
   }finally{
     ONBOARDING_BUSY = false;
     if(btn){ btn.disabled = false; btn.textContent = old; }
   }
 }
-
 async function clearDemo(btn){
-  if(!window.confirm("清空演示课程及其中的知识砖、讲义和演示待办？你在演示课程里新增的内容也会一起删除；你后来独立创建的课程和待办会保留。")) return;
+  if(!window.confirm("清空演示空间及其中的资料与演示待办？你后来新建的空间和待办会保留。")) return;
   if(ONBOARDING_BUSY) return;
   ONBOARDING_BUSY = true;
   const old = btn ? btn.textContent : "";
@@ -682,55 +862,70 @@ async function clearDemo(btn){
     if(btn){ btn.disabled = false; btn.textContent = old; }
   }
 }
-
-async function openCourseModal(focus){
+async function openQuickModal(focus){
   if(!LAST_OVERVIEW){
     try{ LAST_OVERVIEW = await api("/api/overview"); }catch(e){ LAST_OVERVIEW = null; }
   }
-  const courses = (LAST_OVERVIEW && LAST_OVERVIEW.courses) || [];
+  const spaces = (LAST_OVERVIEW && LAST_OVERVIEW.spaces) || [];
   const options = [`<option value="">通用 / 未归属</option>`]
-    .concat(courses.map(c=>`<option value="${esc(c.slug)}">${esc(c.name)}</option>`))
+    .concat(spaces.map(s=>`<option value="${esc(s.slug)}">${esc(s.name)}</option>`))
     .join("");
-  showModal("新建课程 / 添加待办", `
+  showModal("新建空间 / 添加待办", `
     <div class="form-grid">
       <section>
-        <h3>新建课程</h3>
-        <div class="field"><label>课程名称</label>
-          <input id="new-course-name" placeholder="例如：高等数学 / 心理学导论"></div>
-        <div class="field"><label>课程标识（可选）</label>
-          <input id="new-course-slug" placeholder="留空自动生成 course-1"></div>
-        <div class="field"><label>学科（可选）</label>
-          <input id="new-course-domain" placeholder="math / cs / 人文"></div>
-        <div class="actions"><button class="btn primary" id="create-course-btn">创建课程</button></div>
+        <h3>新建空间</h3>
+        <div class="field"><label>空间名称</label>
+          <input id="new-space-name" placeholder="例如：周末露营 / 个人网站改版"></div>
+        <div class="field"><label>空间标识（可选）</label>
+          <input id="new-space-slug" placeholder="留空自动生成 space-1"></div>
+        <div class="field"><label>分类</label>
+          <select id="new-space-category">
+            <option value="">通用</option>
+            <option value="life">生活</option>
+            <option value="project">项目</option>
+            <option value="work">工作</option>
+            <option value="study">学习</option>
+          </select></div>
+        <div class="field"><label>领域 / 标签（可选）</label>
+          <input id="new-space-domain" placeholder="生活 / 项目 / 学习…"></div>
+        <div class="actions"><button class="btn primary" id="create-space-btn">创建空间</button></div>
       </section>
       <section>
         <h3>添加待办</h3>
         <div class="field"><label>标题</label>
-          <input id="new-ddl-title" placeholder="例如：提交第一次作业"></div>
+          <input id="new-ddl-title" placeholder="例如：提交周报 / 采购补给"></div>
         <div class="field"><label>截止时间</label>
           <input id="new-ddl-due" placeholder="YYYY-MM-DD HH:MM"></div>
-        <div class="field"><label>课程（可选）</label>
-          <select id="new-ddl-course">${options}</select></div>
+        <div class="field"><label>空间（可选）</label>
+          <select id="new-ddl-space">${options}</select></div>
+        <div class="field"><label>重复周期</label>
+          <select id="new-ddl-repeat">
+            <option value="">一次性</option>
+            <option value="daily">每天</option>
+            <option value="weekly">每周</option>
+            <option value="monthly">每月</option>
+          </select></div>
         <div class="actions"><button class="btn primary" id="create-ddl-btn">添加待办</button></div>
       </section>
     </div>
-    <p class="meta" style="margin-top:10px">课程创建后，可在工坊把 PDF / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。</p>`);
-  const createCourse = $("#create-course-btn");
-  createCourse.onclick = async ()=>{
-    const name = $("#new-course-name").value.trim();
-    if(!name){ toast("请填写课程名称"); $("#new-course-name").focus(); return; }
-    createCourse.disabled = true; createCourse.textContent = "创建中…";
+    <p class="meta" style="margin-top:10px">创建空间后，可把 PDF / Markdown 资料放进空间的资料目录，或打开 Note Studio 生成结构化笔记。</p>`);
+  const createSpace = $("#create-space-btn");
+  createSpace.onclick = async ()=>{
+    const name = $("#new-space-name").value.trim();
+    if(!name){ toast("请填写空间名称"); $("#new-space-name").focus(); return; }
+    createSpace.disabled = true; createSpace.textContent = "创建中…";
     try{
       const data = await api("/api/v1/onboarding/course", {method:"POST", body:JSON.stringify({
-        name, slug:$("#new-course-slug").value.trim(),
-        domain:$("#new-course-domain").value.trim()})});
+        name, slug:$("#new-space-slug").value.trim(),
+        category:$("#new-space-category").value,
+        domain:$("#new-space-domain").value.trim()})});
       closeModal();
-      toast("课程已创建：" + data.course.name);
-      switchTab("workshop");
+      toast("空间已创建：" + data.course.name);
+      switchTab("spaces");
       loadToday();
     }catch(err){
-      toast("创建课程失败：" + err.message);
-      createCourse.disabled = false; createCourse.textContent = "创建课程";
+      toast("创建空间失败：" + err.message);
+      createSpace.disabled = false; createSpace.textContent = "创建空间";
     }
   };
   const createDdl = $("#create-ddl-btn");
@@ -740,7 +935,8 @@ async function openCourseModal(focus){
     if(!title || !due){ toast("请填写待办标题和截止时间"); return; }
     createDdl.disabled = true; createDdl.textContent = "添加中…";
     try{
-      await action("ddl.add",{course:$("#new-ddl-course").value, title, due});
+      await action("ddl.add",{course:$("#new-ddl-space").value, title, due,
+        repeat:$("#new-ddl-repeat").value});
       closeModal();
       toast("待办已添加");
       switchTab("affairs");
@@ -750,69 +946,74 @@ async function openCourseModal(focus){
       createDdl.disabled = false; createDdl.textContent = "添加待办";
     }
   };
-  setTimeout(()=>{ const target = focus === "ddl" ? $("#new-ddl-title") : $("#new-course-name"); if(target) target.focus(); }, 30);
+  setTimeout(()=>{ const target = focus === "ddl" ? $("#new-ddl-title") : $("#new-space-name"); if(target) target.focus(); }, 30);
 }
-
 function bindEmptyActions(root){
   (root || document).querySelectorAll("[data-empty]").forEach(btn=>{
+    if(btn._bound) return;
+    btn._bound = true;
     btn.onclick = ()=>{
       const kind = btn.dataset.empty;
       if(kind === "studio") openStudio(btn);
       else if(kind === "demo") loadDemo(btn);
       else if(kind === "clear-demo") clearDemo(btn);
-      else if(kind === "course") openCourseModal("course");
-      else if(kind === "ddl") openCourseModal("ddl");
-      else if(kind === "workshop") switchTab("workshop");
+      else if(kind === "space") openQuickModal("space");
+      else if(kind === "ddl") openQuickModal("ddl");
+      else if(kind === "spaces") switchTab("spaces");
+      else if(kind === "affairs") switchTab("affairs");
       else if(kind === "today") switchTab("today");
-      else if(kind === "build"){
-        const course = btn.dataset.course ||
-          (LAST_OVERVIEW && LAST_OVERVIEW.courses[0] && LAST_OVERVIEW.courses[0].slug) ||
-          (BOARD.courses[0] && BOARD.courses[0].slug);
-        if(!course){ toast("请先新建课程"); return; }
-        btn.disabled = true;
-        action("bricks.build",{course}).then(()=>{toast("知识砖已生成"); switchTab("board");})
-          .catch(err=>toast(err.message)).finally(()=>{btn.disabled = false;});
-      }
+      else if(kind === "plugin-center") openPluginCenter();
+      else if(kind === "enable-study") togglePlugin("study_pack", btn);
     };
   });
 }
-
 function renderOnboarding(overview){
   LAST_OVERVIEW = overview;
   const slot = $("#onboarding-slot");
   if(!slot) return;
   const demo = overview.demo || {};
-  const empty = !(overview.courses || []).length;
+  const empty = !(overview.spaces || []).length;
+  const study = (PLUGIN_META.plugins||[]).find(plugin=>plugin.id === "study_pack");
+  const studyEnabled = Boolean(study && study.enabled);
   if(demo.loaded){
+    const life = (demo.kind || "study") === "life";
     slot.innerHTML = `<div class="onboard-card demo-banner">
-      <div><div class="onboard-kicker">演示课程</div>
-        <h2>正在体验演示课程</h2>
-        <p>课程、知识砖、讲义、题库和待办都是虚构样例；随时可以清空，回到干净工作区。</p></div>
+      <div><div class="onboard-kicker">演示数据</div>
+        <h2>${life?"正在体验生活与项目演示空间":"正在体验学习演示空间"}</h2>
+        <p>${life?"空间、资料、周期性待办与监控事件都是虚构样例；随时可以清空，回到干净工作区。":"课程、知识砖、资料、题库和待办都是虚构样例；随时可以清空，回到干净工作区。"}</p></div>
       <div class="onboard-actions">
-        <button class="btn small" data-empty="workshop">继续探索</button>
+        <button class="btn small" data-empty="spaces">继续探索</button>
         <button class="btn ghost small" data-empty="clear-demo">清空演示数据</button>
       </div></div>`;
   }else if(empty){
     slot.innerHTML = `<div class="onboard-card">
       <div class="onboard-kicker">欢迎使用 FolioForge</div>
-      <h2>三步快速上手</h2>
-      <p>先导入一份讲义或加载演示课程，工作台会自动整理知识砖、复习计划和待办。</p>
+      <h2>三步打造你的个人事务与资料空间</h2>
+      <p>所有数据都保存在本机；空间可以是生活计划、项目、工作或学习资料。</p>
       <div class="onboard-steps">
         <div class="onboard-step"><div class="step-no">1</div><div>
-          <b>导入视频 / 讲义生成笔记</b>
-          <p>打开 Note Studio，把视频、PDF 或 Markdown 变成结构化笔记。</p>
-          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
+          <b>添加第一条待办</b>
+          <p>DDL、日程与周期性琐事都从这里开始；完成后自动顺延下一期。</p>
+          <button class="btn primary small" data-empty="ddl">添加待办</button>
         </div></div>
         <div class="onboard-step"><div class="step-no">2</div><div>
-          <b>加载演示课程体验</b>
-          <p>一键写入内置的示例课程、知识砖、讲义和待办，先看看完整效果。</p>
-          <button class="btn small" data-empty="demo">加载演示课程</button>
+          <b>新建资料空间</b>
+          <p>为生活、项目或工作建一个空间，把 PDF / Markdown 资料收进手风琴归档。</p>
+          <button class="btn small" data-empty="space">新建空间</button>
         </div></div>
         <div class="onboard-step"><div class="step-no">3</div><div>
-          <b>新建课程 / 添加待办</b>
-          <p>直接填写课程名称和截止时间，不用手写任何配置文件。</p>
-          <button class="btn small" data-empty="course">新建课程 / 添加待办</button>
+          <b>加载生活与项目演示数据</b>
+          <p>一键写入两个虚构空间、周期性待办与监控事件，先看看完整效果。</p>
+          <button class="btn small" data-empty="demo">加载演示数据</button>
         </div></div>
+      </div>
+      <div class="study-cta">
+        <div>
+          <b>需要备考刷题？</b>
+          <span class="sub">知识砖看板、间隔复习、模拟考试与速查表都在 Study Pack 插件里，可随时一键启用或停用。</span>
+        </div>
+        <button class="btn ${studyEnabled?"":"primary"}" data-empty="enable-study"
+          ${studyEnabled?"disabled":""}>${studyEnabled?"学习与考试插件已启用":"一键启用学习与考试插件（Study Pack）"}</button>
       </div></div>`;
   }else{
     slot.innerHTML = "";
@@ -883,234 +1084,19 @@ function mdToHtml(src){
   return unescapeTags(out.join("\n"));
 }
 
-/* ---------- 抽屉 ---------- */
-function openDrawer(title, html){
-  $("#drawer-title").textContent = title || "预览";
-  $("#drawer-body").innerHTML = html;
-  $("#drawer").classList.add("open");
-  $("#drawer-mask").classList.add("open");
-}
-function closeDrawer(){
-  $("#drawer").classList.remove("open");
-  $("#drawer-mask").classList.remove("open");
-  $("#drawer-body").innerHTML = "";
-}
-$("#drawer-close").onclick = closeDrawer;
-$("#drawer-mask").onclick = closeDrawer;
-document.addEventListener("keydown", e=>{ if(e.key === "Escape") closeDrawer(); });
-function openPdf(url, title){
-  openDrawer(title || "PDF 预览", `
-    <div class="actions" style="margin:0 0 9px">
-      <a class="btn small" href="${esc(url)}" target="_blank" rel="noreferrer">新窗口打开</a>
-      <span class="meta">PDF 已内嵌，可直接滚动阅读</span>
-    </div>
-    <iframe class="pdf-frame" src="${esc(url)}" title="${esc(title||'PDF')}"></iframe>`);
-}
-function openMaterial(m){
-  if(!m) return;
-  if(m.kind === "pdf"){ openPdf(m.url, m.name); return; }
-  if(m.kind === "image"){
-    openDrawer(m.name, `<img class="preview" src="${esc(m.url)}" alt="${esc(m.name)}">
-      <div class="actions"><a class="btn small" href="${esc(m.url)}" target="_blank" rel="noreferrer">新窗口打开</a></div>`);
-    return;
-  }
-  if(m.kind === "text"){
-    openDrawer(m.name, `<div class="empty">加载中…</div>`);
-    fetch(m.url).then(r=>r.text()).then(text=>{
-      openDrawer(m.name, `<div class="md">${mdToHtml(text)}</div>`);
-      renderMath($("#drawer-body"));
-    }).catch(err=>openDrawer(m.name, `<div class="empty">${esc(err.message)}</div>`));
-    return;
-  }
-  window.open(m.url, "_blank", "noopener");
-}
-
-/* ---------- 标签切换 ---------- */
-function switchTab(name){
-  $$(".tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
-  $$(".panel").forEach(p=>p.classList.toggle("active",p.id==="tab-"+name));
-  try{ history.replaceState(null,"","#"+name); }catch(e){}
-  if(name==="today") loadToday();
-  if(name==="board") loadBoard();
-  if(name==="workshop") loadWorkshop();
-  if(name==="exam") loadExam();
-  if(name==="affairs") loadAffairs();
-}
-$$(".tab").forEach(btn=>btn.onclick=()=>switchTab(btn.dataset.tab));
-
-/* ---------- 今日 ---------- */
-function markButtons(course,brickId){
-  return `<div class="actions">
-    <button class="btn small" data-mark="red" data-course="${esc(course)}" data-brick="${esc(brickId)}" style="color:var(--red)">红</button>
-    <button class="btn small" data-mark="yellow" data-course="${esc(course)}" data-brick="${esc(brickId)}" style="color:var(--amber)">黄</button>
-    <button class="btn small" data-mark="green" data-course="${esc(course)}" data-brick="${esc(brickId)}" style="color:var(--green)">绿</button>
-  </div>`;
-}
-function bindMarks(root,after){
-  root.querySelectorAll("button[data-mark]").forEach(btn=>{
-    btn.onclick=async()=>{
-      try{ await action("bricks.review",{course:btn.dataset.course,
-        brick_id:btn.dataset.brick,rating:btn.dataset.mark});
-        toast("已标记："+btn.dataset.brick); if(after) after(); }
-      catch(err){ toast(err.message); }
-    };
-  });
-}
-async function loadToday(){
-  try{
-    const overview = await api("/api/overview");
-    renderOnboarding(overview);
-    const totalDue = overview.ddls.overdue + overview.ddls.within_24h;
-    $("#overview-stats").innerHTML = `
-      <div class="stat"><b>${overview.courses.length}</b><span>课程</span></div>
-      <div class="stat"><b>${overview.totals.bricks}</b><span>砖块</span></div>
-      <div class="stat"><b>${totalDue}</b><span>逾期 / 24h 内</span></div>
-      <div class="stat"><b>${overview.ddls.within_7d}</b><span>7 天内 DDL</span></div>`;
-    const data = await api("/api/sprint");
-    const hasCourses = (overview.courses || []).length > 0;
-    const emptySprint = hasCourses
-      ? `<div class="empty">这些课程还没有知识砖。把讲义放进课程收件箱，或打开 Note Studio 生成笔记。<div class="empty-actions"><button class="btn small" data-empty="workshop">去工坊导入讲义</button><button class="btn small" data-empty="build">生成知识砖</button></div></div>`
-      : `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。<div class="empty-actions"><button class="btn primary small" data-empty="studio">打开 Note Studio</button><button class="btn small" data-empty="demo">加载演示课程</button><button class="btn small" data-empty="course">新建课程</button></div></div>`;
-    const courseEmpty = c => {
-      const counts = c.counts || {};
-      const noBricks = !counts.red && !counts.yellow && !counts.green && !counts.unrated;
-      return `<div class="empty">${esc(c.warning || "今天没有到期砖块")}${noBricks ? `
-        <div class="empty-actions">
-          <button class="btn small" data-empty="workshop">去工坊导入讲义</button>
-          <button class="btn small" data-empty="build" data-course="${esc(c.slug)}">生成知识砖</button>
-        </div>` : ""}</div>`;
-    };
-    const sprint = $("#sprint-body");
-    sprint.innerHTML = data.courses.map(c=>`
-      <div class="course-block"><h3>${esc(c.name)}</h3>
-        <div class="meta">红 ${c.counts.red||0} · 黄 ${c.counts.yellow||0} ·
-          绿 ${c.counts.green||0} · 未评 ${c.counts.unrated||0}</div>
-        ${c.items.length? c.items.map(it=>`
-          <div class="item"><div class="title">${esc(it.title)}</div>
-            <div class="meta">${esc(it.brick_id)} · ${esc(it.kind_label)} ·
-              ${badge(STATUS_CLS(it.status),fmtStatus(it.status))}</div>
-            ${markButtons(c.slug,it.brick_id)}</div>`).join("")
-          : courseEmpty(c)}
-      </div>`).join("") || emptySprint;
-    bindMarks(sprint,loadToday);
-    const recall = await api("/api/recall");
-    const box = $("#recall-body");
-    const row = r => `<div class="item"><div class="title">${esc(r.title)}</div>
-      <div class="meta">${esc(r.course)} · ${esc(r.brick_id)} ·
-        ${badge(STATUS_CLS(r.status),fmtStatus(r.status))}
-        ${r.due_at ? " · 到期 "+esc(r.due_at):""}${r.wrong_count? " · 错 "+r.wrong_count:""}</div>
-      ${markButtons(r.course,r.brick_id)}</div>`;
-    const recallEmpty = hasCourses
-      ? `<div class="empty">没有到期砖块</div>`
-      : `<div class="empty">还没有复习安排。<div class="empty-actions"><button class="btn small" data-empty="demo">加载演示课程</button></div></div>`;
-    box.innerHTML = `<h3>到期 / 薄弱（${recall.due.length}）</h3>
-      ${recall.due.map(row).join("")||recallEmpty}
-      <h3>未来 7 天（${recall.upcoming.length}）</h3>
-      ${recall.upcoming.map(row).join("")||`<div class="empty">暂无排期</div>`}`;
-    bindMarks(box,loadToday);
-    bindEmptyActions($("#tab-today"));
-  }catch(err){ $("#sprint-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-}
-
-/* ---------- 看板 ---------- */
-async function loadBoard(){
-  try{
-    BOARD = await api("/api/board");
-    const heat = $("#heatmap");
-    const hasCourses = (BOARD.courses || []).length > 0;
-    const hasBricks = (BOARD.bricks || []).length > 0;
-    if(!hasCourses){
-      heat.innerHTML = `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
-        <div class="empty-actions">
-          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
-          <button class="btn small" data-empty="demo">加载演示课程</button>
-          <button class="btn small" data-empty="course">新建课程</button>
-        </div></div>`;
-    }else if(!hasBricks){
-      heat.innerHTML = `<div class="empty">课程还没有知识砖。把讲义放进课程收件箱，或打开 Note Studio 生成笔记。
-        <div class="empty-actions">
-          <button class="btn small" data-empty="workshop">去工坊导入讲义</button>
-          <button class="btn small" data-empty="build">生成知识砖</button>
-          <button class="btn small" data-empty="studio">打开 Note Studio</button>
-        </div></div>`;
-    }else{
-      heat.innerHTML = BOARD.heatmap.map(h=>`
-        <div class="heat-row"><div class="heat-label" title="${esc(h.title)}">
-          ${esc(h.date)} · ${esc(h.title)}</div>
-          ${["red","yellow","green","unrated"].map(k=>`
-            <div class="heat-cell ${k==='yellow'?'amber':k}" title="${k}">${h.counts[k]||0}</div>`).join("")}
-        </div>`).join("");
-    }
-    renderBoardList();
-    $("#board-rebuild").disabled = !hasCourses;
-    bindEmptyActions($("#tab-board"));
-  }catch(err){ $("#board-list").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-}
-function renderBoardList(){
-  const q = $("#board-search").value.trim().toLowerCase();
-  const kind = $("#board-kind").value;
-  const list = BOARD.bricks.filter(b=>{
-    if(kind && b.kind !== kind) return false;
-    if(!q) return true;
-    return [b.title,b.brick_id,b.section,(b.kp_hints||[]).join(" ")]
-      .join(" ").toLowerCase().includes(q);
-  });
-  const box = $("#board-list");
-  const noBricks = !(BOARD.bricks || []).length;
-  box.innerHTML = list.map((b,i)=>{
-    const kb = KIND_BADGE[b.kind] || ["slate",b.kind_label || "砖块"];
-    return `<div class="item"><div class="title">${esc(b.title)}
-      ${badge(STATUS_CLS(b.status),fmtStatus(b.status))} ${badge(kb[0],kb[1])}</div>
-      <div class="meta">${esc(b.course_name)} · ${esc(b.lecture_stem)} ·
-        ${esc(b.section)} · ${esc(b.brick_id)}</div>
-      <div class="actions">
-        <button class="btn small" data-open="${i}">展开</button>
-        <button class="btn small" data-lecture="${esc(b.course)}|${esc(b.lecture_stem)}">讲义预览</button>
-      </div></div>`;}).join("") ||
-    `<div class="empty">${noBricks
-      ? ((BOARD.courses || []).length
-          ? "还没有知识砖。先去工坊导入讲义，或点「生成知识砖」。"
-          : "还没有课程。先新建课程或加载演示课程。")
-      : "没有匹配砖块"}</div>`;
-  box.querySelectorAll("button[data-open]").forEach(btn=>{
-    btn.onclick=()=>openBrick(list[Number(btn.dataset.open)]);
-  });
-  box.querySelectorAll("button[data-lecture]").forEach(btn=>{
-    btn.onclick=()=>openLecture(btn.dataset.lecture);
-  });
-}
-function openBrick(b){
-  const kb = KIND_BADGE[b.kind] || ["slate",b.kind_label || "砖块"];
-  openDrawer(b.title, `
-    <div class="meta">${esc(b.course_name)} · ${esc(b.lecture_stem)} ·
-      ${esc(b.section)} · ${esc(b.brick_id)} ${badge(kb[0],kb[1])}</div>
-    <div class="actions">${markButtons(b.course,b.brick_id)}</div>
-    <div class="md" id="brick-body"></div>
-    <div class="actions"><button class="btn small" id="brick-lecture">讲义预览</button></div>`);
-  const body = $("#brick-body"); body.innerHTML = mdToHtml(b.body_md || "（无正文）");
-  renderMath(body);
-  bindMarks($("#drawer-body"),()=>loadBoard());
-  $("#brick-lecture").onclick=()=>openLecture(b.course+"|"+b.lecture_stem);
-}
-$("#board-search").oninput = renderBoardList;
-$("#board-kind").onchange = renderBoardList;
-$("#board-rebuild").onclick = async()=>{
-  try{
-    const course = BOARD.courses[0] && BOARD.courses[0].slug;
-    if(!course){ toast("请先新建课程或加载演示课程"); return; }
-    await action("bricks.build",{course}); toast("知识砖已刷新"); loadBoard();
-  }catch(err){ toast(err.message); }
-};
-
+/* ---------- 讲义预览 ---------- */
 async function openLecture(spec){
   const [course,stem] = String(spec||"").split("|");
   try{
     const data = await api(`/api/lecture?course=${encodeURIComponent(course)}&stem=${encodeURIComponent(stem)}`);
     let lecture = null;
-    const wc = (WORK.courses||[]).find(c=>c.slug===course);
-    if(wc) lecture = (wc.lectures||[]).find(l=>String(l.stem)===String(stem));
+    for(const space of SPACES){
+      if(space.slug === course){
+        lecture = (space.lectures||[]).find(item=>String(item.stem)===String(stem));
+      }
+    }
     const pdf = lecture && lecture.pdf;
-    openDrawer(data.title+" · 讲义", `
+    openDrawer(data.title+" · 笔记", `
       <div class="meta">${esc(data.date||"")} · ${esc(data.course)}</div>
       <div class="actions">${pdf?`<button class="btn small" id="lec-pdf">PDF 预览</button>`:""}</div>
       <div class="md" id="lecture-body"></div>`);
@@ -1119,24 +1105,120 @@ async function openLecture(spec){
     if(pdf) $("#lec-pdf").onclick=()=>openPdf(pdf.url, pdf.name);
   }catch(err){ toast(err.message); }
 }
-
-/* ---------- 工坊 ---------- */
-async function loadWorkshop(){
+async function ensureLecture(det){
+  if(det.dataset.loaded === "1") return;
+  det.dataset.loaded = "1";
+  const body = det.querySelector(".lec-body");
+  const course = det.dataset.space, stem = det.dataset.stem;
   try{
-    const [work, mats] = await Promise.all([api("/api/workshop"), api("/api/materials")]);
-    WORK = work; MAT = mats;
-    const categories = new Set();
-    const years = new Set();
-    (MAT.courses||[]).forEach(c=>(c.items||[]).forEach(m=>{
-      categories.add(m.category); if(m.year) years.add(m.year);
-    }));
-    $("#mat-category").innerHTML = `<option value="">全部类型</option>` +
-      Array.from(categories).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join("");
-    $("#mat-year").innerHTML = `<option value="">全部年份</option>` +
-      Array.from(years).sort().reverse().map(y=>`<option value="${esc(y)}">${esc(y)}</option>`).join("");
-    renderWorkshop();
-  }catch(err){ $("#workshop-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+    const data = await api(`/api/lecture?course=${encodeURIComponent(course)}&stem=${encodeURIComponent(stem)}`);
+    const pdfBtn = det.querySelector("[data-pdf-url]");
+    body.innerHTML = `<div class="lec-tools">${pdfBtn ? pdfBtn.outerHTML : ""}</div>
+      <div class="md">${mdToHtml(data.markdown)}</div>`;
+    body.querySelectorAll("[data-pdf-url]").forEach(btn=>{
+      btn.onclick=()=>openPdf(btn.dataset.pdfUrl, btn.dataset.pdfTitle||"PDF 预览");
+    });
+    renderMath(body);
+  }catch(err){
+    det.dataset.loaded = "";
+    body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
 }
+
+/* ---------- 概览 ---------- */
+function markCompleteButtons(root, after){
+  root.querySelectorAll("button[data-complete]").forEach(btn=>{
+    btn.onclick = async ()=>{
+      try{
+        const data = await action("ddl.complete",{id:Number(btn.dataset.complete)});
+        const next = data && data.item && data.item.next;
+        toast(next ? "已完成，已顺延下一期：" + next.due : "已完成待办");
+        if(after) after();
+      }catch(err){ toast(err.message); }
+    };
+  });
+}
+function renderDdlRow(item, tone){
+  return `<div class="item">
+    <div class="title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""}</div>
+    <div class="meta">${item.course?esc(item.course)+" · ":""}${esc(item.due||"")}
+      ${item.place?" · "+esc(item.place):""}</div>
+    <div class="actions">${item.status==="pending"?`<button class="btn small" data-complete="${item.id}">标记完成</button>`:""}
+      <button class="btn ghost small" data-empty="affairs">查看详情</button></div>
+  </div>`;
+}
+function renderWidgets(overview){
+  const box = $("#plugin-widgets");
+  const widgets = (overview.widgets || []).filter(item=>!item.hidden);
+  if(!widgets.length){ box.style.display = "none"; box.innerHTML = ""; return; }
+  box.style.display = "";
+  box.innerHTML = widgets.map(widget=>`
+    <div class="card widget">
+      <div class="card-hd"><h2>${esc(widget.title)}</h2>
+        ${(widget.stats||[]).map(stat=>badge("blue", `${stat.label} ${stat.value}`)).join(" ")}
+        ${widget.tab?`<div class="actions" style="margin-left:auto">
+          <button class="btn small" data-widget-tab="${esc(widget.tab)}">去查看</button></div>`:""}
+      </div>
+      ${(widget.items||[]).length ? widget.items.map(item=>`
+        <div class="item"><div class="title">${esc(item.title)}</div>
+          <div class="meta">${esc(item.meta||"")}
+            ${item.status?badge(STATUS_CLS(item.status),item.status_label||item.status):""}</div>
+        </div>`).join("") : `<div class="empty">${esc(widget.empty||"暂无内容")}</div>`}
+    </div>`).join("");
+  box.querySelectorAll("[data-widget-tab]").forEach(btn=>{
+    btn.onclick = ()=>switchTab(btn.dataset.widgetTab);
+  });
+  bindEmptyActions(box);
+}
+async function loadToday(){
+  try{
+    const [overview, affairs] = await Promise.all([
+      api("/api/overview"), api("/api/affairs")]);
+    LAST_OVERVIEW = overview;
+    LAST_AFFAIRS = affairs;
+    renderOnboarding(overview);
+    const totalDue = overview.ddls.overdue + overview.ddls.within_24h;
+    $("#overview-stats").innerHTML = `
+      <div class="stat"><b>${(overview.spaces||[]).length}</b><span>活跃空间</span></div>
+      <div class="stat"><b>${overview.totals.materials||0}</b><span>资料文件</span></div>
+      <div class="stat"><b>${totalDue}</b><span>逾期 / 24h 内</span></div>
+      <div class="stat"><b>${overview.events||0}</b><span>监控提醒</span></div>`;
+    const buckets = affairs.ddls || {};
+    const ddlBox = $("#today-ddls");
+    const rows = [].concat(
+      (buckets.overdue||[]).slice(0,3),
+      (buckets.within_24h||[]).slice(0,3),
+      (buckets.within_7d||[]).slice(0,2));
+    ddlBox.innerHTML = rows.length ? rows.map(item=>renderDdlRow(item)).join("")
+      : `<div class="empty">今天没有逾期或临期待办。
+        <div class="empty-actions"><button class="btn primary small" data-empty="ddl">添加第一条待办</button></div></div>`;
+    markCompleteButtons(ddlBox, loadToday);
+    const spacesBox = $("#today-spaces");
+    const spaces = overview.spaces || [];
+    spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
+      <div class="item"><div class="title">${esc(space.name)} ${badge((SPACE_CAT_BADGE[space.category]||["slate","通用"])[0], space.category_label||"通用")}</div>
+        <div class="meta">资料 ${space.items} 份 · 笔记 ${space.notes} 篇
+          ${space.domain?" · "+esc(space.domain):""}</div>
+      </div>`).join("") : `<div class="empty">还没有空间。
+        <div class="empty-actions"><button class="btn primary small" data-empty="space">新建空间</button>
+        <button class="btn small" data-empty="demo">加载演示数据</button></div></div>`;
+    const eventBox = $("#today-events");
+    const events = (affairs.events||[]).slice(0,4);
+    eventBox.innerHTML = events.length ? events.map(event=>`
+      <div class="item"><div class="title">${esc(event.title)}</div>
+        <div class="meta">${esc(event.target||"")} · ${esc(event.detected_at||"")}
+          ${event.due?" · 截止 "+esc(event.due):""} · ${badge("slate",event.status)}</div>
+        ${event.url?`<div class="meta"><a href="${esc(event.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
+      </div>`).join("")
+      : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
+    renderWidgets(overview);
+    bindEmptyActions($("#tab-today"));
+  }catch(err){
+    $("#today-ddls").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
+}
+
+/* ---------- 空间与资料 ---------- */
 function materialMatches(m){
   if(FILTER.category && m.category !== FILTER.category) return false;
   if(FILTER.year && m.year !== FILTER.year) return false;
@@ -1166,9 +1248,23 @@ function renderMaterial(m){
     </div>
   </div>`;
 }
-function renderWorkshopCourse(course){
-  const courseMats = (MAT.courses||[]).find(c=>c.slug===course.slug) || {items:[]};
-  const mats = (courseMats.items||[]).filter(materialMatches);
+function findMaterial(key){
+  for(const space of MAT.spaces||[]){
+    const hit = (space.items||[]).find(item=>item.key===key);
+    if(hit) return hit;
+  }
+  return null;
+}
+function artifactCell(label, artifact){
+  const a = artifact || {exists:false};
+  return `<div class="artifact">
+    <div><div class="a-name">${esc(label)}</div>
+    <div class="a-sub">${a.exists?`已生成 · ${fmtSize(a.size)} · ${esc((a.mtime||"").replace("T"," ").slice(0,16))}`:"未生成"}</div></div>
+    ${a.exists && a.url?`<button class="btn small" data-artifact-url="${esc(a.url)}" data-artifact-title="${esc(label)}">预览</button>`:""}
+  </div>`;
+}
+function renderSpace(space){
+  const mats = (space.items||[]).filter(materialMatches);
   const groups = {};
   mats.forEach(m=>{
     const cat = m.category || "其他";
@@ -1190,105 +1286,100 @@ function renderWorkshopCourse(course){
         </details>`).join("");
       return `<div class="mat-cat"><div class="sec-title">${badge((CAT_BADGE[cat]||["slate","其他"])[0],cat)}
         <span class="hint">${mats.filter(m=>m.category===cat).length} 份资料</span></div>${yearHtml}</div>`;
-    }).join("") || `<div class="empty">这个课程还没有资料。把 PDF / 图片 / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。
+    }).join("") || `<div class="empty">这个空间还没有资料。把 PDF / 图片 / Markdown 放进空间收件箱，或打开 Note Studio 生成笔记。
       <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
 
-  const artifact = (key,label)=>{
-    const a = course.artifacts[key];
-    return `<div class="artifact">
-      <div><div class="a-name">${esc(label)}</div>
-      <div class="a-sub">${a.exists?`已生成 · ${fmtSize(a.size)} · ${esc(a.mtime.replace("T"," ").slice(0,16))}`:"未生成"}</div></div>
-      ${a.exists && a.url?`<button class="btn small" data-pdf-url="${esc(a.url)}" data-pdf-title="${esc(label)}">预览</button>`:""}
-    </div>`;
-  };
-
-  const lectures = (course.lectures||[]).map(l=>{
-    const lb = LECTURE_BADGE[l.kind] || ["blue","讲义"];
-    return `<details class="lecture" data-course="${esc(course.slug)}" data-stem="${esc(l.stem)}">
+  const lectures = (space.lectures||[]).map(lecture=>{
+    const lb = LECTURE_BADGE[lecture.kind] || ["blue","笔记"];
+    return `<details class="lecture" data-space="${esc(space.slug)}" data-stem="${esc(lecture.stem)}">
       <summary>
-        <span class="lec-date">${esc(l.date||"—")}</span>
+        <span class="lec-date">${esc(lecture.date||"—")}</span>
         ${badge(lb[0],lb[1])}
-        <span class="lec-title">${esc(l.title||l.stem)}</span>
-        ${l.brick_count?`<span class="badge">${l.brick_count} 砖</span>`:""}
-        <span class="meta">${esc(l.stem)}</span>
+        <span class="lec-title">${esc(lecture.title||lecture.stem)}</span>
+        ${lecture.brick_count?`<span class="badge">${lecture.brick_count} 砖</span>`:""}
+        <span class="meta">${esc(lecture.stem)}</span>
       </summary>
       <div class="lec-body" data-body="1">
         <div class="lec-tools">
-          ${l.pdf?`<button class="btn small" data-pdf-url="${esc(l.pdf.url)}" data-pdf-title="${esc(l.pdf.name)}">PDF 预览</button>`:""}
-          <span class="meta">展开后加载讲义</span>
+          ${lecture.pdf?`<button class="btn small" data-pdf-url="${esc(lecture.pdf.url)}" data-pdf-title="${esc(lecture.pdf.name)}">PDF 预览</button>`:""}
+          <span class="meta">展开后加载笔记</span>
         </div>
-        <div class="empty">展开后加载讲义…</div>
+        <div class="empty">展开后加载笔记…</div>
       </div>
     </details>`;
-  }).join("") || `<div class="empty">还没有讲义。把 PDF / Markdown 放进课程收件箱，或打开 Note Studio 生成笔记。
+  }).join("") || `<div class="empty">还没有笔记。把 PDF / Markdown 放进空间收件箱，或打开 Note Studio 生成笔记。
     <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
 
-  const compHtml = (course.compendium||[]).length ? `
-    <details class="compendium">
-      <summary><b>跨讲合订本</b>
-        <span class="meta">${esc(course.compendium[0].prefix||"")} · ${esc(course.compendium[0].generated_at||"")}</span>
-      </summary>
-      <div style="padding:0 12px 12px">
-        <div class="meta">清单：${esc(course.compendium[0].manifest_path||"")}</div>
-        ${course.compendium[0].pdf_url?`<div class="actions"><button class="btn small"
-          data-pdf-url="${esc(course.compendium[0].pdf_url)}"
-          data-pdf-title="合订本">PDF 预览</button></div>`:""}
-      </div>
-    </details>` : "";
+  const artifacts = space.artifacts;
+  let studyHtml = "";
+  if(artifacts){
+    const compendium = (space.compendium||[]);
+    const compHtml = compendium.length ? `
+      <details class="compendium">
+        <summary><b>跨讲合订本</b>
+          <span class="meta">${esc(compendium[0].prefix||"")} · ${esc(compendium[0].generated_at||"")}</span>
+        </summary>
+        <div style="padding:0 12px 12px">
+          <div class="meta">清单：${esc(compendium[0].manifest_path||"")}</div>
+          ${compendium[0].pdf_url?`<div class="actions"><button class="btn small"
+            data-pdf-url="${esc(compendium[0].pdf_url)}" data-pdf-title="合订本">PDF 预览</button></div>`:""}
+        </div>
+      </details>` : "";
+    studyHtml = `<h3 class="sec-title">速查表与合订本
+        <span class="hint">由学习与考试插件提供</span></h3>
+      <div class="artifact-row">
+        ${artifactCell("速查表 Markdown", artifacts.cheatsheet_md)}
+        ${artifactCell("速查表 PDF", artifacts.cheatsheet_pdf)}
+        ${artifactCell("薄弱点汇编", artifacts.weak_md)}
+        ${artifactCell("薄弱点 PDF", artifacts.weak_pdf)}
+      </div>${compHtml}`;
+  }
 
-  return `<article class="card course-card" data-course="${esc(course.slug)}">
-    <div class="course-hd">
+  return `<article class="card space-card" data-space="${esc(space.slug)}">
+    <div class="space-hd">
       <div>
-        <h2>${esc(course.name)}</h2>
-        <div class="meta">${esc(course.domain||"通用")} · ${esc(course.semester||"当前学期")} · ${esc(course.slug)}</div>
+        <h2>${esc(space.name)} ${spaceCategoryBadge(space)}</h2>
+        <div class="meta">${esc(space.domain||"通用")} · ${esc(space.semester||"当前阶段")} · ${esc(space.slug)}</div>
       </div>
       <div class="badges">
-        ${badge("blue",`讲义 ${course.lectures.length}`)}
-        ${badge("amber",`资料 ${(courseMats.items||[]).length}`)}
-        ${course.artifacts.cheatsheet_pdf.exists?badge("green","速查表 PDF 就绪"):badge("slate","速查表待生成")}
+        ${badge("blue",`笔记 ${(space.lectures||[]).length}`)}
+        ${badge("amber",`资料 ${(space.items||[]).length}`)}
+        ${artifacts?badge(artifacts.cheatsheet_pdf.exists?"green":"slate", artifacts.cheatsheet_pdf.exists?"速查表就绪":"速查表待生成"):""}
       </div>
       <div class="actions">
-        <button class="btn primary" data-open-studio="1">新建 / 生成笔记</button>
-        <button class="btn small" data-build="${esc(course.slug)}">生成速查表</button>
-        <button class="btn small" data-sheet="${esc(course.slug)}">查看速查表</button>
-        <button class="btn small" data-refresh="${esc(course.slug)}">刷新讲义</button>
+        <button class="btn primary" data-open-studio="1">Note Studio</button>
+        ${artifacts?`<button class="btn small" data-build-sheet="${esc(space.slug)}">生成速查表</button>
+        <button class="btn small" data-sheet="${esc(space.slug)}">查看速查表</button>`:""}
+        <button class="btn small" data-refresh="${esc(space.slug)}">刷新资料</button>
       </div>
     </div>
-    <div class="course-body">
-      <h3 class="sec-title">课程资料 <span class="hint">手风琴按类型 / 年份归档；PDF 内嵌预览，状态可切换</span></h3>
+    <div class="space-body">
+      <h3 class="sec-title">空间资料 <span class="hint">手风琴按类型 / 年份归档；PDF 内嵌预览，状态可切换</span></h3>
       <div class="materials">${groupHtml}</div>
-      <h3 class="sec-title">单讲笔记 <span class="hint">默认折叠；顶部可一键全部展开 / 收起</span></h3>
+      <h3 class="sec-title">笔记与讲次 <span class="hint">默认折叠；顶部可一键全部展开 / 收起</span></h3>
       <div class="lectures">${lectures}</div>
-      <h3 class="sec-title">速查表与合订本</h3>
-      <div class="artifact-row">
-        ${artifact("cheatsheet_md","速查表 Markdown")}
-        ${artifact("cheatsheet_pdf","速查表 PDF")}
-        ${artifact("weak_md","薄弱点汇编")}
-        ${artifact("weak_pdf","薄弱点 PDF")}
-      </div>
-      ${compHtml}
+      ${studyHtml}
     </div>
   </article>`;
 }
-function renderWorkshop(){
-  const box = $("#workshop-body");
-  if(!(WORK.courses||[]).length){
-    box.innerHTML = `<div class="card"><div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
+function renderSpaces(){
+  const box = $("#spaces-body");
+  if(!(MAT.spaces||[]).length){
+    box.innerHTML = `<div class="card"><div class="empty">还没有空间。先新建一个空间，或加载生活与项目演示数据。
       <div class="empty-actions">
-        <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
-        <button class="btn small" data-empty="demo">加载演示课程</button>
-        <button class="btn small" data-empty="course">新建课程</button>
+        <button class="btn primary small" data-empty="space">新建空间</button>
+        <button class="btn small" data-empty="demo">加载演示数据</button>
+        <button class="btn small" data-empty="studio">打开 Note Studio</button>
       </div></div></div>`;
     bindEmptyActions(box);
     applyFold();
     return;
   }
-  box.innerHTML = (WORK.courses||[]).map(renderWorkshopCourse).join("");
+  box.innerHTML = (MAT.spaces||[]).map(renderSpace).join("");
   renderMath(box);
 
   box.querySelectorAll("details.lecture").forEach(det=>{
-    det.addEventListener("toggle", ()=>{
-      if(det.open) ensureLecture(det); });
+    det.addEventListener("toggle", ()=>{ if(det.open) ensureLecture(det); });
   });
   box.querySelectorAll("[data-preview-key]").forEach(btn=>{
     btn.onclick=()=>openMaterial(findMaterial(btn.dataset.previewKey));
@@ -1311,12 +1402,15 @@ function renderWorkshop(){
   box.querySelectorAll("[data-pdf-url]").forEach(btn=>{
     btn.onclick=()=>openPdf(btn.dataset.pdfUrl, btn.dataset.pdfTitle||"PDF 预览");
   });
+  box.querySelectorAll("[data-artifact-url]").forEach(btn=>{
+    btn.onclick=()=>openArtifact(btn.dataset.artifactUrl, btn.dataset.artifactTitle);
+  });
   box.querySelectorAll("[data-open-studio]").forEach(btn=>{
     btn.onclick=()=>openStudio(btn);
   });
-  box.querySelectorAll("button[data-build]").forEach(btn=>btn.onclick=async()=>{
-    try{ await action("compendium.build",{course:btn.dataset.build,build_pdf:false});
-      toast("速查表已生成"); loadWorkshop(); }catch(err){ toast(err.message); }
+  box.querySelectorAll("button[data-build-sheet]").forEach(btn=>btn.onclick=async()=>{
+    try{ await action("compendium.build",{course:btn.dataset.buildSheet,build_pdf:false});
+      toast("速查表已生成"); loadSpaces(); }catch(err){ toast(err.message); }
   });
   box.querySelectorAll("button[data-sheet]").forEach(btn=>btn.onclick=async()=>{
     try{ const data = await api(`/api/cheatsheet?course=${encodeURIComponent(btn.dataset.sheet)}`);
@@ -1326,39 +1420,33 @@ function renderWorkshop(){
   });
   box.querySelectorAll("button[data-refresh]").forEach(btn=>btn.onclick=async()=>{
     try{ await action("sessions.refresh",{course:btn.dataset.refresh});
-      toast("讲义已刷新"); loadWorkshop(); }catch(err){ toast(err.message); }
+      toast("资料已刷新"); loadSpaces(); }catch(err){ toast(err.message); }
   });
   bindEmptyActions(box);
   applyFold();
 }
-function findMaterial(key){
-  for(const course of MAT.courses||[]){
-    const hit = (course.items||[]).find(m=>m.key===key);
-    if(hit) return hit;
-  }
-  return null;
-}
-async function ensureLecture(det){
-  if(det.dataset.loaded === "1") return;
-  det.dataset.loaded = "1";
-  const body = det.querySelector(".lec-body");
-  const course = det.dataset.course, stem = det.dataset.stem;
+async function loadSpaces(){
   try{
-    const data = await api(`/api/lecture?course=${encodeURIComponent(course)}&stem=${encodeURIComponent(stem)}`);
-    body.innerHTML = `<div class="lec-tools">
-      ${det.querySelector("[data-pdf-url]") ? det.querySelector("[data-pdf-url]").outerHTML : ""}
-      </div><div class="md">${mdToHtml(data.markdown)}</div>`;
-    body.querySelectorAll("[data-pdf-url]").forEach(btn=>{
-      btn.onclick=()=>openPdf(btn.dataset.pdfUrl, btn.dataset.pdfTitle||"PDF 预览");
+    const data = await api("/api/spaces");
+    MAT = data;
+    SPACES = data.spaces || [];
+    const categories = new Set();
+    const years = new Set();
+    SPACES.forEach(space=>{
+      (space.items||[]).forEach(item=>{
+        if(item.category) categories.add(item.category);
+        if(item.year) years.add(item.year);
+      });
     });
-    renderMath(body);
-  }catch(err){
-    det.dataset.loaded = "";
-    body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
-  }
+    $("#mat-category").innerHTML = `<option value="">全部类型</option>` +
+      Array.from(categories).map(item=>`<option value="${esc(item)}">${esc(item)}</option>`).join("");
+    $("#mat-year").innerHTML = `<option value="">全部年份</option>` +
+      Array.from(years).sort().reverse().map(item=>`<option value="${esc(item)}">${esc(item)}</option>`).join("");
+    renderSpaces();
+  }catch(err){ $("#spaces-body").innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`; }
 }
 function applyFold(){
-  $$("#workshop-body details").forEach(d=>{ if(!d.closest(".md")) d.open = ALL_OPEN; });
+  $$("#spaces-body details").forEach(d=>{ if(!d.closest(".md")) d.open = ALL_OPEN; });
   $$("#fold-controls button").forEach(b=>b.classList.toggle("active",
     (b.dataset.fold==="open")===ALL_OPEN));
 }
@@ -1374,123 +1462,19 @@ $("#fold-controls").addEventListener("click", ev=>{
     FILTER.category = $("#mat-category").value;
     FILTER.year = $("#mat-year").value;
     FILTER.status = $("#mat-status").value;
-    if(WORK && WORK.courses) renderWorkshop();
+    if(MAT && MAT.spaces) renderSpaces();
   });
 });
 $("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 
-/* ---------- 考试 ---------- */
-async function loadExam(){
-  try{
-    const data = await api("/api/exam");
-    const hasCourses = (data.courses || []).length > 0;
-    const options = data.courses.map(c=>`<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("");
-    $("#exam-course").innerHTML = options;
-    $("#ingest-course").innerHTML = options;
-    $("#exam-generate").disabled = !hasCourses;
-    $("#ingest-submit").disabled = !hasCourses;
-    if(!hasCourses){
-      $("#paper").innerHTML = `<div class="empty">还没有课程。先导入讲义、加载演示课程，或新建一门课程。
-        <div class="empty-actions">
-          <button class="btn primary small" data-empty="studio">打开 Note Studio</button>
-          <button class="btn small" data-empty="demo">加载演示课程</button>
-          <button class="btn small" data-empty="course">新建课程</button>
-        </div></div>`;
-      bindEmptyActions($("#tab-exam"));
-      return;
-    }
-    const anyQuestions = data.courses.some(c=>Number(c.questions||0) > 0);
-    if(!anyQuestions){
-      $("#paper").innerHTML = `<div class="empty">这些课程还没有题目。到工坊导入题库，或打开 Note Studio 生成笔记后再组卷。
-        <div class="empty-actions">
-          <button class="btn small" data-empty="workshop">去工坊</button>
-          <button class="btn small" data-empty="studio">打开 Note Studio</button>
-        </div></div>`;
-      bindEmptyActions($("#tab-exam"));
-      return;
-    }
-    $("#paper").innerHTML = data.courses.map(c=>`
-      <div class="course-block"><h3>${esc(c.name)}</h3>
-        <div class="meta">题库 ${c.questions} 题 · 错题 ${c.wrong_questions} 条 ·
-          砖块 ${c.bricks} 块 · 红 ${(c.mastery_counts||{}).red||0} /
-          黄 ${(c.mastery_counts||{}).yellow||0}</div>
-        ${c.recent_exams.length? `<div class="meta">最近试卷：
-          ${c.recent_exams.map(e=>esc(e.exam_id)).join("、")}</div>`:""}
-        ${(c.questions_list||[]).length?`<details class="lecture"><summary>
-          <span class="badge blue">题库</span><span class="lec-title">题目索引（前 ${c.questions_list.length} 题）</span>
-          </summary><div class="lec-body">
-          ${c.questions_list.map(q=>`<div class="item"><div class="title">${esc(q.title)}</div>
-            <div class="meta">${esc(q.question_id)} · ${esc(q.chapter||"")} ·
-              难度 ${q.difficulty} ${(q.tags||[]).map(t=>badge("slate",t)).join(" ")}</div></div>`).join("")}
-          </div></details>`:""}
-      </div>`).join("");
-  }catch(err){ $("#paper").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-}
-$("#exam-generate").onclick = async()=>{
-  try{
-    const course = $("#exam-course").value;
-    if(!course){ toast("请先新建课程或加载演示课程"); return; }
-    const result = await action("exam.paper",{
-      course, mode:$("#exam-mode").value,
-      limit:Number($("#exam-count").value)||5,
-      seed:$("#exam-seed").value ? Number($("#exam-seed").value) : null});
-    CURRENT_PAPER = result.paper;
-    const paper = result.paper;
-    $("#paper").innerHTML = `<h3>${esc(paper.exam_id)} · 限时 ${paper.duration_min} 分钟</h3>
-      ${paper.questions.map((q,i)=>`
-        <div class="item" data-qid="${esc(q.question_id)}">
-          <div class="title">${i+1}. ${esc(q.title)}（${q.points} 分）</div>
-          <div class="meta">${esc(q.question_id)} · ${esc(q.chapter||"")} · 难度 ${q.difficulty}</div>
-          <div class="actions">
-            ${[1,2,3].map(l=>`<button class="btn small" data-hint="${esc(q.question_id)}" data-level="${l}">提示 ${l}</button>`).join("")}
-            <button class="btn small" data-grade="${esc(q.question_id)}" data-result="wrong" style="color:var(--red)">答错</button>
-            <button class="btn small" data-grade="${esc(q.question_id)}" data-result="correct" style="color:var(--green)">答对</button>
-          </div>
-          <div class="meta" id="hint-${esc(q.question_id)}"></div>
-        </div>`).join("")}`;
-    $("#paper").querySelectorAll("button[data-hint]").forEach(btn=>btn.onclick=async()=>{
-      try{ const data = await action("exam.hint",{course:paper.course_slug,
-          question_id:btn.dataset.hint, level:Number(btn.dataset.level)});
-        const target = $("#hint-"+CSS.escape(btn.dataset.hint));
-        target.textContent = `提示 ${data.level}/3：${data.hint || "（空）"}`;
-        renderMath(target);
-      }catch(err){ toast(err.message); }
-    });
-    $("#paper").querySelectorAll("button[data-grade]").forEach(btn=>btn.onclick=async()=>{
-      try{ await action("exam.grade",{course:paper.course_slug,
-          question_id:btn.dataset.grade,result:btn.dataset.result});
-        toast("已记录答题结果"); loadExam();
-      }catch(err){ toast(err.message); }
-    });
-  }catch(err){ toast(err.message); }
-};
-$("#ingest-submit").onclick = async()=>{
-  try{
-    const course = $("#ingest-course").value;
-    if(!course){ toast("请先新建课程或加载演示课程"); return; }
-    const file = $("#ingest-image").files[0];
-    let image_b64 = "";
-    if(file){
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let binary = ""; bytes.forEach(b=>binary += String.fromCharCode(b));
-      image_b64 = btoa(binary);
-    }
-    const brickIds = $("#ingest-bricks").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const data = await api("/api/ingest/wrong-image",{method:"POST",body:JSON.stringify({
-      course:$("#ingest-course").value, image_base64:image_b64,
-      text:$("#ingest-text").value, brick_ids:brickIds})});
-    if(data.status === "needs_text"){ toast(data.error||"需要手动题干"); return; }
-    toast("已录入错题："+data.question_id); loadExam();
-  }catch(err){ toast(err.message); }
-};
-
-/* ---------- 事务 ---------- */
+/* ---------- 事务与监控 ---------- */
 function renderDdl(d, tone){
   const rows = [
-    ["课程", d.course], ["类型", d.kind], ["地点", d.place],
+    ["空间", d.course], ["类型", d.kind], ["地点", d.place],
     ["来源", d.source_label || d.source], ["发布时间", d.published_at],
-    ["时间精度", d.time_precision], ["截止确认", d.due_confirmed === true ? "已确认" : (d.due_confirmed === false ? "待确认" : "")],
+    ["时间精度", d.time_precision],
+    ["重复周期", d.repeat ? (REPEAT_LABELS[d.repeat] || d.repeat) : ""],
+    ["截止确认", d.due_confirmed === true ? "已确认" : (d.due_confirmed === false ? "待确认" : "")],
     ["完成时间", d.completed_at], ["完成人", d.completed_by],
   ].filter(([k,v])=>v !== undefined && v !== null && String(v).trim() !== "");
   const attach = (d.attachments||[]).length ? `
@@ -1507,6 +1491,7 @@ function renderDdl(d, tone){
     <summary>
       ${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",
         d.status==="completed"?"已完成":"待办")}
+      ${d.repeat?badge("violet",REPEAT_LABELS[d.repeat]||d.repeat):""}
       <span class="d-title">${esc(d.title)}</span>
       <span class="d-due">${esc(d.due)}</span>
       <span class="meta">#${d.id}${d.course?" · "+esc(d.course):""}</span>
@@ -1529,10 +1514,11 @@ async function loadAffairs(){
     const emptyBanner = hasDdls ? "" : `<div class="onboard-card">
       <div><div class="onboard-kicker">事务</div>
         <h2>还没有待办</h2>
-        <p>添加第一条待办；也可以回到冲刺页加载演示课程，看看完整的 DDL 管理。</p></div>
+        <p>添加第一条待办；也可以回概览页加载生活与项目演示数据，看看完整的 DDL 与周期性提醒。</p></div>
       <div class="onboard-actions">
         <button class="btn primary small" data-empty="ddl">添加待办</button>
-        <button class="btn small" data-empty="today">回到冲刺</button>
+        <button class="btn small" data-empty="demo">加载演示数据</button>
+        <button class="btn small" data-empty="today">回到概览</button>
       </div></div>`;
     const section = (title,items,tone)=>`<div class="bucket-title">${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",title)}
       <span class="hint">${items.length} 条</span></div>` +
@@ -1559,25 +1545,24 @@ async function loadAffairs(){
           <h3>监控规则</h3>
           <div class="meta">${data.watch.enabled?"已启用":"未启用"} ·
             ${(data.watch.targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>
+          <h3>日历导出</h3>
+          <div class="meta">把未完成待办与考试日期导出为 .ics：<a href="${esc((data.calendar||{}).url||"/api/calendar.ics")}"
+            download="calendar.ics">下载 calendar.ics</a></div>
         </div>
       </div>`;
-    box.querySelectorAll("button[data-complete]").forEach(btn=>btn.onclick=async()=>{
-      try{ await action("ddl.complete",{id:Number(btn.dataset.complete)});
-        toast("已完成 DDL #"+btn.dataset.complete); loadAffairs();
-      }catch(err){ toast(err.message); }
-    });
+    markCompleteButtons(box, ()=>{ loadAffairs(); loadToday(); });
     box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
       btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
     });
     bindEmptyActions(box);
   }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
-$("#watch-run").onclick = async()=>{
+$("#watch-run").onclick = async ()=>{
   try{ const result = await action("watchers.run",{dry_run:true});
     toast(`监控预览：${result.counts.events} 条事件 / ${result.counts.ddls} 条 DDL`);
     loadAffairs(); }catch(err){ toast(err.message); }
 };
-$("#notify-preview").onclick = async()=>{
+$("#notify-preview").onclick = async ()=>{
   try{ const result = await action("notifier.flush",{dry_run:true});
     toast(`队列预览：${result.counts.selected} 条待发`); loadAffairs();
   }catch(err){ toast(err.message); }
@@ -1612,16 +1597,35 @@ $("#chat-form").onsubmit = async (event)=>{
   }catch(err){ toast(err.message); }
 };
 
+/* ---------- 插件 JS 接口 ---------- */
+window.FolioForge = {
+  api, action, toast, esc, badge, renderMath, mdToHtml, fmtSize, fmtStatus,
+  STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
+  switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
+  openLecture, openStudio, bindEmptyActions, openPluginCenter,
+  spaces: ()=>SPACES,
+  overview: ()=>LAST_OVERVIEW,
+  registerTab: (id, render)=>{ TAB_RENDERERS[id] = render; },
+  emptyButton: (kind,label,primary)=>
+    `<button class="btn ${primary?"primary":""} small" data-empty="${esc(kind)}">${esc(label)}</button>`,
+};
+
 /* ---------- 启动 ---------- */
 async function checkService(){
   try{ await api("/api/health"); $("#service-status").classList.remove("offline"); }
   catch(err){ $("#service-status").classList.add("offline"); }
 }
-window.addEventListener("DOMContentLoaded", ()=>{
-  checkService(); loadToday(); loadChat(); loadWorkshop();
+document.addEventListener("DOMContentLoaded", async ()=>{
+  try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
+  checkService(); loadChat(); bindEmptyActions(document);
   const initial = (location.hash||"").replace("#","");
-  if(["today","board","workshop","exam","affairs"].includes(initial)) switchTab(initial);
+  if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
+    switchTab(initial);
+  }else{
+    switchTab("today");
+  }
 });
+$("#plugin-center").onclick = ()=>openPluginCenter();
 </script>
 </body>
 </html>

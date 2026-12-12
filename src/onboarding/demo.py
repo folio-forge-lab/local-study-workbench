@@ -68,6 +68,7 @@ def demo_status(workspace: Workspace) -> dict[str, Any]:
     current = {binding.course_slug for binding in workspace.courses}
     return {
         "loaded": valid,
+        "kind": str((marker or {}).get("kind") or "study") if valid else "",
         "can_load": (not valid) and len(workspace.courses) == 0,
         "can_clear": valid,
         "slugs": slugs,
@@ -143,7 +144,23 @@ def _course_stats(workspace: Workspace, slugs: list[str]) -> dict[str, int]:
     return {"bricks": bricks, "questions": questions}
 
 
-def load_demo(workspace: Workspace) -> dict[str, Any]:
+def load_demo(workspace: Workspace, kind: str | None = None) -> dict[str, Any]:
+    """加载内置演示数据。
+
+    ``kind``：``auto``（默认，按 Study Pack 状态选择）/ ``study`` / ``life``。
+    学习演示沿用 ``examples/demo_workspace``；生活与项目演示由
+    :mod:`src.onboarding.demo_life` 现场生成，不写任何学习产物。
+    """
+    requested = str(kind or "auto").strip().lower()
+    if requested == "auto":
+        from ..plugins import PluginRegistry
+        requested = ("study" if PluginRegistry(workspace.root).enabled(
+            "study_pack") else "life")
+    if requested == "life":
+        from .demo_life import load_life_demo
+        return load_life_demo(workspace)
+    if requested != "study":
+        raise OnboardingError(f"未知的演示数据类型：{kind!r}（可选 life / study）")
     demo_root = _demo_root()
     upstream = _demo_upstream()
     if not (demo_root / "courses.json").is_file() or not upstream.is_dir():
@@ -221,6 +238,7 @@ def load_demo(workspace: Workspace) -> dict[str, Any]:
                           if isinstance(item, dict) and item.get("id")]
             marker = {
                 "schema_version": "1.0",
+                "kind": "study",
                 "loaded_at": _now_iso(),
                 "demo_slugs": slugs,
                 "demo_ddl_keys": ddl_keys,

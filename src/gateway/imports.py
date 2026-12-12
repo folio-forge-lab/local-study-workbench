@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -30,6 +31,7 @@ from ..contracts.models import (
     UpstreamSource,
     validate_slug,
 )
+from ..plugins import PluginRegistry
 
 SCHEMA_VERSION = "1.0"
 MAX_PDF_BYTES = 80 * 1024 * 1024
@@ -51,6 +53,31 @@ class BundleConflict(BundleError):
     """同名导入已存在且未显式覆盖（HTTP 409）。"""
 
     status = 409
+
+
+@dataclass
+class ImportContext:
+    """交给插件 import_hooks 的上下文（统一落盘与文件清单登记）。"""
+
+    workspace: Workspace
+    payload: Mapping[str, Any]
+    import_id: str
+    import_dir: Path
+    slug: str
+    session_id: str
+    overwrite: bool
+    now: datetime | None
+    lecture_stem: str = ""
+    files: list[dict[str, Any]] = field(default_factory=list)
+
+    def write_file(self, relative: str, data: bytes) -> None:
+        target = self.import_dir / relative
+        _atomic_write_bytes(target, data)
+        self.files.append({
+            "path": relative.replace("\\", "/"),
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
 
 
 def _stamp(now: datetime | None = None) -> str:
@@ -136,6 +163,8 @@ def import_schema() -> dict[str, Any]:
                 "pdf_name": "可选；默认 notes.pdf",
             },
             "bricks": "可选；知识砖数组，或含 bricks 数组的对象",
+            "questions": "可选；题库数组（启用 Study Pack 插件后写入 "
+                         "bank/question_bank.json 并重建索引）",
             "metadata": "可选；原样写入 metadata.json 的附加元数据",
         },
         "response": {
@@ -225,7 +254,8 @@ def _ensure_course(workspace: Workspace, *, slug: str, display_name: str,
 
 
 def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None,
+                  registry: PluginRegistry | None = None) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise BundleError("请求体必须是 JSON 对象。")
     schema_version = str(payload.get("schema_version") or SCHEMA_VERSION)
@@ -281,16 +311,11 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
             f"导入 {import_id} 已存在；如需覆盖请设置 overwrite=true。")
     import_dir.mkdir(parents=True, exist_ok=True)
 
-    files: list[dict[str, Any]] = []
-
-    def write_file(relative: str, data: bytes) -> None:
-        target = import_dir / relative
-        _atomic_write_bytes(target, data)
-        files.append({
-            "path": relative.replace("\\", "/"),
-            "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(),
-        })
+    ctx = ImportContext(
+        workspace=workspace, payload=payload, import_id=import_id,
+        import_dir=import_dir, slug=slug, session_id=session_id,
+        overwrite=overwrite, now=now)
+    write_file = ctx.write_file
 
     notes = payload.get("notes")
     notes = dict(notes) if isinstance(notes, Mapping) else {}
@@ -310,18 +335,55 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
             pdf_name += ".pdf"
         write_file(f"notes/{pdf_name}", pdf_bytes)
 
-    bricks_doc, lecture_stem = _normalize_bricks(payload.get("bricks"),
-                                                 session_id)
-    if bricks_doc is not None:
-        brick_name = _safe_filename(f"{lecture_stem}.bricks.json",
-                                    fallback="imported.bricks.json")
-        if not brick_name.endswith(".bricks.json"):
-            brick_name += ".bricks.json"
-        write_file(f"bricks/{brick_name}", json.dumps(
-            bricks_doc, ensure_ascii=False, indent=2).encode("utf-8") + b"\n")
+    registry = registry or PluginRegistry(workspace.root)
+    hook_table = registry.import_hooks()
+    hook_order = [hook_id for hook_id in ("bricks", "questions")
+                  if hook_id in payload or hook_id in hook_table]
+    hook_order += [hook_id for hook_id in hook_table
+                   if hook_id not in hook_order and hook_id in payload]
+    hook_summaries: dict[str, dict[str, Any]] = {}
+    hook_warnings: list[str] = []
+    for hook_id in hook_order:
+        if hook_id not in payload:
+            continue
+        hook = hook_table.get(hook_id)
+        if hook is None:
+            if hook_id == "bricks":
+                # 插件未启用时的契约兜底：知识砖仍只存档，不并入复习状态。
+                bricks_doc, fallback_stem = _normalize_bricks(
+                    payload.get("bricks"), session_id)
+                if bricks_doc is not None:
+                    brick_name = _safe_filename(
+                        f"{fallback_stem}.bricks.json",
+                        fallback="imported.bricks.json")
+                    if not brick_name.endswith(".bricks.json"):
+                        brick_name += ".bricks.json"
+                    write_file(f"bricks/{brick_name}", json.dumps(
+                        bricks_doc, ensure_ascii=False, indent=2
+                    ).encode("utf-8") + b"\n")
+                    hook_summaries["bricks"] = {
+                        "count": len(bricks_doc.get("bricks") or []),
+                        "lecture_stem": fallback_stem,
+                    }
+            else:
+                hook_warnings.append(
+                    "questions 未写入：启用 Study Pack 插件后由题库导入钩子处理。")
+            continue
+        try:
+            result = hook(ctx) or {}
+        except BundleError:
+            raise
+        except (ValueError, ContractError) as exc:
+            raise BundleError(str(exc)) from None
+        summary = result.get("summary") if isinstance(result, dict) else None
+        hook_summaries[hook_id] = summary if isinstance(summary, dict) else {}
+        if isinstance(result, dict):
+            hook_warnings.extend(str(item) for item in
+                                 result.get("warnings") or [])
 
     metadata = payload.get("metadata")
     metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+    bricks_summary = hook_summaries.get("bricks") or {}
     record = {
         "schema_version": SCHEMA_VERSION,
         "import_id": import_id,
@@ -338,20 +400,24 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         "metadata": metadata,
         "notes": {"markdown": bool(markdown), "tex": bool(tex),
                   "pdf": pdf_name},
-        "bricks": {"count": len(bricks_doc.get("bricks") or [])
-                   if bricks_doc else 0,
-                   "lecture_stem": lecture_stem},
-        "files": files,
+        "bricks": {"count": int(bricks_summary.get("count") or 0),
+                   "lecture_stem": str(bricks_summary.get("lecture_stem")
+                                       or "")},
+        "files": ctx.files,
     }
+    if "questions" in hook_summaries:
+        record["questions"] = dict(hook_summaries["questions"])
     atomic_write_text(import_dir / "metadata.json",
                       json.dumps(record, ensure_ascii=False, indent=2) + "\n")
 
     course_created = _ensure_course(
         workspace, slug=slug, display_name=display_name, domain=domain,
         prefix=prefix, semester=semester)
-    warnings = []
-    if not markdown and not pdf_bytes and bricks_doc is None:
-        warnings.append("导入包未包含 Markdown / PDF / 知识砖，仅写入元数据。")
+    warnings = list(hook_warnings)
+    if not markdown and not pdf_bytes and "bricks" not in hook_summaries \
+            and "questions" not in hook_summaries:
+        warnings.append(
+            "导入包未包含 Markdown / PDF / 知识砖 / 题库，仅写入元数据。")
 
     preview: dict[str, str] = {}
     if pdf_name:
@@ -368,7 +434,7 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         "course_slug": slug,
         "course_created": course_created,
         "overwritten": existing,
-        "files": files,
+        "files": ctx.files,
         "preview": preview,
         "warnings": warnings,
     }

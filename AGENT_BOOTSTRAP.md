@@ -40,7 +40,18 @@
 13. **标准导入边界**：`POST /api/v1/import/bundle` 只写
     `courses/<slug>/imports/<import_id>/`；课程不存在时自动注册只读
     `imported-bundles` 源；知识砖只存档，禁止自动合并进 `bricks/` 或
-    `mastery.json`，避免污染复习状态。
+    `mastery.json`，避免污染复习状态；`questions` 由插件导入钩子写入题库。
+14. **微内核边界**：宿主固定「概览 / 空间与资料 / 事务与监控」三个标签；
+    学习与考试的实现、路由注册与前端脚本必须位于
+    `plugins/study_pack/`，`src/bricks`、`src/exam`、`src/compendium`
+    只是兼容转发层；插件启停状态只写 `<工作区>/state/plugins.json`，
+    停用绝不清删任何数据；插件未启用时不得暴露学习接口（返回 404）。
+15. **双模式验收**：任何改动必须分别验证「纯空工作区（Study Pack 关闭）」
+    与「含历史学习数据（自动启用）」两种形态；外部桥接脚本使用的
+    `/api/overview`、`/api/sprint`、`/api/recall`、`/api/board`、
+    `/api/action`、`/api/bot/command` 契约字段不得改变。
+16. **隐私字面量**：仓库内统一使用 `localhost`，禁止写入具体回环 IP
+    字面量；测试客户端如需回环地址应在运行时动态拼装。
 
 ## 3. 验证门禁（提交前必跑）
 
@@ -61,8 +72,12 @@ python tools/check_privacy.py --rules tools/privacy_patterns.ci.txt
 python -m src.web --data-dir <dir> --port 8765
 python -m src.gateway --data-dir <dir> --serve --port 8766
 
+# 插件中心 API（清单 / 热切换 / Note Studio 状态）
+curl -s http://localhost:8765/api/plugins
+curl -s -X POST http://localhost:8765/api/plugins/study_pack/toggle -d "{}"
+
 # 下游 Note Studio（另一个仓库，localhost:8768）
-# 工坊「新建 / 生成笔记」会打开它；推送走 /api/v1/import/bundle
+# 空间的「Note Studio」按钮会打开它；推送走 /api/v1/import/bundle
 
 # 初始化课程（可重复执行，幂等）
 python -m src.ingest init-course --data-dir <dir> --slug <slug> --name "<显示名>" \

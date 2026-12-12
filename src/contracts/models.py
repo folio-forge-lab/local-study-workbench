@@ -183,6 +183,8 @@ class CourseBinding:
     domain: str = ""
     prefix: str = ""
     semester: str = ""
+    # 通用“空间/项目”分类标签：life / project / work / study；空串表示通用。
+    category: str = ""
     sources: list[UpstreamSource] = field(default_factory=list)
     textbook: dict[str, Any] = field(default_factory=dict)
     exam: dict[str, Any] = field(default_factory=dict)
@@ -197,6 +199,7 @@ class CourseBinding:
             domain=_text(src.get("domain")).strip(),
             prefix=_text(src.get("prefix")).strip(),
             semester=_text(src.get("semester")).strip(),
+            category=_text(src.get("category") or src.get("space_type")).strip(),
             sources=[UpstreamSource.from_dict(item) for item in _list(src.get("sources"))
                      if isinstance(item, Mapping)],
             textbook=_dict(src.get("textbook")),
@@ -231,6 +234,7 @@ class CourseBinding:
             "domain": self.domain,
             "prefix": self.prefix,
             "semester": self.semester,
+            "category": self.category,
             "sources": [source.to_dict() for source in self.sources],
             "textbook": dict(self.textbook),
             "exam": dict(self.exam),
@@ -627,6 +631,8 @@ class DdlItem:
     timestamp: str = ""
     quote: str = ""
     category: str = ""
+    # 周期性琐事：daily / weekly / monthly；空串表示一次性待办。
+    repeat: str = ""
     inferred_due: bool | None = None
     early_lecture: bool | None = None
     source_notes: list[str] = field(default_factory=list)
@@ -659,6 +665,7 @@ class DdlItem:
             timestamp=_text(src.get("timestamp")),
             quote=_text(src.get("quote")),
             category=_text(src.get("category")),
+            repeat=_text(src.get("repeat")),
             inferred_due=_bool_or_none(src.get("inferred_due")),
             early_lecture=_bool_or_none(src.get("early_lecture")),
             source_notes=_str_list(src.get("source_notes")),
@@ -699,6 +706,7 @@ class DdlItem:
             "timestamp": self.timestamp,
             "quote": self.quote,
             "category": self.category,
+            "repeat": self.repeat,
             "inferred_due": self.inferred_due,
             "early_lecture": self.early_lecture,
             "source_notes": list(self.source_notes),

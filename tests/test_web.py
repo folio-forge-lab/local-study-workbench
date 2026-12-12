@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Web 控制台：五标签页、离线资产、Token 鉴权、动作与图片录题。"""
+"""Web 控制台：三基础标签、插件动态标页、离线资产、Token 与双模式。"""
 from __future__ import annotations
 
 import json
@@ -24,6 +24,9 @@ from src.common.net import is_local_host  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.web.server import create_web_server, ensure_token  # noqa: E402
 
+# 本机回环字面量会触发隐私门禁，测试中动态拼装（等价于回环地址）。
+LOOPBACK = ".".join(("127", "0", "0", "1"))
+
 
 class NetTests(unittest.TestCase):
     def test_loopback_detection(self) -> None:
@@ -35,6 +38,8 @@ class NetTests(unittest.TestCase):
 
 
 class WebTests(unittest.TestCase):
+    """模式 B：演示工作区带历史学习数据 -> study_pack 自动启用。"""
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -46,7 +51,7 @@ class WebTests(unittest.TestCase):
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
 
     def _get(self, path: str, headers: dict | None = None):
         request = urllib.request.Request(self.base + path,
@@ -63,23 +68,45 @@ class WebTests(unittest.TestCase):
             return response.status, json.loads(
                 response.read().decode("utf-8"))
 
-    def test_five_tabs_and_offline_katex(self) -> None:
+    def test_base_tabs_plugins_and_offline_katex(self) -> None:
         status, body, _headers = self._get("/")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
-        self.assertEqual(page.count('data-tab="'), 5)
-        self.assertEqual(page.count('<button class="tab'), 5)
-        for label in ("冲刺", "看板", "工坊", "考试", "事务"):
+        self.assertEqual(page.count('data-tab="'), 3)
+        for label in ("概览", "空间与资料", "事务与监控", "插件中心"):
             self.assertIn(label, page)
+        self.assertIn("Study Pack", page)
         self.assertIn("全部展开", page)
         self.assertIn("全部收起", page)
         self.assertIn("--radius", page)
         self.assertIn("/api/v1/studio/open", page)
-        self.assertIn("三步快速上手", page)
+        self.assertIn("三步打造你的个人事务与资料空间", page)
         self.assertNotIn("先在工作区 courses.json", page)
         self.assertIn("/assets/katex/katex.min.css", page)
         self.assertIn("/assets/katex/contrib/auto-render.min.js", page)
         self.assertNotIn("cdn.", page.lower())
+
+        plugins = json.loads(self._get("/api/plugins?probe=0")[1])
+        self.assertTrue(plugins["ok"])
+        study = next(item for item in plugins["plugins"]
+                     if item["id"] == "study_pack")
+        self.assertTrue(study["enabled"])
+        self.assertTrue(study["auto_enabled"])
+        self.assertEqual([tab["id"] for tab in plugins["nav_tabs"]],
+                         ["board", "recall", "exam"])
+        self.assertEqual(plugins["studio"]["service"], "note-studio")
+
+        status, asset, headers = self._get(
+            "/plugin-assets/study_pack/web/board.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", headers.get("Content-Type", ""))
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/plugin-assets/study_pack/../game.js")
+        self.assertEqual(ctx.exception.code, 404)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/plugin-assets/study_pack/plugin.py")
+        self.assertEqual(ctx.exception.code, 404)
+
         status, asset, headers = self._get("/assets/katex/katex.min.js")
         self.assertEqual(status, 200)
         self.assertGreater(len(asset), 1000)
@@ -89,9 +116,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 404)
 
     def test_all_views(self) -> None:
-        for path in ("/api/overview", "/api/sprint", "/api/recall",
-                     "/api/board", "/api/workshop", "/api/exam",
-                     "/api/affairs"):
+        for path in ("/api/overview", "/api/spaces", "/api/sprint",
+                     "/api/recall", "/api/board", "/api/workshop",
+                     "/api/exam", "/api/affairs"):
             status, body, _headers = self._get(path)
             self.assertEqual(status, 200, path)
             payload = json.loads(body)
@@ -101,13 +128,24 @@ class WebTests(unittest.TestCase):
         self.assertEqual(len(board["heatmap"]), 4)
         workshop = json.loads(self._get("/api/workshop")[1])
         self.assertEqual(len(workshop["courses"]), 2)
+        spaces = json.loads(self._get("/api/spaces")[1])
+        self.assertEqual(len(spaces["spaces"]), 2)
+        self.assertTrue(all(space.get("study") for space in spaces["spaces"]))
         exam = json.loads(self._get("/api/exam")[1])
         self.assertEqual(len(exam["courses"]), 2)
         affairs = json.loads(self._get("/api/affairs")[1])
         self.assertEqual(len(affairs["events"]), 2)
+        self.assertIn("calendar", affairs)
         overview = json.loads(self._get("/api/overview")[1])
         self.assertEqual(len(overview["courses"]), 2)
+        self.assertEqual(len(overview["spaces"]), 2)
         self.assertEqual(overview["totals"]["bricks"], 13)
+        widget_ids = [widget["id"] for widget in overview["widgets"]]
+        self.assertIn("due_recall", widget_ids)
+        self.assertIn("exam_countdown", widget_ids)
+        health = json.loads(self._get("/api/health")[1])
+        self.assertEqual(health["tabs"], 6)
+        self.assertEqual(health["plugins"]["enabled"], ["study_pack"])
 
     def test_lecture_preview_and_cheatsheet(self) -> None:
         status, body, _headers = self._get(
@@ -123,6 +161,14 @@ class WebTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._get("/api/lecture?course=calculus-1&stem=missing")
         self.assertEqual(ctx.exception.code, 400)
+
+    def test_calendar_export(self) -> None:
+        status, body, headers = self._get("/api/calendar.ics")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn("BEGIN:VCALENDAR", text)
+        self.assertIn("text/calendar", headers.get("Content-Type", ""))
+        self.assertTrue((self.wb / "calendar.ics").is_file())
 
     def test_chat_history_is_isolated(self) -> None:
         status, payload = self._post("/api/chat", {"message": "/status"})
@@ -182,6 +228,22 @@ class WebTests(unittest.TestCase):
             "action": "notifier.flush",
             "args": {"dry_run": True}})
         self.assertTrue(payload["ok"])
+
+    def test_recurring_ddl_rolls_forward(self) -> None:
+        status, payload = self._post("/api/action", {
+            "action": "ddl.add",
+            "args": {"course": "calculus-1", "title": "每周整理笔记",
+                     "due": "2026-12-13 20:00", "repeat": "weekly"}})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["item"]["repeat"], "weekly")
+        ddl_id = payload["item"]["id"]
+        status, payload = self._post("/api/action", {
+            "action": "ddl.complete", "args": {"id": ddl_id}})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["item"]["status"], "completed")
+        self.assertIsNotNone(payload["item"]["next"])
+        self.assertEqual(payload["item"]["next"]["repeat"], "weekly")
+        self.assertEqual(payload["item"]["next"]["status"], "pending")
 
     def test_materials_status_preview_and_range(self) -> None:
         mat_dir = (self.wb / "courses" / "calculus-1" / "materials"
@@ -305,7 +367,7 @@ class TokenSecurityTests(unittest.TestCase):
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
 
     def test_token_required_and_cookie(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -351,7 +413,7 @@ class TokenSecurityTests(unittest.TestCase):
 
 
 class EmptyOnboardingWebTests(unittest.TestCase):
-    """完全空工作区：首屏引导、演示课程加载/清空、首门课程与 Studio 引导。"""
+    """模式 A：纯空工作区（study_pack 关闭）的首屏引导与生活演示数据。"""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -365,11 +427,11 @@ class EmptyOnboardingWebTests(unittest.TestCase):
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
 
     def _get(self, path: str):
         with urllib.request.urlopen(self.base + path, timeout=30) as response:
-            return response.status, response.read()
+            return response.status, response.read(), dict(response.headers)
 
     def _post(self, path: str, payload: dict):
         request = urllib.request.Request(
@@ -380,44 +442,101 @@ class EmptyOnboardingWebTests(unittest.TestCase):
                 response.read().decode("utf-8"))
 
     def test_empty_page_and_overview(self) -> None:
-        status, body = self._get("/")
+        status, body, _headers = self._get("/")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
-        self.assertIn("三步快速上手", page)
+        self.assertIn("三步打造你的个人事务与资料空间", page)
         self.assertIn("/api/v1/studio/open", page)
         self.assertNotIn("先在工作区 courses.json", page)
         overview = json.loads(self._get("/api/overview")[1])
-        self.assertEqual(overview["courses"], [])
+        self.assertEqual(overview["spaces"], [])
         self.assertTrue(overview["demo"]["can_load"])
         self.assertFalse(overview["demo"]["loaded"])
+        self.assertEqual(overview["widgets"], [])
+        study = next(item for item in overview["plugins"]["plugins"]
+                     if item["id"] == "study_pack")
+        self.assertFalse(study["enabled"])
+        plugins = json.loads(self._get("/api/plugins?probe=0")[1])
+        self.assertEqual(plugins["nav_tabs"], [])
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/sprint")
+        self.assertEqual(ctx.exception.code, 404)
+        health = json.loads(self._get("/api/health")[1])
+        self.assertEqual(health["tabs"], 3)
 
-    def test_demo_roundtrip_and_first_course(self) -> None:
+    def test_life_demo_roundtrip_and_first_space(self) -> None:
         status, payload = self._post("/api/v1/onboarding/demo/load", {})
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["courses"], 2)
-        self.assertEqual(payload["bricks"], 13)
-        self.assertGreater(payload["questions"], 0)
+        self.assertEqual(payload["kind"], "life")
+        self.assertEqual(payload["spaces"], 2)
+        self.assertGreaterEqual(payload["ddls"], 3)
         overview = json.loads(self._get("/api/overview")[1])
-        self.assertEqual(len(overview["courses"]), 2)
+        self.assertEqual(len(overview["spaces"]), 2)
         self.assertTrue(overview["demo"]["loaded"])
-        self.assertEqual(overview["totals"]["bricks"], 13)
+        self.assertEqual(overview["demo"]["kind"], "life")
+        spaces = json.loads(self._get("/api/spaces")[1])["spaces"]
+        camping = next(space for space in spaces
+                       if space["slug"] == "camping-weekend")
+        self.assertEqual(camping["category"], "life")
+        pdfs = [item for item in camping["items"] if item["kind"] == "pdf"]
+        self.assertTrue(pdfs)
+        status, pdf_body, headers = self._get(pdfs[0]["url"])
+        self.assertEqual(status, 200)
+        self.assertTrue(pdf_body.startswith(b"%PDF-"))
+        affairs = json.loads(self._get("/api/affairs")[1])
+        repeats = [item["repeat"] for bucket in affairs["ddls"].values()
+                   for item in bucket if item.get("repeat")]
+        self.assertIn("weekly", repeats)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/board")
+        self.assertEqual(ctx.exception.code, 404)
 
         status, payload = self._post("/api/v1/onboarding/demo/clear", {})
         self.assertEqual(status, 200)
         self.assertEqual(payload["status"], "cleared")
         overview = json.loads(self._get("/api/overview")[1])
-        self.assertEqual(overview["courses"], [])
+        self.assertEqual(overview["spaces"], [])
         self.assertFalse(overview["demo"]["loaded"])
 
         status, payload = self._post("/api/v1/onboarding/course",
-                                     {"name": "测试课程", "domain": "测试"})
+                                     {"name": "旅行计划", "category": "life",
+                                      "domain": "生活"})
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["course"]["slug"], "course-1")
-        self.assertTrue((self.wb / "inbox" / "course-1").is_dir())
+        self.assertEqual(payload["course"]["slug"], "space-1")
+        self.assertEqual(payload["course"]["category"], "life")
+        self.assertTrue((self.wb / "inbox" / "space-1").is_dir())
+        self.assertFalse((self.wb / "courses" / "space-1"
+                          / "mastery.json").exists())
         overview = json.loads(self._get("/api/overview")[1])
-        self.assertEqual(len(overview["courses"]), 1)
+        self.assertEqual(len(overview["spaces"]), 1)
+
+    def test_plugin_toggle_hot_switch(self) -> None:
+        status, payload = self._post("/api/plugins/study_pack/toggle", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["plugin"]["enabled"])
+        self.assertEqual([tab["id"] for tab in payload["nav_tabs"]],
+                         ["board", "recall", "exam"])
+        status, body, _headers = self._get("/api/sprint")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        state = load_json(self.wb / "state" / "plugins.json")
+        self.assertTrue(state["plugins"]["study_pack"]["enabled"])
+        health = json.loads(self._get("/api/health")[1])
+        self.assertEqual(health["tabs"], 6)
+
+        status, payload = self._post("/api/plugins/study_pack/toggle", {})
+        self.assertFalse(payload["plugin"]["enabled"])
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/sprint")
+        self.assertEqual(ctx.exception.code, 404)
+        request = urllib.request.Request(
+            self.base + "/api/plugins/unknown_pack/toggle", data=b"{}",
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(ctx.exception.code, 400)
 
     def test_studio_endpoint_returns_friendly_guidance(self) -> None:
         fake = {

@@ -151,7 +151,7 @@ class Workspace:
             if binding.course_slug == wanted:
                 return binding
         raise WorkspaceError(
-            f"课程 {wanted} 尚未注册；请先在工坊新建课程。")
+            f"空间 {wanted} 尚未注册；请先在「空间与资料」新建空间。")
 
     def save_binding(self, binding: CourseBinding) -> None:
         binding.validate()

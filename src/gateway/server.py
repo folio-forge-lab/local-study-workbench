@@ -9,12 +9,14 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from ..common.atomic import atomic_write_text
 from ..common.net import is_local_host
 from ..common.studio import open_studio
 from ..common.workspace import Workspace
 from ..contracts.models import ContractError
+from ..plugins import PluginRegistry
 from .imports import (
     MAX_IMPORT_BYTES,
     BundleConflict,
@@ -109,8 +111,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return bool(supplied) and secrets.compare_digest(supplied, token)
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        parsed = urlsplit(self.path)
+        path = parsed.path
         if path == "/health":
+            data_dir = getattr(self.server, "data_dir", None)
+            plugins: list[str] = []
+            if data_dir is not None:
+                plugins = [manifest.plugin_id for manifest in
+                           PluginRegistry(data_dir).enabled_manifests()]
             self._send_json({
                 "ok": True,
                 "service": "folioforge-gateway",
@@ -118,6 +126,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "command": COMMAND_PATH,
                 "import": IMPORT_PATH,
                 "studio": STUDIO_PATH,
+                "plugins": plugins,
             })
             return
         if path == "/api/v1/import/schema":
@@ -129,6 +138,43 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(import_schema())
             return
+        if path == "/api/plugins":
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False, "plugins": []}, status=503)
+                return
+            payload = PluginRegistry(data_dir).describe()
+            payload["ok"] = True
+            self._send_json(payload)
+            return
+        data_dir = getattr(self.server, "data_dir", None)
+        if data_dir is not None:
+            registry = PluginRegistry(data_dir)
+            handler = registry.find_route("GET", path)
+            if handler is not None:
+                if not self._authorized():
+                    self._send_json({"ok": False,
+                                     "error": {"code": "unauthorized",
+                                               "message":
+                                                   "Bearer Token 校验失败"}},
+                                    status=401)
+                    return
+                try:
+                    workspace = Workspace.open(data_dir)
+                    query = parse_qs(parsed.query or "")
+                    self._send_json(handler(workspace, None, query))
+                except (ContractError, ValueError, OSError, RuntimeError) as exc:
+                    self._send_json({"ok": False,
+                                     "error": {"code": "request_failed",
+                                               "message": str(exc)}},
+                                    status=400)
+                return
         self._send_json({"ok": False, "error": "Not Found"}, status=404)
 
     def do_POST(self):
@@ -220,6 +266,7 @@ def create_server(data_dir: str | Path, *, host: str = "localhost",
                   router: CommandRouter | None = None) -> GatewayServer:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
+    PluginRegistry(workspace.root).bootstrap()
     if router is not None:
         factory = lambda: router  # noqa: E731
     else:

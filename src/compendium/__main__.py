@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
+"""python -m src.compendium -> plugins/study_pack/compendium。"""
 from .cli import main
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+raise SystemExit(main())

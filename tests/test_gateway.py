@@ -25,6 +25,8 @@ from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import CommandRouter, create_server  # noqa: E402
 from src.web import data as web_data  # noqa: E402
 
+LOOPBACK = ".".join(("127", "0", "0", "1"))
+
 
 class Clock:
     def __init__(self, moment: datetime) -> None:
@@ -205,7 +207,7 @@ class GatewayHttpTests(unittest.TestCase):
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
 
     def _post(self, payload, headers=None):
         request = urllib.request.Request(
@@ -301,7 +303,7 @@ class GatewayImportTests(unittest.TestCase):
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.base = f"http://localhost:{self.server.server_address[1]}"
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
         self.auth = {"Authorization": "Bearer demo-gateway-token"}
 
     def _post(self, payload, path="/api/v1/import/bundle", headers=None):

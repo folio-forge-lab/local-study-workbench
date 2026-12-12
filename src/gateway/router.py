@@ -40,6 +40,7 @@ from ..planner import (
     list_ddls,
     update_ddl,
 )
+from ..plugins import PluginRegistry
 
 CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok"}
 CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了"}
@@ -48,6 +49,18 @@ WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
 READ_ACTIONS = {"status", "today", "brick_search", "brick_detail",
                 "ddl_list", "mock_paper", "mock_hint", "help"}
 ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
+STUDY_ACTIONS = {"brick_search", "brick_detail", "brick_mark",
+                 "mock_paper", "mock_hint"}
+
+BASE_HELP_TEXT = """FolioForge 指令帮助
+/status                         工作区总览
+/today                          今日待办 + 24h 内 DDL
+/ddl [list] [pending|overdue|24h|7d|all]  DDL 列表
+/ddl add <空间> <截止> <标题…>    新增 DDL
+/ddl update <id> 字段=值 …        更新 DDL
+/ddl done <id>                   标记完成
+/ddl delete <id>                 删除 DDL
+/help                           显示本帮助"""
 
 HELP_TEXT = """FolioForge 指令帮助
 /status                         工作区总览
@@ -64,6 +77,13 @@ HELP_TEXT = """FolioForge 指令帮助
 /ddl done <id>                   标记完成
 /ddl delete <id>                 删除 DDL
 /help                           显示本帮助"""
+
+PLUGIN_DISABLED_MESSAGE = (
+    "学习插件（Study Pack）未启用：请在 Web 右上角「插件中心」启用后重试。")
+
+
+def _help_text(study_enabled: bool) -> str:
+    return HELP_TEXT if study_enabled else BASE_HELP_TEXT
 
 NL_SYSTEM = (
     "你是 FolioForge 本地复习工作台的指令解析器。只输出 JSON："
@@ -103,11 +123,17 @@ def _read_json(path: Path, default: Any) -> Any:
 class CommandRouter:
     def __init__(self, workspace: Workspace, *, llm=None,
                  now_provider: Callable[[], datetime] | None = None,
-                 confirmation_ttl_sec: int = 60) -> None:
+                 confirmation_ttl_sec: int = 60,
+                 registry: PluginRegistry | None = None) -> None:
         self.workspace = workspace
+        self.registry = registry or PluginRegistry(workspace.root)
+        self.study_enabled = self.registry.enabled("study_pack")
         self.llm = resolve_llm(workspace) if llm is None else llm
         self.now_provider = now_provider or _now_default
         self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
+
+    def help_text(self) -> str:
+        return _help_text(self.study_enabled)
 
     # ------------------------------------------------------------------ 入口 ----
     def handle(self, payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -136,7 +162,7 @@ class CommandRouter:
             return self._response(
                 True, raw,
                 "当前未启用自然语言解析（workspace.json 的 llm.enabled=false）。\n"
-                "可直接使用以下斜杠指令：\n" + HELP_TEXT,
+                "可直接使用以下斜杠指令：\n" + self.help_text(),
                 {"handled": False, "guidance": True}, request_id=request_id)
 
         return self._natural_language(raw, request_id)
@@ -173,7 +199,8 @@ class CommandRouter:
         rest = parts[1:]
         try:
             if name in ("help", "h", "?"):
-                return self._response(True, text, HELP_TEXT, {"help": True},
+                return self._response(True, text, self.help_text(),
+                                      {"help": True},
                                       request_id=request_id)
             if name == "status":
                 return self._pack("status", self._execute("status", {}),
@@ -182,13 +209,17 @@ class CommandRouter:
                 return self._pack("today", self._execute("today", {}),
                                   text, request_id)
             if name == "brick":
+                if not self.study_enabled:
+                    return self._plugin_disabled(text, request_id)
                 return self._slash_brick(rest, text, request_id)
             if name == "mock":
+                if not self.study_enabled:
+                    return self._plugin_disabled(text, request_id)
                 return self._slash_mock(rest, text, request_id)
             if name == "ddl":
                 return self._slash_ddl(rest, text, request_id)
             return self._response(
-                False, text, f"未知指令：/{name}\n" + HELP_TEXT,
+                False, text, f"未知指令：/{name}\n" + self.help_text(),
                 {"code": "unknown_command"},
                 error={"code": "unknown_command", "message": name},
                 request_id=request_id)
@@ -198,6 +229,15 @@ class CommandRouter:
                 False, text, f"指令失败：{exc}", {"code": "command_failed"},
                 error={"code": "command_failed", "message": str(exc)},
                 request_id=request_id)
+
+    def _plugin_disabled(self, text: str,
+                         request_id: str = "") -> dict[str, Any]:
+        return self._response(
+            False, text, PLUGIN_DISABLED_MESSAGE,
+            {"code": "plugin_disabled"},
+            error={"code": "plugin_disabled",
+                   "message": PLUGIN_DISABLED_MESSAGE},
+            request_id=request_id)
 
     def _pack(self, action: str, outcome: tuple, command: str,
               request_id: str) -> dict[str, Any]:
@@ -316,6 +356,11 @@ class CommandRouter:
                 return self._status()
             if action == "today":
                 return self._today()
+            if action in STUDY_ACTIONS and not self.study_enabled:
+                return False, PLUGIN_DISABLED_MESSAGE, {
+                    "code": "plugin_disabled"}, {
+                    "code": "plugin_disabled",
+                    "message": PLUGIN_DISABLED_MESSAGE}
             if action == "brick_search":
                 return self._brick_search(args)
             if action == "brick_detail":
@@ -339,7 +384,7 @@ class CommandRouter:
             if action == "queue_notify":
                 return self._queue_notify(args)
             if action == "help":
-                return True, HELP_TEXT, {"help": True}, None
+                return True, self.help_text(), {"help": True}, None
         except (WorkspaceError, BricksError, PlannerError, ContractError,
                 ExamError, NotifierError, ValueError, OSError) as exc:
             return False, f"操作失败：{exc}", {"code": "action_failed"}, {
@@ -348,6 +393,52 @@ class CommandRouter:
             "code": "unsupported_action", "message": action}
 
     def _status(self) -> tuple[bool, str, dict[str, Any], None]:
+        if not self.study_enabled:
+            return self._status_base()
+        return self._status_study()
+
+    def _status_base(self) -> tuple[bool, str, dict[str, Any], None]:
+        now = self.now_provider()
+        buckets = bucketize(self.workspace.root / "ddls.json", now)
+        queue = load_queue(self.workspace.root)["items"]
+        events_path = self.workspace.root / "watch_events.json"
+        events_count = 0
+        if events_path.is_file():
+            try:
+                events_count = len(load_watch_events(events_path))
+            except ContractError:
+                events_count = 0
+        notify = {
+            "queued": sum(1 for item in queue if item.get("status") == "queued"),
+            "pending": sum(1 for item in queue if item.get("status") == "pending"),
+            "sent": sum(1 for item in queue if item.get("status") == "sent"),
+        }
+        spaces = [{
+            "slug": binding.course_slug,
+            "name": binding.display_name or binding.course_slug,
+            "category": binding.category or "",
+        } for binding in self.workspace.courses]
+        result = {
+            "spaces": spaces,
+            "ddls": {
+                "overdue": len(buckets["overdue"]),
+                "within_24h": len(buckets["within_24h"]),
+                "within_7d": len(buckets["within_7d"]),
+            },
+            "events": events_count,
+            "notify": notify,
+        }
+        message = "\n".join([
+            "FolioForge 状态",
+            f"- 空间：{len(spaces)} 个",
+            f"- DDL：逾期 {len(buckets['overdue'])} / 24h 内 "
+            f"{len(buckets['within_24h'])} / 7 天内 {len(buckets['within_7d'])}",
+            f"- 通知队列：待发 {notify['queued']} / 待确认 {notify['pending']}",
+            f"- 监控事件：{events_count} 条",
+        ])
+        return True, message, result, None
+
+    def _status_study(self) -> tuple[bool, str, dict[str, Any], None]:
         now = self.now_provider()
         courses = []
         totals = {"bricks": 0, "red": 0, "yellow": 0, "green": 0,
@@ -402,6 +493,36 @@ class CommandRouter:
         return True, message, result, None
 
     def _today(self) -> tuple[bool, str, dict[str, Any], None]:
+        if not self.study_enabled:
+            return self._today_base()
+        return self._today_study()
+
+    def _today_base(self) -> tuple[bool, str, dict[str, Any], None]:
+        now = self.now_provider()
+        buckets = bucketize(self.workspace.root / "ddls.json", now)
+        soon = buckets["overdue"] + buckets["within_24h"]
+        spaces = [{
+            "slug": binding.course_slug,
+            "name": binding.display_name or binding.course_slug,
+            "category": binding.category or "",
+        } for binding in self.workspace.courses]
+        lines = ["今日待办"]
+        if soon:
+            for item in soon[:8]:
+                lines.append(f"- #{item.get('id')} {item.get('title')} · "
+                             f"{item.get('due')}")
+        else:
+            lines.append("- 今天没有逾期或 24h 内到期的待办。")
+        if spaces:
+            lines.append("活跃空间：" + "、".join(
+                space["name"] for space in spaces[:6]))
+        return True, "\n".join(lines), {
+            "spaces": spaces,
+            "ddls": {"overdue": len(buckets["overdue"]),
+                     "within_24h": len(buckets["within_24h"])},
+        }, None
+
+    def _today_study(self) -> tuple[bool, str, dict[str, Any], None]:
         now = self.now_provider()
         courses = []
         lines = ["今日冲刺"]
@@ -595,6 +716,7 @@ class CommandRouter:
             place=str(args.get("place") or ""),
             link=str(args.get("link") or ""),
             note=str(args.get("note") or ""),
+            repeat=str(args.get("repeat") or ""),
             source_label=str(args.get("source_label") or "gateway"))
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {item['due']}", {
             "item": item}, None
@@ -604,7 +726,7 @@ class CommandRouter:
         ddl_id = args.get("id")
         fields = {key: args[key] for key in (
             "course", "title", "due", "status", "kind", "place", "link",
-            "note", "source_label", "time_precision")
+            "note", "source_label", "time_precision", "repeat")
             if key in args and args[key] is not None}
         if not fields:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
@@ -656,7 +778,7 @@ class CommandRouter:
         except Exception as exc:  # noqa: BLE001 - LLM 故障降级
             return self._response(
                 True, text,
-                "自然语言解析不可用，已回退到斜杠指令：\n" + HELP_TEXT,
+                "自然语言解析不可用，已回退到斜杠指令：\n" + self.help_text(),
                 {"handled": False, "llm_error": type(exc).__name__},
                 request_id=request_id)
         action = str(data.get("action") or "none").strip().lower()
@@ -665,9 +787,11 @@ class CommandRouter:
         if action in ("none", "") or action not in ALL_ACTIONS:
             return self._response(
                 True, text,
-                (reply + "\n\n" if reply else "") + HELP_TEXT,
+                (reply + "\n\n" if reply else "") + self.help_text(),
                 {"handled": False, "intent": action},
                 request_id=request_id)
+        if action in STUDY_ACTIONS and not self.study_enabled:
+            return self._plugin_disabled(text, request_id)
         if action in READ_ACTIONS:
             outcome = self._execute(action, args)
             response = self._pack(action, outcome, text, request_id)

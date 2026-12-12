@@ -1,10 +1,11 @@
-# 数据契约（v1.3）
+# 数据契约（v1.6）
 
-本文件是 FolioForge 复习工作台的**唯一事实来源**。所有生成器、消费端与
-第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
+本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
+消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
 
 - 契约版本：`schema_version = "1.0"`（各 JSON 文件顶层字段）
-- 对应实现：`src/contracts/models.py`、`src/common/workspace.py`、`src/ingest/`
+- 对应实现：`src/contracts/models.py`、`src/common/workspace.py`、
+  `src/plugins/`（微内核）、`plugins/study_pack/`（学习插件）
 - 可运行样例：`examples/demo_workspace/`（全部为虚构数据）
 
 ---
@@ -66,6 +67,7 @@
 ├─ briefs/                         晨间简报快照
 │  └─ morning_brief_<YYYY-MM-DD>.{md,txt,html}
 ├─ state/                          运行期状态（不入库）
+│  ├─ plugins.json                 插件启停状态与首次迁移记录
 │  ├─ watch_state.json             监控轮询/去重状态
 │  ├─ notify_pending_confirm.json  待确认通知记录
 │  ├─ calendar_sync.json           Gist 同步内容指纹
@@ -170,7 +172,7 @@
 }
 ```
 
-### 2.2 `courses.json`
+### 2.2 `courses.json`（空间 / 项目）
 
 ```json
 {
@@ -183,6 +185,7 @@
       "domain": "math",
       "prefix": "CALC",
       "semester": "2026-fall",
+      "category": "study",
       "sources": [
         {
           "source_id": "calc-lecture",
@@ -218,7 +221,8 @@
 | `display_name` | str | 建议 | 展示名（虚构名） |
 | `domain` | str | — | 学科域，如 `math` / `cs` |
 | `prefix` | str | — | 默认笔记前缀；缺省为 slug 大写 |
-| `semester` | str | — | 学期标识，如 `2026-fall` |
+| `semester` | str | — | 阶段标识，如 `2026-fall` |
+| `category` | str | — | 空间分类：`life` / `project` / `work` / `study`；空串为通用 |
 | `sources` | list | ✔（≥1 个启用） | 上游讲义源列表 |
 | `textbook` | obj | — | `{title, page_offset}`；`page_offset` 为整数 |
 | `exam` | obj | — | `{date, kind}` |
@@ -843,6 +847,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
     "due": "2026-09-28 23:59",
     "status": "pending",
     "time_precision": "exact",
+    "repeat": "",
     "source_label": "demo site 09-21",
     "due_confirmed": true,
     "confirmed_at": "2026-09-21 09:10"
@@ -859,6 +864,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
 | `status` | str | `pending` / `completed` / `dropped` / `cancelled` / `archived` |
 | `completed_at` / `completed_by` | str | 完成时间 / `manual`、`auto-sweep` 等 |
 | `time_precision` | str | `exact` / `date_only` / `""` |
+| `repeat` | str | `daily` / `weekly` / `monthly`；空串为一次性待办 |
 | `source_label` / `source` | str | 来源标签（邮件、网页通知、录播…） |
 | `kind` | str | `homework` / `event` / …（自由字符串） |
 | `place` | str | 地点（考试/活动） |
@@ -1072,7 +1078,7 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 | `planner brief` | `briefs/morning_brief_<date>.{md,txt,html}`（见 4.5） |
 | `notifier flush` | 更新 `notify_queue.json` 状态与 `sent_at/attempts`（见 4.4） |
 | `gateway --serve` | `POST /api/bot/command`（见 6.1） |
-| `web` | 五标签页控制台、聊天历史与动作触发（见 6.2） |
+| `web` | 三基础标签 + 插件动态标签控制台、聊天历史与动作触发（见 6.2） |
 
 ---
 
@@ -1185,12 +1191,17 @@ python -m src.web --data-dir <dir> --port 8765 --lan     # 局域网 + 强制 To
 python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
 ```
 
-- **五个标签页**：`冲刺`（今日冲刺与间隔记忆）、
-  `看板`（砖块看板与热力图）、`工坊`（速查表、默认折叠的单讲笔记、
-  按类型/年份折叠的课程资料）、`考试`（在线笔试 / OJ 限时 + 3 级渐进提示）、
-  `事务`（DDL 完整详情、关联资料与监控事件）；
+- **基础三标签页**：`概览`（今日待办倒计时、活跃空间、监控提醒、插件卡片）、
+  `空间与资料`（生活 / 项目 / 工作 / 学习空间、资料手风琴、PDF / Markdown
+  内嵌预览、Note Studio 唤醒）、`事务与监控`（DDL 与周期性琐事、网页监控、
+  通知队列、`.ics` 日历导出）；
+- **插件动态标签**：`GET /api/plugins` 返回已启用插件的 `nav_tabs`，
+  页面运行时注入（Study Pack 启用后出现 `看板` / `复习` / `考试`），
+  渲染脚本从 `/plugin-assets/<plugin_id>/<path>` 加载；
+- 右上角 **插件中心**：一键启停插件、展示 Note Studio（外部插件，
+  `localhost:8768`）连接状态；
 - 统一 Design Tokens（圆角、阴影层级、字重、语义色徽章）；窄屏单列、
-  导航横向滚动不折行；深链 `/#workshop` 等可直接定位；
+  导航横向滚动不折行；深链 `/#spaces` 等可直接定位；
 - 公式渲染复用仓库内 vendored KaTeX（`src/web/assets/katex/`），
   完全离线，不依赖任何 CDN；
 - 默认 `localhost` 无需 Token；`--lan` 监听 `0.0.0.0` 并强制校验
@@ -1198,41 +1209,57 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   `X-Web-Token` 或 Cookie `folioforge_token` 提供（首次带 `?token=` 访问
   页面会自动写入 Cookie）。
 
-HTTP API：
+HTTP API（宿主）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/overview` | 课程 / 砖块 / DDL / 通知 / 事件总览 |
-| GET | `/api/sprint` | 各课程每日冲刺清单 |
-| GET | `/api/recall` | 到期 / 未来 7 天复习砖块 |
-| GET | `/api/board` | 砖块列表与逐讲热力图 |
-| GET | `/api/workshop` | 速查表产物、讲次与合订本清单 |
-| GET | `/api/exam` | 题库统计与最近试卷 |
-| GET | `/api/affairs` | DDL 分档、监控事件与通知队列 |
-| GET | `/api/lecture?course=&stem=` | 只读讲义 Markdown |
-| GET | `/api/cheatsheet?course=` | 速查表 Markdown |
-| GET | `/api/materials?course=` | 课程资料（类型/年份/状态/预览 URL） |
+| GET | `/api/health` | 服务名、Token 状态、当前动态标签数、已启用插件 |
+| GET | `/api/plugins` | 插件清单、启停状态、导航标签、概览卡片与 Note Studio 状态（`?probe=0` 跳过探测） |
+| POST | `/api/plugins/<id>/toggle` | 热启用 / 停用插件（立即影响导航、接口与概览卡片） |
+| GET | `/api/overview` | 空间 / 资料 / DDL / 通知 / 事件总览 + 已启用插件的概览卡片 |
+| GET | `/api/spaces` | 空间列表：分类、资料、笔记、学习插件扩展（速查表 / 合订本） |
+| GET | `/api/materials?course=` | 旧版资料视图（字段与 v1.5 一致） |
+| GET | `/api/affairs` | DDL 分档、监控事件、通知队列与日历导出入口 |
+| GET | `/api/lecture?course=&stem=` | 只读笔记 Markdown |
 | GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
+| GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
 | GET / POST | `/api/chat` | 隔离问答（GET 读历史，POST `{message}`） |
-| POST | `/api/action` | 控制台动作 `{action, args}`（白名单） |
-| POST | `/api/ingest/wrong-image` | 图片/文本错题入库 |
-| POST | `/api/v1/studio/open` | 探测并静默唤醒 Note Studio；`ready=false` 时返回友好引导 |
-| POST | `/api/v1/onboarding/demo/load` | 空库加载内置演示课程（虚构样例） |
-| POST | `/api/v1/onboarding/demo/clear` | 清空演示课程与演示数据，保留用户后建内容 |
-| POST | `/api/v1/onboarding/course` | 创建首门课程 `{name, slug?, domain?}`，自动绑定 `inbox/<slug>` |
+| POST | `/api/action` | 控制台动作 `{action, args}`（宿主 + 已启用插件） |
+| POST | `/api/v1/studio/open` | 探测并静默唤醒 Note Studio |
+| POST | `/api/v1/onboarding/demo/load` | 加载内置演示数据（`{"kind": "life"\\|"study"}`，缺省按插件状态选择） |
+| POST | `/api/v1/onboarding/demo/clear` | 清空演示空间与演示数据，保留用户后建内容 |
+| POST | `/api/v1/onboarding/course` | 创建首个空间 `{name, slug?, category?, domain?}` |
 
-`GET /api/overview` 额外返回 `demo` 字段：
+插件专属接口（仅在启用对应插件时注册，未启用返回 404）：
+
+| 方法 | 路径 | 插件 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/sprint` | study_pack | 各空间每日冲刺清单 |
+| GET | `/api/recall` | study_pack | 到期 / 未来 7 天复习砖块 |
+| GET | `/api/board` | study_pack | 砖块列表与逐讲热力图 |
+| GET | `/api/exam` | study_pack | 题库统计与最近试卷 |
+| GET | `/api/workshop` | study_pack | 速查表产物、讲次与合订本清单（旧版兼容） |
+| GET | `/api/cheatsheet?course=` | study_pack | 速查表 Markdown |
+| POST | `/api/ingest/wrong-image` | study_pack | 图片 / 文本错题入库 |
+
+`GET /api/overview` 额外返回 `demo`、`plugins` 与 `widgets` 字段：
 
 ```json
 {
   "demo": {
-    "loaded": false,
-    "can_load": true,
-    "can_clear": false,
-    "slugs": [],
-    "loaded_at": "",
-    "present": []
-  }
+    "loaded": false, "kind": "",
+    "can_load": true, "can_clear": false,
+    "slugs": [], "loaded_at": "", "present": []
+  },
+  "plugins": { "plugins": [], "nav_tabs": [], "widgets": [] },
+  "widgets": [
+    {
+      "id": "due_recall", "title": "到期复习", "tab": "recall",
+      "plugin_id": "study_pack",
+      "stats": [{"label": "到期 / 薄弱", "value": 5}],
+      "items": [{"title": "…", "meta": "…", "status": "red"}]
+    }
+  ]
 }
 ```
 
@@ -1243,17 +1270,20 @@ HTTP API：
   与安装/改用 PDF·Markdown 的友好提示；不向页面暴露本机绝对路径。
   可用 `FOLIOFORGE_STUDIO_HOME` 覆盖同级目录（测试/非标准安装）。
   网关（`localhost:8766`）同样提供该路径，鉴权与 `/api/bot/command` 一致。
-- 演示课程只允许在空库加载；加载记录写入 `state/demo_workspace.json`，
-  清空时只移除该记录中的演示课程、演示 DDL/事件/规则与 `_demo_upstream`，
-  用户后建的课程和待办保留。
+- 演示数据只允许在空库加载；`kind=life` 现场生成两个虚构生活 / 项目空间
+  （不写任何学习产物），`kind=study` 沿用 `examples/demo_workspace`。
+  加载记录写入 `state/demo_workspace.json`，清空时只移除该记录中的演示
+  空间、演示 DDL/事件/规则与 `_demo_upstream`，用户后建内容保留。
 
 资料根 `root` 仅允许：`materials`、`cheatsheets`、`imports`、`upstream`
 （`upstream` 必须带已绑定的 `source`）；路径会做 resolve + relative_to 收敛，
 拒绝目录穿越；单文件上限 256MB。
 
-控制台动作白名单：`bricks.build`、`bricks.review`、`compendium.build`、
-`exam.paper`、`exam.hint`、`exam.grade`、`ddl.add`、`ddl.complete`、
-`material.status`、`watchers.run`、`notifier.flush`、`sessions.refresh`。
+控制台动作：宿主提供 `ddl.add`、`ddl.update`、`ddl.complete`、
+`material.status`、`watchers.run`、`notifier.flush`、`sessions.refresh`；
+`bricks.build`、`bricks.review`、`compendium.build`、`exam.paper`、
+`exam.hint`、`exam.grade` 由启用中的 Study Pack 插件注册。插件未启用时
+调用这些动作返回 `plugin_disabled` 错误。
 
 聊天历史 `state/web_chat_history.json`：
 
@@ -1306,6 +1336,7 @@ HTTP API：
 | `notes.markdown` / `notes.tex` | 否 | 单文件 ≤ 5MB |
 | `notes.pdf_base64` / `pdf_name` | 否 | 必须 `%PDF-` 开头，≤ 80MB；文件名会清洗 |
 | `bricks` | 否 | 数组或含 `bricks` 的对象；每块至少 `brick_id` + `title` |
+| `questions` | 否 | 数组或含 `questions` 的对象；启用 Study Pack 后由导入钩子写入 `bank/question_bank.json` 并重建 FTS |
 | `metadata` | 否 | 原样写入 `metadata.json`，不参与索引 |
 
 落盘位置（全部在课程目录内，原子替换）：
@@ -1324,6 +1355,8 @@ courses/<slug>/imports/<import_id>/
 - 新课程自动注册 `source_id=imported-bundles` 的 `flat_dir` 只读源，
   指向 `courses/<slug>/imports`，不触碰任何外部上游；
 - 知识砖只存档，不自动合并进 `bricks/` 与掌握度，避免污染复习状态；
+- 载荷键 `bricks` / `questions` 交给已启用插件声明的 `import_hooks` 处理；
+  插件未启用时 `bricks` 仍按旧契约归档，`questions` 忽略并给出 warning；
 - 请求体上限 128MB；非法 Base64、非 PDF、非法 slug、缺砖块字段均返回 400；
 - 响应：
 
@@ -1347,13 +1380,90 @@ courses/<slug>/imports/<import_id>/
 
 ### 6.4 与 `local-study-core` 的互链
 
-- 工坊的「新建 / 生成笔记」按钮打开 `http://localhost:8768`（Note Studio）；
+- 空间的「Note Studio」按钮打开 `http://localhost:8768`（Note Studio）；
 - Note Studio 生成完成后通过本节接口推送 PDF / Markdown / 知识砖；
-- 导入文件自动出现在 8765 工坊的「导入笔记」资料组，可内嵌预览。
+- 导入文件自动出现在 8765 空间的「导入笔记」资料组，可内嵌预览。
 
 ---
 
-## 7. 版本与兼容策略
+## 7. 微内核插件系统（v1.6）
+
+宿主只内置三个通用标签与事务 / 监控能力；学习与考试等能力全部以插件
+交付。插件目录固定在仓库根：
+
+```text
+plugins/
+└─ <plugin_id>/
+   ├─ plugin.json        声明式清单
+   ├─ plugin.py          生命周期钩子与 handler 入口
+   └─ web/*.js           前端渲染脚本（经 /plugin-assets/ 提供）
+```
+
+### 7.1 清单字段 `plugin.json`
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | str | 小写字母开头；必须与目录名一致 |
+| `name` / `version` / `description` | str | 展示信息 |
+| `default_enabled` | bool | 首次加载默认值（空工作区） |
+| `entry` | str | 入口模块文件名，默认 `plugin.py` |
+| `nav_tabs[]` | list | `{id,label,icon,render,handler}`；`render` 为相对插件目录的前端脚本 |
+| `overview_widgets[]` | list | `{id,title,handler,tab}`；handler 返回卡片数据 |
+| `api_handlers[]` | list | `{method,path,handler}`；Web / Gateway 动态注册的 HTTP 接口 |
+| `actions[]` | list | `{id,handler}`；接入 `POST /api/action` 的动作 |
+| `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
+
+### 7.2 生命周期钩子与扩展点（均为可选）
+
+```python
+on_load(ctx)            # 模块首次导入（进程内一次）
+on_enable(ctx)          # 启用时（服务启动或热切换）
+on_disable(ctx)         # 停用；禁止清删任何数据
+
+extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加学习产物
+overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
+```
+
+`ctx` 至少包含 `workspace_root`、`plugins_dir`、`plugin_id`、`registry`。
+handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
+`widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
+统一登记响应 `files` 清单）。
+
+### 7.3 状态与平滑迁移
+
+`state/plugins.json`：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-12T15:00:00+08:00",
+  "auto_enabled": ["study_pack"],
+  "plugins": {
+    "study_pack": {"enabled": true, "source": "auto", "updated_at": "…"}
+  },
+  "meta": {"learning_data_hits": ["courses/calculus-1/bricks"]}
+}
+```
+
+- 首次加载（文件不存在）：按清单 `default_enabled` 初始化；
+- **自动兼容**：若工作区已存在 `bricks/`、`banks/` 或
+  `courses/*/{bricks,bank,mastery.json,cheatsheets}` 等历史学习数据，
+  自动将 `study_pack` 置为启用（`source=auto`）；
+- 全新空工作区：`study_pack` 默认关闭，呈现纯净的事务与空间底座；
+- 启停经 `POST /api/plugins/<id>/toggle` 实时落盘，下一请求立即生效；
+- 停用绝不清删数据；重新启用后知识砖、题库与掌握度原样可用。
+
+### 7.4 兼容转发层
+
+`src/bricks`、`src/exam`、`src/compendium` 保留为轻量转发模块（含
+`python -m src.bricks` 等 CLI 入口），实现与路由注册完全位于
+`plugins/study_pack/`。外部脚本按旧路径导入（包括
+`src.bricks.library._collect_index`、`src.bricks.splitter.build_lecture_payload`、
+`src.bricks.llm.feynman_check`）保持不变。
+
+---
+
+## 8. 版本与兼容策略
 
 1. 新增字段 = 次版本（如 1.0 → 1.1），加载端忽略未知字段；
 2. 删除/改义字段 = 主版本，必须迁移脚本 + 本文件变更记录；
@@ -1361,10 +1471,11 @@ courses/<slug>/imports/<import_id>/
 4. `bricks_index.json` / `coverage_summary` / `counts` 同样是派生统计，
    重建优先于修补。
 
-## 8. 变更记录
+## 9. 变更记录
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-12 | 1.6 | 微内核重构：通用事务与空间底座 + `plugins/study_pack` 插件；`nav_tabs` 动态导航、插件中心与热切换、`state/plugins.json` 自动迁移；空间分类 `category`、周期性待办 `repeat`；`GET /api/spaces`、`/api/plugins`、`/api/calendar.ics`；导入钩子支持 `questions` |
 | 2026-12-12 | 1.5 | 零数据新手引导（三步卡片 / 演示课程加载清空 / 首门课程与待办弹窗）；Note Studio 探测唤醒 `POST /api/v1/studio/open`（Web 与网关）；空态文案与操作按钮全面面向学习者 |
 | 2026-12-12 | 1.4 | Web 视觉系统重构（折叠笔记 / 资料手风琴 / DDL 详情 / PDF 抽屉 / 响应式）；课程资料 API 与 `material.status`；标准插件导入 `/api/v1/import/bundle`；统一 localhost |
 | 2026-12-11 | 1.3 | 指令网关（斜杠 / 自然语言确认状态机 / Bearer Token）与五标签页 Web 控制台（离线 KaTeX、隔离问答、图片错题入库） |

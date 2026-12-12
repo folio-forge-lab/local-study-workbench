@@ -216,7 +216,7 @@ def build_calendar(workspace: Workspace, *, now: datetime | None = None,
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
     ]
-    lines += _emit("X-WR-CALNAME", "FolioForge 学习日历")
+    lines += _emit("X-WR-CALNAME", "FolioForge 日历")
     lines += ["X-PUBLISHED-TTL:PT1H", "REFRESH-INTERVAL;VALUE=DURATION:PT1H"]
 
     ddl_count = 0

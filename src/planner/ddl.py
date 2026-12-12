@@ -17,11 +17,58 @@ class PlannerError(RuntimeError):
     pass
 
 
+REPEAT_CHOICES = ("", "daily", "weekly", "monthly")
+
+
 def parse_due(value: str) -> datetime:
     parsed = parse_due_text(value)
     if parsed is None:
         raise PlannerError(f"无法解析截止时间：{value!r}（示例：2026-09-28 23:59）")
     return parsed
+
+
+def _add_months(moment: datetime, months: int = 1) -> datetime:
+    month = moment.month - 1 + months
+    year = moment.year + month // 12
+    month = month % 12 + 1
+    day = min(moment.day, [31, 29 if year % 4 == 0 and (
+        year % 100 != 0 or year % 400 == 0) else 28, 31, 30, 31, 30, 31, 31,
+        30, 31, 30, 31][month - 1])
+    return moment.replace(year=year, month=month, day=day)
+
+
+def next_repeat_due(due_text: str, repeat: str,
+                    now: datetime | None = None) -> str:
+    """按周期计算下一个未来截止时间，保留原有精度（日期或分钟）。"""
+    repeat = str(repeat or "").strip().lower()
+    if repeat not in ("daily", "weekly", "monthly"):
+        raise PlannerError(f"不支持的重复周期：{repeat!r}")
+    now = now or datetime.now()
+    if repeat == "monthly":
+        base = parse_due(due_text)
+        months = 1
+        nxt = _add_months(base, months)
+        while nxt <= now:
+            months += 1
+            nxt = _add_months(base, months)
+    else:
+        step = timedelta(days=1 if repeat == "daily" else 7)
+        base = parse_due(due_text)
+        nxt = base + step
+        if nxt <= now:
+            periods = int((now - nxt).total_seconds()
+                          // step.total_seconds()) + 1
+            nxt += step * periods
+    fmt = "%Y-%m-%d %H:%M" if ":" in str(due_text) else "%Y-%m-%d"
+    return nxt.strftime(fmt)
+
+
+def _normalize_repeat(value: Any) -> str:
+    repeat = str(value or "").strip().lower()
+    if repeat not in REPEAT_CHOICES:
+        raise PlannerError(
+            f"重复周期只支持 daily / weekly / monthly（或留空）：{value!r}")
+    return repeat
 
 
 def load_items(path: str | Path) -> list[DdlItem]:
@@ -52,10 +99,11 @@ def _require_id(ddl_id: Any) -> int:
 def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             kind: str = "", place: str = "", link: str = "", note: str = "",
             source_label: str = "", time_precision: str = "",
-            now: datetime | None = None) -> dict[str, Any]:
+            repeat: str = "", now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
         raise PlannerError("DDL 标题不能为空。")
     parse_due(due)
+    repeat = _normalize_repeat(repeat)
     with _lock(path):
         items = load_items(path)
         next_id = max([item.id for item in items] + [0]) + 1
@@ -72,6 +120,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             source_label=str(source_label or "").strip(),
             time_precision=str(time_precision or "").strip()
             or ("exact" if ":" in str(due) else "date_only"),
+            repeat=repeat,
         )
         item.validate()
         items.append(item)
@@ -83,7 +132,7 @@ def update_ddl(path: str | Path, ddl_id: Any,
                **fields: Any) -> dict[str, Any]:
     allowed = {"course", "title", "due", "status", "kind", "place", "link",
                "note", "source_label", "time_precision", "completed_at",
-               "completed_by"}
+               "completed_by", "repeat"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")
@@ -92,6 +141,8 @@ def update_ddl(path: str | Path, ddl_id: Any,
         parse_due(fields["due"])
     if "title" in fields and not str(fields["title"] or "").strip():
         raise PlannerError("DDL 标题不能为空。")
+    if "repeat" in fields and fields["repeat"] is not None:
+        fields["repeat"] = _normalize_repeat(fields["repeat"])
     with _lock(path):
         items = load_items(path)
         item = next((entry for entry in items if entry.id == target_id), None)
@@ -111,9 +162,48 @@ def update_ddl(path: str | Path, ddl_id: Any,
 
 def complete_ddl(path: str | Path, ddl_id: Any, *, by: str = "manual",
                  now: datetime | None = None) -> dict[str, Any]:
-    stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
-    return update_ddl(path, ddl_id, status="completed",
-                      completed_at=stamp, completed_by=by)
+    now = now or datetime.now()
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    target_id = _require_id(ddl_id)
+    spawned: dict[str, Any] | None = None
+    with _lock(path):
+        items = load_items(path)
+        item = next((entry for entry in items if entry.id == target_id), None)
+        if item is None:
+            raise PlannerError(f"未找到 DDL：#{target_id}")
+        if item.status == "completed":
+            result = item.to_dict()
+            result["next"] = None
+            return result
+        item.status = "completed"
+        item.completed_at = stamp
+        item.completed_by = by
+        item.validate()
+        repeat = str(item.repeat or "")
+        if repeat in ("daily", "weekly", "monthly"):
+            # 周期性琐事：完成本期后自动排下一期（同标题 / 空间 / 备注）。
+            next_id = max([entry.id for entry in items] + [0]) + 1
+            upcoming = DdlItem(
+                id=next_id,
+                course=item.course,
+                title=item.title,
+                due=next_repeat_due(item.due, repeat, now),
+                status="pending",
+                kind=item.kind,
+                place=item.place,
+                link=item.link,
+                note=item.note,
+                source_label=item.source_label or "repeat",
+                time_precision=item.time_precision,
+                repeat=repeat,
+            )
+            upcoming.validate()
+            items.append(upcoming)
+            spawned = upcoming.to_dict()
+        save_items(path, items)
+    done = item.to_dict()
+    done["next"] = spawned
+    return done
 
 
 def delete_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:

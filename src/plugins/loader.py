@@ -1,0 +1,233 @@
+# -*- coding: utf-8 -*-
+"""插件清单发现与模块加载。
+
+标准布局：
+
+    <仓库根>/plugins/<plugin_id>/plugin.json   声明式清单
+    <仓库根>/plugins/<plugin_id>/plugin.py     生命周期钩子与处理器
+
+清单字段见 docs/data-contracts.md §7；模块加载失败不会让宿主崩溃，
+错误会记录在注册表的 ``errors`` 中并以“未加载插件”的形式展示。
+"""
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PLUGINS_DIR = REPO_ROOT / "plugins"
+PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.py$")
+TAB_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+class PluginError(RuntimeError):
+    """插件清单不合法或加载失败。"""
+
+
+@dataclass
+class PluginManifest:
+    plugin_id: str
+    name: str
+    version: str = "0.0.0"
+    description: str = ""
+    default_enabled: bool = False
+    entry: str = "plugin.py"
+    builtin: bool = True
+    nav_tabs: list[dict[str, Any]] = field(default_factory=list)
+    overview_widgets: list[dict[str, Any]] = field(default_factory=list)
+    api_handlers: list[dict[str, Any]] = field(default_factory=list)
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    import_hooks: list[dict[str, Any]] = field(default_factory=list)
+    directory: Path = field(default_factory=Path)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.plugin_id,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "default_enabled": bool(self.default_enabled),
+            "entry": self.entry,
+            "builtin": bool(self.builtin),
+            "nav_tabs": [dict(item) for item in self.nav_tabs],
+            "overview_widgets": [dict(item) for item in self.overview_widgets],
+            "api_handlers": [dict(item) for item in self.api_handlers],
+            "actions": [dict(item) for item in self.actions],
+            "import_hooks": [dict(item) for item in self.import_hooks],
+        }
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PluginError(f"无法读取插件清单 {path}：{exc}") from exc
+
+
+def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise PluginError(f"插件 {plugin_id} 的 {kind} 必须是数组。")
+    out: list[dict[str, Any]] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise PluginError(f"插件 {plugin_id} 的 {kind}[{index}] 必须是对象。")
+        entry = dict(item)
+        handler = str(entry.get("handler") or "").strip()
+        if not handler:
+            raise PluginError(
+                f"插件 {plugin_id} 的 {kind}[{index}] 缺少 handler。")
+        entry["handler"] = handler
+        if kind == "nav_tabs":
+            tab_id = str(entry.get("id") or "").strip()
+            if not TAB_ID_RE.match(tab_id):
+                raise PluginError(
+                    f"插件 {plugin_id} 的导航标签 id 非法：{tab_id!r}")
+            entry["id"] = tab_id
+            entry["label"] = str(entry.get("label") or tab_id).strip()
+            entry["icon"] = str(entry.get("icon") or "").strip()
+            entry["render"] = str(entry.get("render") or "").strip()
+        elif kind == "api_handlers":
+            method = str(entry.get("method") or "GET").strip().upper()
+            path = str(entry.get("path") or "").strip()
+            if method not in ("GET", "POST"):
+                raise PluginError(
+                    f"插件 {plugin_id} 的接口 {path or '?'} 方法只支持 GET/POST。")
+            if not path.startswith("/"):
+                raise PluginError(
+                    f"插件 {plugin_id} 的接口路径必须以 / 开头：{path!r}")
+            entry["method"] = method
+            entry["path"] = path
+        elif kind == "actions":
+            action_id = str(entry.get("id") or "").strip()
+            if not action_id:
+                raise PluginError(
+                    f"插件 {plugin_id} 的 actions[{index}] 缺少 id。")
+            entry["id"] = action_id
+        elif kind == "import_hooks":
+            hook_id = str(entry.get("id") or "").strip()
+            if not hook_id:
+                raise PluginError(
+                    f"插件 {plugin_id} 的 import_hooks[{index}] 缺少 id。")
+            entry["id"] = hook_id
+        out.append(entry)
+    return out
+
+
+def load_manifest(path: Path) -> PluginManifest:
+    payload = _read_json(path)
+    if not isinstance(payload, dict):
+        raise PluginError(f"插件清单必须是 JSON 对象：{path}")
+    plugin_id = str(payload.get("id") or "").strip()
+    if not PLUGIN_ID_RE.match(plugin_id):
+        raise PluginError(f"插件 id 非法：{plugin_id!r}（应为小写字母开头的标识）")
+    if plugin_id != path.parent.name:
+        raise PluginError(
+            f"插件目录名与 id 不一致：{path.parent.name!r} != {plugin_id!r}")
+    entry = str(payload.get("entry") or "plugin.py").strip()
+    if not ENTRY_RE.match(entry):
+        raise PluginError(f"插件 {plugin_id} 的 entry 必须是单文件模块名：{entry!r}")
+    name = str(payload.get("name") or plugin_id).strip() or plugin_id
+    return PluginManifest(
+        plugin_id=plugin_id,
+        name=name,
+        version=str(payload.get("version") or "0.0.0"),
+        description=str(payload.get("description") or ""),
+        default_enabled=bool(payload.get("default_enabled")),
+        entry=entry,
+        builtin=bool(payload.get("builtin", True)),
+        nav_tabs=_handler_list(payload.get("nav_tabs"), "nav_tabs", plugin_id),
+        overview_widgets=_handler_list(
+            payload.get("overview_widgets"), "overview_widgets", plugin_id),
+        api_handlers=_handler_list(
+            payload.get("api_handlers"), "api_handlers", plugin_id),
+        actions=_handler_list(payload.get("actions"), "actions", plugin_id),
+        import_hooks=_handler_list(
+            payload.get("import_hooks"), "import_hooks", plugin_id),
+        directory=path.parent,
+    )
+
+
+def discover(plugins_dir: str | Path | None = None
+             ) -> dict[str, PluginManifest]:
+    """扫描 ``plugins/<plugin_id>/plugin.json``，按 id 排序返回清单。"""
+    root = Path(plugins_dir or DEFAULT_PLUGINS_DIR)
+    manifests: dict[str, PluginManifest] = {}
+    if not root.is_dir():
+        return manifests
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or child.name.startswith((".", "_")):
+            continue
+        manifest_path = child / "plugin.json"
+        if not manifest_path.is_file():
+            continue
+        manifest = load_manifest(manifest_path)
+        manifests[manifest.plugin_id] = manifest
+    return manifests
+
+
+_MODULE_CACHE: dict[str, Any] = {}
+
+
+def _load_by_path(manifest: PluginManifest):
+    package_name = "folioforge_plugin_" + manifest.plugin_id
+    init_path = manifest.directory / "__init__.py"
+    search = [str(manifest.directory)]
+    if init_path.is_file():
+        spec = importlib.util.spec_from_file_location(
+            package_name, init_path, submodule_search_locations=search)
+    else:
+        spec = importlib.util.spec_from_loader(
+            package_name, loader=None, is_package=True)
+    if spec is None:
+        raise PluginError(f"无法为插件 {manifest.plugin_id} 创建模块规格。")
+    package = importlib.util.module_from_spec(spec)
+    package.__path__ = search  # type: ignore[attr-defined]
+    sys.modules[package_name] = package
+    if spec.loader is not None:
+        spec.loader.exec_module(package)
+    entry_path = manifest.directory / manifest.entry
+    module_name = f"{package_name}.{Path(manifest.entry).stem}"
+    entry_spec = importlib.util.spec_from_file_location(module_name, entry_path)
+    if entry_spec is None or entry_spec.loader is None:
+        raise PluginError(f"无法加载插件入口：{entry_path}")
+    module = importlib.util.module_from_spec(entry_spec)
+    sys.modules[module_name] = module
+    entry_spec.loader.exec_module(module)
+    return module
+
+
+def load_module(manifest: PluginManifest):
+    """导入插件入口模块（进程内缓存；失败抛 PluginError）。"""
+    key = str(manifest.directory.resolve())
+    if key in _MODULE_CACHE:
+        return _MODULE_CACHE[key]
+    entry_path = manifest.directory / manifest.entry
+    if not entry_path.is_file():
+        raise PluginError(
+            f"插件 {manifest.plugin_id} 缺少入口文件：{manifest.entry}")
+    try:
+        if manifest.directory.parent.resolve() == DEFAULT_PLUGINS_DIR.resolve():
+            root = str(REPO_ROOT)
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            module = importlib.import_module(
+                f"plugins.{manifest.plugin_id}.{Path(manifest.entry).stem}")
+        else:
+            module = _load_by_path(manifest)
+    except PluginError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 第三方插件不得拖垮宿主
+        raise PluginError(
+            f"插件 {manifest.plugin_id} 加载失败："
+            f"{type(exc).__name__}: {exc}") from exc
+    _MODULE_CACHE[key] = module
+    return module

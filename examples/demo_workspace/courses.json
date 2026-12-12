@@ -8,6 +8,7 @@
       "domain": "math",
       "prefix": "CALC",
       "semester": "2026-fall",
+      "category": "study",
       "sources": [
         {
           "source_id": "calc-lecture",
@@ -43,6 +44,7 @@
       "domain": "cs",
       "prefix": "ICS",
       "semester": "2026-fall",
+      "category": "study",
       "sources": [
         {
           "source_id": "ics-lecture",

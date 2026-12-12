@@ -1,31 +1,36 @@
 # -*- coding: utf-8 -*-
-"""五标签页 Web 控制台 HTTP 服务（默认 localhost，局域网模式强制 Token）。"""
+"""Web 控制台 HTTP 服务（默认 localhost，局域网模式强制 Token）。
+
+宿主只注册通用路由（概览 / 空间与资料 / 事务与监控 / 插件中心）；
+学习与考试相关接口由已启用的插件通过注册表动态挂载。
+"""
 from __future__ import annotations
 
-import base64
-import binascii
 import json
+import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
-from ..bricks.library import BricksError
 from ..common.atomic import atomic_write_text
 from ..common.net import is_local_host
-from ..common.studio import open_studio
+from ..common.studio import open_studio, probe_studio, studio_url
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
 from ..onboarding import clear_demo, create_course, load_demo
+from ..plugins import DEFAULT_PLUGINS_DIR, PluginRegistry, RegistryError
 from . import data
-from .ocr import resolve_vision_hook
 from .page import PAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
 ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
+PLUGIN_ASSET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PLUGIN_ASSET_SUFFIXES = {".js", ".mjs", ".css", ".json", ".svg", ".png",
+                         ".jpg", ".jpeg", ".webp", ".gif"}
 CONTENT_TYPES = {
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
@@ -46,6 +51,7 @@ CONTENT_TYPES = {
     ".md": "text/plain; charset=utf-8",
     ".markdown": "text/plain; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
+    ".ics": "text/calendar; charset=utf-8",
 }
 
 
@@ -66,6 +72,18 @@ def ensure_token(root: Path) -> str:
     return token
 
 
+def studio_status(probe: bool = True) -> dict[str, Any]:
+    """Note Studio 连接状态：外部插件，仅探测本机服务，不读取其数据。"""
+    payload = probe_studio() if probe else None
+    return {
+        "name": "Note Studio",
+        "service": "note-studio",
+        "ready": bool(payload) if probe else None,
+        "status": ("connected" if payload else "offline") if probe else "unknown",
+        "url": studio_url() if payload else "",
+    }
+
+
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -77,9 +95,12 @@ class WebServer(ThreadingHTTPServer):
         self.token = token
         self.require_token = require_token
 
+    def registry(self) -> PluginRegistry:
+        return PluginRegistry(self.data_dir)
+
 
 class WebHandler(BaseHTTPRequestHandler):
-    server_version = "FolioForge-Web/1.0"
+    server_version = "FolioForge-Web/1.1"
 
     def log_message(self, fmt, *args):
         pass
@@ -104,6 +125,15 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _workspace(self) -> Workspace:
         return Workspace.open(self.server.data_dir)
+
+    def _registry(self) -> PluginRegistry:
+        return self.server.registry()
+
+    def _plugins_payload(self, probe: bool = True) -> dict[str, Any]:
+        payload = self._registry().describe()
+        payload["ok"] = True
+        payload["studio"] = studio_status(probe)
+        return payload
 
     # ---------------------------------------------------------------- 鉴权 ----
     def _supplied_token(self, parsed) -> tuple[str, bool]:
@@ -153,25 +183,41 @@ class WebHandler(BaseHTTPRequestHandler):
         path = parsed.path
         headers = self._cookie_header() if via_query else None
         if path in ("/", "/index.html"):
-            self._send(PAGE.encode("utf-8"), content_type="text/html; charset=utf-8",
+            self._send(PAGE.encode("utf-8"),
+                       content_type="text/html; charset=utf-8",
                        extra_headers=headers)
             return
         if path.startswith("/assets/katex/"):
-            self._serve_asset(path[len("/assets/katex/"):])
+            self._serve_asset(path[len("/assets/katex/"):], ASSET_ROOT)
+            return
+        if path.startswith("/plugin-assets/"):
+            self._serve_plugin_asset(path[len("/plugin-assets/"):])
             return
         if path == "/api/health":
+            registry = self._registry()
             self._json({"ok": True, "service": "folioforge-web",
                         "require_token": self.server.require_token,
-                        "tabs": 5})
+                        "tabs": 3 + len(registry.nav_tabs()),
+                        "plugins": {
+                            "enabled": [manifest.plugin_id
+                                        for manifest in
+                                        registry.enabled_manifests()],
+                        }})
+            return
+        query = parse_qs(parsed.query or "")
+        if path == "/api/plugins":
+            probe = (query.get("probe") or ["1"])[0] != "0"
+            self._json(self._plugins_payload(probe=probe))
             return
         try:
             workspace = self._workspace()
-            if path == "/api/materials":
-                query = parse_qs(parsed.query or "")
+            if path == "/api/spaces":
+                slug = (query.get("space") or query.get("course") or [""])[0]
+                self._json(data.spaces_view(workspace, self._registry(), slug))
+            elif path == "/api/materials":
                 course = (query.get("course") or [""])[0]
                 self._json(data.materials_view(workspace, course))
             elif path == "/api/file":
-                query = parse_qs(parsed.query or "")
                 resolved = data.resolve_material(
                     workspace,
                     (query.get("course") or [""])[0],
@@ -180,34 +226,29 @@ class WebHandler(BaseHTTPRequestHandler):
                     (query.get("source") or [""])[0])
                 self._serve_file(resolved["path"], resolved["suffix"])
             elif path == "/api/overview":
-                self._json(data.overview(workspace))
-            elif path == "/api/sprint":
-                self._json(data.sprint_view(workspace))
-            elif path == "/api/recall":
-                self._json(data.recall_view(workspace))
-            elif path == "/api/board":
-                self._json(data.board_view(workspace))
-            elif path == "/api/workshop":
-                self._json(data.workshop_view(workspace))
-            elif path == "/api/exam":
-                self._json(data.exam_view(workspace))
+                self._json(data.overview(workspace, self._registry()))
             elif path == "/api/affairs":
                 self._json(data.affairs_view(workspace))
             elif path == "/api/lecture":
-                query = parse_qs(parsed.query or "")
                 course = (query.get("course") or [""])[0]
                 stem = (query.get("stem") or [""])[0]
                 self._json(data.lecture_view(workspace, course, stem))
-            elif path == "/api/cheatsheet":
-                query = parse_qs(parsed.query or "")
-                course = (query.get("course") or [""])[0]
-                self._json(data.cheatsheet_text(workspace, course))
+            elif path == "/api/calendar.ics":
+                self._send(data.calendar_text(workspace).encode("utf-8"),
+                           content_type="text/calendar; charset=utf-8",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "inline; filename*=UTF-8''calendar.ics"})
             elif path == "/api/chat":
                 self._json({"ok": True,
                             "messages": data.load_chat(workspace.root)})
             else:
-                self._json({"ok": False, "error": "Not Found"}, status=404)
-        except (WorkspaceError, ContractError, BricksError, data.WebError,
+                handler = self._registry().find_route("GET", path)
+                if handler is None:
+                    self._json({"ok": False, "error": "Not Found"}, status=404)
+                else:
+                    self._json(handler(workspace, None, query))
+        except (WorkspaceError, ContractError, data.WebError, RegistryError,
                 RuntimeError, ValueError, OSError) as exc:
             self._json({"ok": False,
                         "error": {"code": "request_failed",
@@ -218,8 +259,8 @@ class WebHandler(BaseHTTPRequestHandler):
                                   "message": f"{type(exc).__name__}: {exc}"}},
                        status=500)
 
-    def _serve_asset(self, relative: str) -> None:
-        base = ASSET_ROOT.resolve()
+    def _serve_asset(self, relative: str, base_root: Path) -> None:
+        base = base_root.resolve()
         try:
             target = (base / relative).resolve()
             target.relative_to(base)
@@ -232,6 +273,27 @@ class WebHandler(BaseHTTPRequestHandler):
         content_type = CONTENT_TYPES.get(target.suffix.lower(),
                                          "application/octet-stream")
         self._send(target.read_bytes(), content_type=content_type)
+
+    def _serve_plugin_asset(self, relative: str) -> None:
+        plugin_id, _, rest = relative.partition("/")
+        if not PLUGIN_ASSET_ID_RE.match(plugin_id) or not rest:
+            self._json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        base = (DEFAULT_PLUGINS_DIR / plugin_id).resolve()
+        if not base.is_dir():
+            self._json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        try:
+            target = (base / rest).resolve()
+            target.relative_to(base)
+        except (ValueError, OSError):
+            self._json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        if not target.is_file() or \
+                target.suffix.lower() not in PLUGIN_ASSET_SUFFIXES:
+            self._json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        self._serve_asset(rest, base)
 
     def _serve_file(self, target: Path, suffix: str) -> None:
         """内嵌预览：PDF/图片/文本 inline，并支持单段 Range 以便阅读器跳页。"""
@@ -325,47 +387,41 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "请求体必须是 JSON 对象"},
                        status=400)
             return
+        path = parsed.path
         try:
-            if parsed.path == "/api/v1/studio/open":
+            if path == "/api/v1/studio/open":
                 self._json(open_studio())
                 return
             workspace = self._workspace()
-            if parsed.path == "/api/chat":
+            registry = self._registry()
+            if path == "/api/chat":
                 self._json(data.chat(workspace,
                                      str(payload.get("message") or "")))
-            elif parsed.path == "/api/v1/onboarding/demo/load":
-                self._json(load_demo(workspace))
-            elif parsed.path == "/api/v1/onboarding/demo/clear":
+            elif path == "/api/v1/onboarding/demo/load":
+                self._json(load_demo(workspace, kind=payload.get("kind")))
+            elif path == "/api/v1/onboarding/demo/clear":
                 self._json(clear_demo(workspace))
-            elif parsed.path == "/api/v1/onboarding/course":
+            elif path == "/api/v1/onboarding/course":
                 self._json(create_course(workspace, payload))
-            elif parsed.path == "/api/action":
+            elif path.startswith("/api/plugins/") and \
+                    path.endswith("/toggle"):
+                plugin_id = path[len("/api/plugins/"):-len("/toggle")].strip("/")
+                result = registry.toggle(plugin_id)
+                result["plugins"] = registry.describe()
+                self._json(result)
+            elif path == "/api/action":
                 self._json(data.run_action(
                     workspace, str(payload.get("action") or ""),
-                    payload.get("args") if isinstance(payload.get("args"), dict)
-                    else {}))
-            elif parsed.path == "/api/ingest/wrong-image":
-                image_bytes = None
-                encoded = str(payload.get("image_base64") or "").strip()
-                if encoded:
-                    try:
-                        image_bytes = base64.b64decode(encoded, validate=True)
-                    except (binascii.Error, ValueError):
-                        self._json({"ok": False,
-                                    "error": "image_base64 不是合法 Base64"},
-                                   status=400)
-                        return
-                self._json(data.ingest_wrong_image(
-                    workspace, str(payload.get("course") or ""),
-                    image_bytes=image_bytes,
-                    text=str(payload.get("text") or ""),
-                    question_id=str(payload.get("question_id") or ""),
-                    brick_ids=[str(item) for item in
-                               payload.get("brick_ids") or []],
-                    vision_hook=resolve_vision_hook(workspace)))
+                    payload.get("args") if isinstance(payload.get("args"),
+                                                      dict) else {},
+                    registry))
             else:
-                self._json({"ok": False, "error": "Not Found"}, status=404)
-        except (WorkspaceError, ContractError, BricksError, data.WebError,
+                handler = registry.find_route("POST", path)
+                if handler is None:
+                    self._json({"ok": False, "error": "Not Found"}, status=404)
+                else:
+                    self._json(handler(workspace, payload, None))
+        except (WorkspaceError, ContractError, data.WebError, RegistryError,
                 RuntimeError, ValueError, OSError) as exc:
             self._json({"ok": False,
                         "error": {"code": "request_failed",
@@ -381,9 +437,11 @@ def create_web_server(data_dir: str | Path, *, host: str = "localhost",
                       port: int = 8765, require_token: bool = False,
                       token: str | None = None) -> WebServer:
     root = Path(data_dir).expanduser().resolve()
+    ensure_token_needed = require_token
     effective_token = ""
-    if require_token:
+    if ensure_token_needed:
         effective_token = token or ensure_token(root)
+    PluginRegistry(root).bootstrap()
     return WebServer((host, int(port)), root,
                      token=effective_token, require_token=require_token)
 

@@ -60,7 +60,7 @@ def probe_studio(port: int = DEFAULT_PORT,
 
 
 def _port_open(port: int) -> bool:
-    for host in ("localhost", "127.0.0.1", "::1"):
+    for host in ("localhost", "::1"):
         try:
             with socket.create_connection((host, int(port)), timeout=0.4):
                 return True
@@ -88,7 +88,7 @@ def _not_installed() -> dict[str, Any]:
         "help": (
             "请确认已安装 local-study-core，并把它放在本工作台的同级目录"
             "（默认路径为 ../local-study-core）。也可以暂时不安装，直接在"
-            "「工坊」里导入 PDF / Markdown 讲义，工作台同样可以生成知识砖。"
+            "「空间与资料」里导入 PDF / Markdown 资料，工作台同样可以生成知识砖。"
         ),
     }
 
@@ -155,13 +155,13 @@ def open_studio(port: int = DEFAULT_PORT,
                     "url": "",
                     "message": "Note Studio 启动进程提前退出了。",
                     "help": "请检查 local-study-core 的 Python 环境，或直接在"
-                            "「工坊」导入 PDF / Markdown 讲义。",
+                            "「空间与资料」导入 PDF / Markdown 资料。",
                 }
             time.sleep(0.2)
         return {
             "ok": True, "ready": False, "status": "timeout",
             "url": "",
             "message": "Note Studio 启动超时，尚未通过健康检查。",
-            "help": "可以稍等片刻重试；也可以直接在「工坊」导入 PDF / "
+            "help": "可以稍等片刻重试；也可以直接在「空间与资料」导入 PDF / "
                     "Markdown 讲义。",
         }

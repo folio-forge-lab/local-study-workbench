@@ -1,0 +1,119 @@
+{
+  "id": "study_pack",
+  "name": "学习与考试（Study Pack）",
+  "version": "1.0.0",
+  "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "nav_tabs": [
+    {
+      "id": "board",
+      "label": "看板",
+      "icon": "▦",
+      "render": "web/board.js",
+      "handler": "tab_board"
+    },
+    {
+      "id": "recall",
+      "label": "复习",
+      "icon": "↻",
+      "render": "web/recall.js",
+      "handler": "tab_recall"
+    },
+    {
+      "id": "exam",
+      "label": "考试",
+      "icon": "✎",
+      "render": "web/exam.js",
+      "handler": "tab_exam"
+    }
+  ],
+  "overview_widgets": [
+    {
+      "id": "due_recall",
+      "title": "到期复习",
+      "handler": "widget_due_recall",
+      "tab": "recall"
+    },
+    {
+      "id": "exam_countdown",
+      "title": "考试倒计时",
+      "handler": "widget_exam_countdown",
+      "tab": "exam"
+    }
+  ],
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/sprint",
+      "handler": "get_sprint"
+    },
+    {
+      "method": "GET",
+      "path": "/api/recall",
+      "handler": "get_recall"
+    },
+    {
+      "method": "GET",
+      "path": "/api/board",
+      "handler": "get_board"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exam",
+      "handler": "get_exam"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workshop",
+      "handler": "get_workshop"
+    },
+    {
+      "method": "GET",
+      "path": "/api/cheatsheet",
+      "handler": "get_cheatsheet"
+    },
+    {
+      "method": "POST",
+      "path": "/api/ingest/wrong-image",
+      "handler": "post_ingest_wrong_image"
+    }
+  ],
+  "actions": [
+    {
+      "id": "bricks.build",
+      "handler": "action_bricks_build"
+    },
+    {
+      "id": "bricks.review",
+      "handler": "action_bricks_review"
+    },
+    {
+      "id": "compendium.build",
+      "handler": "action_compendium_build"
+    },
+    {
+      "id": "exam.paper",
+      "handler": "action_exam_paper"
+    },
+    {
+      "id": "exam.hint",
+      "handler": "action_exam_hint"
+    },
+    {
+      "id": "exam.grade",
+      "handler": "action_exam_grade"
+    }
+  ],
+  "import_hooks": [
+    {
+      "id": "bricks",
+      "handler": "hook_import_bricks"
+    },
+    {
+      "id": "questions",
+      "handler": "hook_import_questions"
+    }
+  ]
+}

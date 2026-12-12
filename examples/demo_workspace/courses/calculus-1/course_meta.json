@@ -5,6 +5,7 @@
   "domain": "math",
   "prefix": "CALC",
   "semester": "2026-fall",
+      "category": "study",
   "sources": [
     {
       "source_id": "calc-lecture",
