@@ -298,12 +298,14 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .onboard-card h2{font-size:20px;letter-spacing:-.02em;margin:3px 0 4px}
 .onboard-card p{color:var(--muted);font-size:12.5px}
 .onboard-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
-.onboard-step{display:flex;gap:10px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
+.onboard-step{display:flex;flex-direction:column;gap:6px;background:#fff;
+  border:1px solid var(--line);border-radius:12px;padding:12px}
+.onboard-step .step-head{display:flex;align-items:center;gap:8px}
 .onboard-step .step-no{width:26px;height:26px;border-radius:50%;background:var(--blue);color:#fff;
   font-weight:800;display:flex;align-items:center;justify-content:center;flex:none;font-size:12px}
-.onboard-step b{display:block;font-size:13px;margin-bottom:2px}
-.onboard-step p{font-size:11.5px;color:var(--muted);margin:0 0 8px}
-.onboard-step .btn{width:100%}
+.onboard-step b{display:block;font-size:13px}
+.onboard-step p{font-size:11.5px;color:var(--muted);margin:0}
+.onboard-step .btn{margin-top:auto;width:100%;min-height:34px}
 .onboard-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
 .study-cta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
   margin-top:14px;padding-top:13px;border-top:1px dashed rgba(37,99,235,.25)}
@@ -542,6 +544,7 @@ let LAST_AFFAIRS = null;
 let FILTER = {q:"",category:"",year:"",status:""};
 let ALL_OPEN = false;
 let ONBOARDING_BUSY = false;
+let ONBOARDING_ACTIVE = false;
 let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
 const TAB_RENDERERS = {};
 const TAB_SCRIPTS = {};
@@ -758,8 +761,7 @@ async function openPluginCenter(){
       <div class="plugin-row">
         <div class="plugin-main">
           <div><b>Note Studio</b> ${badge("violet","外部引擎")} ${studioBadge}</div>
-          <div class="meta">讲义 / 笔记生成器（localhost:8768，实时探测）。生成完成后通过
-            /api/v1/import/bundle 推送 PDF、Markdown 与知识砖。</div>
+          <div class="meta">讲义 / 笔记生成器，本机离线运行、实时探测；生成完成后可把 PDF、Markdown 与笔记推送到空间。</div>
         </div>
         <button class="btn small" data-studio-open="1">打开 / 唤醒</button>
       </div>
@@ -974,6 +976,7 @@ function renderOnboarding(overview){
   if(!slot) return;
   const demo = overview.demo || {};
   const empty = !(overview.spaces || []).length;
+  ONBOARDING_ACTIVE = Boolean(empty && !demo.loaded);
   const study = (PLUGIN_META.plugins||[]).find(plugin=>plugin.id === "study_pack");
   const studyEnabled = Boolean(study && study.enabled);
   if(demo.loaded){
@@ -992,21 +995,21 @@ function renderOnboarding(overview){
       <h2>三步打造你的个人事务与资料空间</h2>
       <p>所有数据都保存在本机；空间可以是生活计划、项目、工作或学习资料。</p>
       <div class="onboard-steps">
-        <div class="onboard-step"><div class="step-no">1</div><div>
-          <b>添加第一条待办</b>
+        <div class="onboard-step">
+          <div class="step-head"><div class="step-no">1</div><b>添加第一条待办</b></div>
           <p>DDL、日程与周期性琐事都从这里开始；完成后自动顺延下一期。</p>
           <button class="btn primary small" data-empty="ddl">添加待办</button>
-        </div></div>
-        <div class="onboard-step"><div class="step-no">2</div><div>
-          <b>新建资料空间</b>
+        </div>
+        <div class="onboard-step">
+          <div class="step-head"><div class="step-no">2</div><b>新建资料空间</b></div>
           <p>为生活、项目或工作建一个空间，把 PDF / Markdown 资料收进手风琴归档。</p>
           <button class="btn small" data-empty="space">新建空间</button>
-        </div></div>
-        <div class="onboard-step"><div class="step-no">3</div><div>
-          <b>加载生活与项目演示数据</b>
+        </div>
+        <div class="onboard-step">
+          <div class="step-head"><div class="step-no">3</div><b>加载生活与项目演示数据</b></div>
           <p>一键写入两个虚构空间、周期性待办与监控事件，先看看完整效果。</p>
           <button class="btn small" data-empty="demo">加载演示数据</button>
-        </div></div>
+        </div>
       </div>
       <div class="study-cta">
         <div>
@@ -1191,6 +1194,8 @@ async function loadToday(){
       (buckets.within_24h||[]).slice(0,3),
       (buckets.within_7d||[]).slice(0,2));
     ddlBox.innerHTML = rows.length ? rows.map(item=>renderDdlRow(item)).join("")
+      : ONBOARDING_ACTIVE
+      ? `<div class="empty">今天没有逾期或临期待办；先按上方三步引导开始。</div>`
       : `<div class="empty">今天没有逾期或临期待办。
         <div class="empty-actions"><button class="btn primary small" data-empty="ddl">添加第一条待办</button></div></div>`;
     markCompleteButtons(ddlBox, loadToday);
@@ -1200,7 +1205,9 @@ async function loadToday(){
       <div class="item"><div class="title">${esc(space.name)} ${badge((SPACE_CAT_BADGE[space.category]||["slate","通用"])[0], space.category_label||"通用")}</div>
         <div class="meta">资料 ${space.items} 份 · 笔记 ${space.notes} 篇
           ${space.domain?" · "+esc(space.domain):""}</div>
-      </div>`).join("") : `<div class="empty">还没有空间。
+      </div>`).join("") : ONBOARDING_ACTIVE
+      ? `<div class="empty">还没有空间；先按上方三步引导创建一个。</div>`
+      : `<div class="empty">还没有空间。
         <div class="empty-actions"><button class="btn primary small" data-empty="space">新建空间</button>
         <button class="btn small" data-empty="demo">加载演示数据</button></div></div>`;
     const eventBox = $("#today-events");

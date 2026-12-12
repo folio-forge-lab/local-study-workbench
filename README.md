@@ -9,6 +9,28 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 不启用学习插件时，界面里不会出现课程、看板或考试术语。需要更多能力，再到
 右上角「插件中心」按需打开。
 
+## 喂给 AI Agent 的一键配置指令
+
+把下面整段话复制给本机任意 AI CLI（Qoder / Codex / Claude Code 等），Agent 会按
+[AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md) 完成环境检测、服务启动、插件开启与跨仓对接；
+所有软件安装与系统配置改动都会先征得你的同意：
+
+```text
+请作为我的本机配置助手，阅读本仓库 README.md 与 AGENT_BOOTSTRAP.md，按步骤完成配置；
+安装任何软件或修改系统配置前先征得我的同意，不要执行 git commit / push：
+1) 检测 Python 3.11+，在仓库根目录创建 .venv（若不存在），并用该解释器确认主链路可运行
+   （主体是标准库、零第三方运行时依赖；缺失的可选增强依赖按需安装）；
+2) 启动工作台 Web：python -m src.web --data-dir <我的工作区目录> --port 8765；
+   需要指令网关时再启动 python -m src.gateway --data-dir <我的工作区目录> --serve --port 8766；
+3) 按需启用插件：在「插件中心」开启 quick_inbox（灵感剪藏）/ habit_pulse（习惯打卡）/
+   study_pack（学习复习），用不到的保持停用；也可调用 POST /api/plugins/<id>/toggle；
+4) 自动探测同级目录 ../local-study-core：存在则在插件中心点一次 Note Studio 验证唤醒链路；
+   不存在就跳过，工作台独立运行不受影响（详见下文「Note Studio 联动」）；
+5) 需要扩展新插件时运行 python tools/create_plugin.py <plugin_id> --name "显示名"；
+6) 验收：python -m unittest discover -s tests -p "test_*.py" 全部通过，
+   python tools/check_privacy.py 0 命中；数据与素材只留在本机，不上传任何内容。
+```
+
 ## 它适合拿来做什么
 
 - **生活**：旅行清单、读书笔记、证件与说明书、家庭待办，按生活空间收好。
@@ -344,6 +366,30 @@ curl -s http://localhost:8766/api/v1/import/bundle \
   -d '{"schema_version":"1.0","course":{"slug":"demo-import"},
        "notes":{"markdown":"# 演示"}}'
 ```
+
+## Note Studio 联动（local-study-core）
+
+工作台把 [local-study-core](../local-study-core) 视为**可选的外部伴生引擎**：
+不复制其代码、不读取其配置，只负责发现、探测与静默唤醒；未安装时主工作台不受影响。
+
+- **自动发现**：默认查找同级目录 `../local-study-core/app_launcher.py`；
+  非标准安装位置可用环境变量 `FOLIOFORGE_STUDIO_HOME` 指向实际目录；
+- **健康探测**：`GET http://localhost:8768/api/health` 返回 `service=note-studio`
+  才算就绪；探测失败时空间卡片与插件中心会给出安装 / 导入资料的友好引导；
+- **唤醒链路**：Web 控制台 `POST /api/v1/studio/open` 探测并按需静默启动
+  Note Studio（`pythonw app_launcher.py --no-browser`），返回可跳转 URL；
+  端口被其他程序占用、启动超时等情况都会返回结构化状态，不会阻塞工作台；
+- **资料回传**：Note Studio 生成讲义后，通过本仓库网关
+  `POST /api/v1/import/bundle` 把 PDF、Markdown 与笔记写入所选空间
+  （`courses/<slug>/imports/<import_id>/`），空间不存在时自动创建；
+- **空间选择**：Note Studio 推送弹窗从本工作台 `GET /api/spaces` 读取空间列表，
+  可直接选择，也可现场新建生活 / 项目 / 工作 / 学习分类空间；
+- **连接设置**：在 Note Studio 的「外部工作台连接设置」里填写网关（默认 8766）、
+  界面（默认 8765）与可选 Bearer Token，支持勾选记住。
+
+Note Studio 侧的安装与环境要求见其仓库 README；本仓库只约定上述发现规则、
+健康检查与导入契约，其余互操作细节以 `src/common/studio.py` 与
+`src/gateway/imports.py` 为准。
 
 端口约定（均只监听 localhost）：
 

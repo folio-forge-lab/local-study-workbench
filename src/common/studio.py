@@ -87,8 +87,8 @@ def _not_installed() -> dict[str, Any]:
         "message": "还没有找到 Note Studio。",
         "help": (
             "请确认已安装 local-study-core，并把它放在本工作台的同级目录"
-            "（默认路径为 ../local-study-core）。也可以暂时不安装，直接在"
-            "「空间与资料」里导入 PDF / Markdown 资料，工作台同样可以生成知识砖。"
+            "（默认路径为 ../local-study-core）。也可以暂不安装，直接在"
+            "「空间与资料」中导入或管理 Markdown / PDF 文档。"
         ),
     }
 
