@@ -5,6 +5,9 @@
   let current = "";
   let currentLecture = null;
   let currentCompendium = "";
+  let currentLectureView = "";
+  let listCollapsed = false;
+  let fullscreenState = null;
   let searchTimer = null;
 
   const esc = value => F.esc(value);
@@ -75,6 +78,8 @@
       </div>`;
     panel.querySelector("#nt-bind-open").onclick = ()=>openCompendiumModal(panel, "bind");
     panel.querySelector("#nt-upload-open").onclick = ()=>openUploadModal(panel);
+    const split = panel.querySelector(".notes-split");
+    if(split && listCollapsed) split.classList.add("list-collapsed");
     panel.querySelector("#nt-search").oninput = event=>{
       clearTimeout(searchTimer);
       const value = event.target.value.trim();
@@ -226,9 +231,13 @@
         ${sourceLabel?`<span class="nt-comp-src">${esc(sourceLabel)}</span>`:""}
       </div>
       <div class="nt-comp-title" title="${esc(entry.title)}">${esc(entry.title)}</div>
-      <div class="nt-comp-meta">${pages?pages+" 页":"页数待统计"}
-        ${entry.size_bytes?" · "+F.fmtSize(entry.size_bytes):""}
-        ${entry.updated_at?" · "+esc(F.fmtWhen(entry.updated_at)):""}</div>
+      <div class="nt-comp-foot">
+        <span class="nt-comp-meta">${pages?pages+" 页":"页数待统计"}
+          ${entry.size_bytes?" · "+F.fmtSize(entry.size_bytes):""}
+          ${entry.updated_at?" · "+esc(F.fmtWhen(entry.updated_at)):""}</span>
+        <button type="button" class="nt-comp-fs" data-fs-comp="${esc(entry.id)}"
+          title="全屏阅读">⛶ 全屏阅读</button>
+      </div>
     </div>`;
   }
 
@@ -251,9 +260,20 @@
       : `<div class="empty">这门课还没有合订本；点右上角「📚 一键合订」或「+ 上传 PDF」。</div>`;
     box.querySelectorAll("[data-comp]").forEach(card=>{
       card.onclick = ev=>{
-        if(ev.target.closest("[data-del-comp]")) return;
+        if(ev.target.closest("[data-del-comp]") ||
+           ev.target.closest("[data-fs-comp]")) return;
         const entry = rows.find(row=>row.id===card.dataset.comp);
         if(entry) openCompendium(panel, entry);
+      };
+    });
+    box.querySelectorAll("[data-fs-comp]").forEach(btn=>{
+      btn.onclick = ev=>{
+        ev.stopPropagation();
+        const entry = rows.find(row=>row.id===btn.dataset.fsComp);
+        if(entry){
+          openFullscreenReader(panel, {kind:"compendium",
+            course:course.slug, entryId:entry.id});
+        }
       };
     });
     box.querySelectorAll("[data-del-comp]").forEach(btn=>{
@@ -287,12 +307,14 @@
       entry.source_label, F.fmtWhen(entry.updated_at)].filter(Boolean).join(" · ");
     const maxPage = Math.max(1, Number(entry.page_count || 1));
     actions.innerHTML = `
+      <button class="btn ghost small" id="nt-toggle-list">${listCollapsed?"⇥ 展开目录":"⇤ 收起目录"}</button>
       <span class="nt-page-jump"><input type="number" min="1" max="${maxPage}"
         id="nt-page-input" value="1" title="页码"><button class="btn ghost small"
         id="nt-page-go">跳转</button></span>
       <a class="btn small" href="${esc(entry.pdf_url)}" target="_blank"
         rel="noreferrer">新标签页</a>
-      <a class="btn ghost small" href="${esc(entry.pdf_url)}" download>下载</a>`;
+      <a class="btn ghost small" href="${esc(entry.pdf_url)}" download>下载</a>
+      <button class="btn small" id="nt-fs-open">⛶ 全屏阅读</button>`;
     const pageUrl = page =>
       `${entry.pdf_url}&jump=${page}#page=${page}&zoom=page-width`;
     body.innerHTML = `<iframe class="pdf-frame nt-pdf" id="nt-comp-frame"
@@ -305,6 +327,10 @@
       /* 仅改 hash 不会触发 Chrome 内置 PDF 阅读器重载，附加查询参数强制刷新。 */
       if(frame) frame.src = pageUrl(page);
     };
+    bindReaderChrome(panel);
+    const fsBtn = actions.querySelector("#nt-fs-open");
+    if(fsBtn) fsBtn.onclick = ()=>openFullscreenReader(panel,
+      {kind:"compendium", course:current, entryId:entry.id});
   }
 
   function resetReader(panel){
@@ -673,10 +699,15 @@
     sub.textContent = [lecture.date, lecture.kind_label,
       lecture.brick_count?lecture.brick_count+" 砖":""].filter(Boolean).join(" · ");
     const pinned = (course.pinned||[]).some(row=>row.stem===stem);
+    const hasPdf = Boolean(lecture.pdf);
     actions.innerHTML = `
+      <button class="btn ghost small" id="nt-toggle-list">${listCollapsed?"⇥ 展开目录":"⇤ 收起目录"}</button>
+      <div class="seg nt-view-switch" id="nt-view-switch">
+        <button type="button" data-view="pdf" ${hasPdf?"":"disabled"}>PDF</button>
+        <button type="button" data-view="md">Markdown</button>
+      </div>
       <button class="btn ghost small" id="nt-toggle-pin">${pinned?"取消置顶":"置顶"}</button>
-      ${lecture.pdf?`<button class="btn small" id="nt-tab-pdf">PDF</button>`:""}
-      <button class="btn small" id="nt-tab-md">Markdown</button>`;
+      <button class="btn small" id="nt-fs-open">⛶ 全屏阅读</button>`;
     actions.querySelector("#nt-toggle-pin").onclick = async ()=>{
       try{
         await F.api("/api/notes/pin",{method:"POST",
@@ -685,27 +716,298 @@
         await openLecture(panel, slug, stem);
       }catch(err){ F.toast(err.message); }
     };
-    const pdfBtn = actions.querySelector("#nt-tab-pdf");
-    if(pdfBtn) pdfBtn.onclick = ()=>showPdf(panel, lecture);
-    actions.querySelector("#nt-tab-md").onclick = ()=>showMarkdown(panel, slug, stem);
-    showMarkdown(panel, slug, stem);
+    actions.querySelectorAll("[data-view]").forEach(btn=>{
+      btn.onclick = ()=>setLectureView(panel, slug, lecture, btn.dataset.view);
+    });
+    actions.querySelector("#nt-fs-open").onclick = ()=>openFullscreenReader(
+      panel, {kind:"lecture", course:slug, stem});
+    bindReaderChrome(panel);
+    setLectureView(panel, slug, lecture, hasPdf ? "pdf" : "md");
+  }
+
+  function setLectureView(panel, slug, lecture, view){
+    if(view === "pdf" && !lecture.pdf) view = "md";
+    currentLectureView = view;
+    const actions = panel.querySelector("#nt-reader-actions");
+    if(actions){
+      actions.querySelectorAll("[data-view]").forEach(btn=>
+        btn.classList.toggle("active", btn.dataset.view === view));
+    }
+    if(view === "pdf") showPdf(panel, lecture);
+    else showMarkdown(panel, slug, lecture.stem);
+  }
+
+  function bindReaderChrome(panel){
+    panel.querySelectorAll("#nt-toggle-list").forEach(btn=>{
+      btn.onclick = ()=>{
+        listCollapsed = !listCollapsed;
+        const split = panel.querySelector(".notes-split");
+        if(split) split.classList.toggle("list-collapsed", listCollapsed);
+        panel.querySelectorAll("#nt-toggle-list").forEach(other=>{
+          other.textContent = listCollapsed ? "⇥ 展开目录" : "⇤ 收起目录";
+        });
+      };
+    });
+  }
+
+  async function loadLectureMarkdown(slug, stem){
+    const data = await F.api(
+      `/api/lecture?course=${encodeURIComponent(slug)}&stem=${encodeURIComponent(stem)}`);
+    return String(data.markdown || "");
+  }
+
+  /* 文首采集元信息（主讲 / 时间 / 回放来源等）自动折叠为单行摘要。 */
+  function splitLectureMarkdown(source){
+    const lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
+    const metaTokens = /录音|回放|转录|音视频|音频|视频|时长|源文件|录制|采集|来源|文件名|路径|主讲|教师|上课时间|关键词|讲义|教材|video|audio|media|source|path|file|duration|recording/i;
+    let index = 0;
+    while(index < lines.length && !lines[index].trim()) index += 1;
+    if(lines[index] && lines[index].trim() === "---"){
+      const end = lines.findIndex((line, pos)=>pos > index && line.trim() === "---");
+      if(end > index){
+        return {head: "", meta: lines.slice(index, end + 1).join("\n").trim(),
+          body: lines.slice(end + 1).join("\n")};
+      }
+    }
+    const head = [];
+    while(index < lines.length && /^#{1,2}\s/.test(lines[index].trim()) &&
+          head.length < 2){
+      head.push(lines[index]);
+      index += 1;
+      while(index < lines.length && !lines[index].trim()){
+        head.push(lines[index]);
+        index += 1;
+      }
+    }
+    const meta = [];
+    let found = false;
+    let cursor = index;
+    while(cursor < lines.length && meta.length <= 24){
+      const line = lines[cursor].trim();
+      if(!line){
+        let look = cursor;
+        while(look < lines.length && !lines[look].trim()) look += 1;
+        if(found && lines[look] && lines[look].trim() === "---"){
+          meta.push(...lines.slice(cursor, look + 1));
+          cursor = look + 1;
+        }
+        break;
+      }
+      if(line === "---"){
+        if(found){ meta.push(lines[cursor]); cursor += 1; }
+        break;
+      }
+      const looksMeta = /^[-*+]\s/.test(line) || /^>/.test(line) ||
+        /^\*\*[^*]+\*\*\s*[：:]/.test(line);
+      if(!looksMeta) break;
+      if(metaTokens.test(line)) found = true;
+      meta.push(lines[cursor]);
+      cursor += 1;
+    }
+    if(!found) return {head: "", meta: "", body: source};
+    return {head: head.join("\n").trim(), meta: meta.join("\n").trim(),
+      body: lines.slice(cursor).join("\n")};
+  }
+
+  function renderLectureMarkdown(container, source){
+    const parts = splitLectureMarkdown(source);
+    const pieces = [];
+    if(parts.head){
+      pieces.push(`<div class="md nt-md-head">${F.mdToHtml(parts.head)}</div>`);
+    }
+    if(parts.meta){
+      const count = parts.meta.split("\n").filter(line=>{
+        const text = line.trim();
+        return text && text !== "---";
+      }).length;
+      pieces.push(`<details class="nt-md-meta"><summary>
+        <span class="nt-md-meta-tag">采集信息</span>
+        <span>主讲 / 时间 / 回放来源等 ${count} 行</span>
+        <span class="meta">点击展开</span></summary>
+        <div class="nt-md-meta-body md">${F.mdToHtml(parts.meta)}</div>
+      </details>`);
+    }
+    pieces.push(`<div class="md">${F.mdToHtml(parts.body || source)}</div>`);
+    container.innerHTML = pieces.join("");
+    F.renderMath(container);
   }
 
   async function showMarkdown(panel, slug, stem){
     const body = panel.querySelector("#nt-reader-body");
     body.innerHTML = `<div class="empty">加载笔记…</div>`;
     try{
-      const data = await F.api(`/api/lecture?course=${encodeURIComponent(slug)}&stem=${encodeURIComponent(stem)}`);
-      body.innerHTML = `<div class="md">${F.mdToHtml(data.markdown)}</div>`;
-      F.renderMath(body);
+      const markdown = await loadLectureMarkdown(slug, stem);
+      if(currentLectureView !== "md" || !currentLecture ||
+         currentLecture.lecture.stem !== stem) return;
+      renderLectureMarkdown(body, markdown);
     }catch(err){ body.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
   }
 
   function showPdf(panel, lecture){
     const body = panel.querySelector("#nt-reader-body");
     if(!lecture.pdf){ body.innerHTML = `<div class="empty">该讲次没有 compiled PDF。</div>`; return; }
+    currentLectureView = "pdf";
     body.innerHTML = `<iframe class="pdf-frame nt-pdf" src="${esc(lecture.pdf.url)}"
       title="${esc(lecture.pdf.name||"PDF")}"></iframe>`;
+  }
+
+  /* ---------------------------------------------------- 沉浸式全屏阅读 ---- */
+  function openFullscreenReader(panel, state){
+    closeFullscreenReader();
+    fullscreenState = Object.assign({view: ""}, state);
+    const overlay = document.createElement("div");
+    overlay.className = "nt-fs";
+    overlay.id = "nt-fs";
+    overlay.innerHTML = `
+      <div class="nt-fs-bar">
+        <span class="nt-fs-title" id="nt-fs-title"></span>
+        <button type="button" class="btn ghost small" id="nt-fs-prev">‹ 上一篇</button>
+        <button type="button" class="btn ghost small" id="nt-fs-next">下一篇 ›</button>
+        <div class="seg nt-fs-seg">
+          <button type="button" data-fs-view="pdf">PDF</button>
+          <button type="button" data-fs-view="md">Markdown</button>
+        </div>
+        <a class="btn small" id="nt-fs-tab" target="_blank" rel="noreferrer">新标签页</a>
+        <button type="button" class="btn small" id="nt-fs-native">⛶ 浏览器全屏</button>
+        <button type="button" class="btn small nt-fs-exit" id="nt-fs-exit">✕ 退出全屏 (Esc)</button>
+      </div>
+      <div class="nt-fs-body" id="nt-fs-body"></div>`;
+    document.body.appendChild(overlay);
+    document.body.classList.add("nt-fs-open");
+    overlay.querySelector("#nt-fs-exit").onclick = ()=>closeFullscreenReader();
+    overlay.querySelector("#nt-fs-native").onclick = toggleNativeFullscreen;
+    overlay.querySelector("#nt-fs-prev").onclick = ()=>stepFullscreen(-1);
+    overlay.querySelector("#nt-fs-next").onclick = ()=>stepFullscreen(1);
+    overlay.querySelectorAll("[data-fs-view]").forEach(btn=>{
+      btn.onclick = ()=>{
+        fullscreenState.view = btn.dataset.fsView;
+        renderFullscreen();
+      };
+    });
+    renderFullscreen();
+  }
+
+  function fullscreenItems(){
+    const course = courseOf(fullscreenState ? fullscreenState.course : "");
+    if(!course) return [];
+    if(fullscreenState.kind === "compendium"){
+      return (course.compendiums || []).map(entry=>
+        ({kind:"compendium", id:entry.id, title:entry.title}));
+    }
+    return (course.lectures || []).map(lecture=>
+      ({kind:"lecture", stem:lecture.stem, title:lecture.title}));
+  }
+
+  function renderFullscreen(){
+    const overlay = document.getElementById("nt-fs");
+    if(!overlay || !fullscreenState) return;
+    const course = courseOf(fullscreenState.course);
+    if(!course){ closeFullscreenReader(); return; }
+    let item;
+    if(fullscreenState.kind === "compendium"){
+      const entry = (course.compendiums || []).find(
+        row=>row.id === fullscreenState.entryId);
+      if(!entry){ closeFullscreenReader(); return; }
+      item = {kind:"compendium", title:entry.title, pdfUrl:entry.pdf_url,
+        hasPdf:Boolean(entry.pdf_url),
+        sub:[entry.kind_label, entry.page_count ? entry.page_count + " 页" : ""]
+          .filter(Boolean).join(" · ")};
+    }else{
+      const lecture = (course.lectures || []).find(
+        row=>row.stem === fullscreenState.stem);
+      if(!lecture){ closeFullscreenReader(); return; }
+      item = {kind:"lecture", title:lecture.title,
+        pdfUrl:lecture.pdf ? lecture.pdf.url : "",
+        hasPdf:Boolean(lecture.pdf),
+        sub:[lecture.date, lecture.kind_label,
+          lecture.brick_count ? lecture.brick_count + " 砖" : ""]
+          .filter(Boolean).join(" · ")};
+    }
+    if(!fullscreenState.view){
+      fullscreenState.view = item.hasPdf ? "pdf" : "md";
+    }
+    if(fullscreenState.view === "pdf" && !item.hasPdf) fullscreenState.view = "md";
+    if(fullscreenState.view === "md" && item.kind === "compendium"){
+      fullscreenState.view = "pdf";
+    }
+    const title = overlay.querySelector("#nt-fs-title");
+    title.textContent = item.title;
+    title.title = item.title + (item.sub ? " · " + item.sub : "");
+    overlay.querySelectorAll("[data-fs-view]").forEach(btn=>{
+      const isPdf = btn.dataset.fsView === "pdf";
+      btn.disabled = isPdf ? !item.hasPdf : item.kind === "compendium";
+      btn.classList.toggle("active",
+        fullscreenState.view === (isPdf ? "pdf" : "md"));
+    });
+    const body = overlay.querySelector("#nt-fs-body");
+    if(fullscreenState.view === "pdf" && item.pdfUrl){
+      body.innerHTML = `<iframe class="nt-fs-frame"
+        src="${esc(item.pdfUrl)}#page=1&zoom=page-width"
+        title="${esc(item.title)}"></iframe>`;
+    }else if(fullscreenState.view === "md" && item.kind === "lecture"){
+      const stem = fullscreenState.stem;
+      body.innerHTML = `<div class="nt-fs-md">
+        <div class="empty">加载 Markdown…</div></div>`;
+      loadLectureMarkdown(fullscreenState.course, stem).then(markdown=>{
+        if(!fullscreenState || fullscreenState.kind !== "lecture" ||
+           fullscreenState.stem !== stem ||
+           !document.getElementById("nt-fs")) return;
+        const box = body.querySelector(".nt-fs-md");
+        if(box) renderLectureMarkdown(box, markdown);
+      }).catch(err=>{
+        const box = body.querySelector(".nt-fs-md");
+        if(box) box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      });
+    }else{
+      body.innerHTML = `<div class="empty">该资料暂无可预览内容。</div>`;
+    }
+    const tab = overlay.querySelector("#nt-fs-tab");
+    if(item.pdfUrl){
+      tab.href = item.pdfUrl;
+      tab.style.display = "";
+    }else{
+      tab.style.display = "none";
+    }
+    const items = fullscreenItems();
+    const index = items.findIndex(row=> fullscreenState.kind === "compendium"
+      ? row.id === fullscreenState.entryId
+      : row.stem === fullscreenState.stem);
+    overlay.querySelector("#nt-fs-prev").disabled = index <= 0;
+    overlay.querySelector("#nt-fs-next").disabled =
+      index < 0 || index >= items.length - 1;
+  }
+
+  function stepFullscreen(delta){
+    if(!fullscreenState) return;
+    const items = fullscreenItems();
+    const index = items.findIndex(row=> fullscreenState.kind === "compendium"
+      ? row.id === fullscreenState.entryId
+      : row.stem === fullscreenState.stem);
+    const next = items[index + delta];
+    if(!next) return;
+    if(fullscreenState.kind === "compendium") fullscreenState.entryId = next.id;
+    else fullscreenState.stem = next.stem;
+    fullscreenState.view = "";
+    renderFullscreen();
+  }
+
+  function closeFullscreenReader(){
+    const overlay = document.getElementById("nt-fs");
+    if(overlay) overlay.remove();
+    document.body.classList.remove("nt-fs-open");
+    fullscreenState = null;
+    if(document.fullscreenElement && document.exitFullscreen){
+      document.exitFullscreen().catch(()=>{});
+    }
+  }
+
+  async function toggleNativeFullscreen(){
+    try{
+      if(document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    }catch(err){
+      F.toast("浏览器全屏不可用：" + err.message);
+    }
   }
 
   async function runSearch(panel, query){
@@ -770,9 +1072,25 @@
   }
 
   function render(panel){
+    closeFullscreenReader();
     skeleton(panel);
     load(panel);
   }
+
+  document.addEventListener("keydown", event=>{
+    if(event.key === "Escape" && document.getElementById("nt-fs")){
+      event.preventDefault();
+      event.stopPropagation();
+      closeFullscreenReader();
+    }
+  });
+  document.addEventListener("fullscreenchange", ()=>{
+    const btn = document.getElementById("nt-fs-native");
+    if(btn){
+      btn.textContent = document.fullscreenElement
+        ? "⛶ 退出浏览器全屏" : "⛶ 浏览器全屏";
+    }
+  });
 
   F.registerTab("notes", render);
 })();

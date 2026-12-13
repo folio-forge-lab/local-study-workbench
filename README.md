@@ -198,11 +198,11 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
 | 知识砖看板 | 零模型依赖切砖、两级课程 / 讲次热力图、跨讲索引与检索 | `python -m src.bricks`（转发层） |
-| 笔记栏目 | 课程星标、置顶讲次、统一讲次列表 + Markdown/PDF 分屏阅读、FTS5 全文检索 | `/api/notes` |
+| 笔记栏目 | 课程星标、置顶讲次、统一讲次列表 + PDF 优先的 Markdown/PDF 分屏阅读、FTS5 全文检索；右侧阅读器可一键收起目录，并支持 `⛶ 全屏阅读` 沉浸层（100vw×100vh、上一篇/下一篇、浏览器原生全屏、Esc 退出） | `/api/notes` |
 | 间隔复习 | 三色掌握度、`again/hard/good` SRS、每日冲刺 | `python -m src.bricks sprint/review` |
 | 模拟考 | 按章节 / 标签抽题、笔试 / OJ、3 级提示、错题本联动 | `python -m src.exam` |
 | 速查表 | 安全双栏、LaTeX 净化、固定文件名原子覆盖、弱项汇编 | `python -m src.compendium` |
-| 合订本与资料汇编 | 「笔记」栏置顶专区：完整合订本（靛蓝）/ 精简速查表（琥珀）/ 背诵讲义汇编（青绿）语义分色卡片，展示页数、大小与更新时间，支持分屏 PDF 预览、页码跳转、新标签页与删除自建条目 | 「笔记」标签页 |
+| 合订本与资料汇编 | 「笔记」栏置顶专区：完整合订本（靛蓝）/ 精简速查表（琥珀）/ 背诵讲义汇编（青绿）语义分色卡片，展示页数、大小与更新时间，支持分屏 PDF 预览、页码跳转、卡片快捷全屏阅读、新标签页与删除自建条目；无 PDF 的讲次回退 Markdown 时会自动折叠文首采集信息 | 「笔记」标签页 |
 | 一键合订 | 勾选并排序当前课程的单讲 PDF 或已上传资料，合并为单一 PDF 并自动写入可点击目录书签；或按讲次范围与红 / 黄掌握状态精选知识砖生成考前汇编（pypdf + reportlab，零 LaTeX） | `POST /api/compendiums/bind`、`POST /api/compendiums/build` |
 | 本地上传 | 网页端直接上传 `.pdf`（≤ 64 MB），自动读取页数并登记到顶部专区 | `POST /api/compendiums/upload` |
 | 导入钩子 | `bricks` 只存档；`questions` 合并题库并重建 FTS | `POST /api/v1/import/bundle` |
@@ -341,7 +341,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    279 项离线单元测试（localhost / mock）
+├─ tests/                    286 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -623,7 +623,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 279 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 286 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
