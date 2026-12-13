@@ -99,11 +99,13 @@ def write_report(root: str | Path, plugin_id: str, check_id: str, *,
 
 
 class HostApi:
-    """交给插件的宿主 API 句柄（当前只暴露健康上报）。"""
+    """交给插件的宿主 API 句柄：健康上报与通用待办写入。"""
 
-    def __init__(self, workspace_root: str | Path, plugin_id: str) -> None:
+    def __init__(self, workspace_root: str | Path, plugin_id: str,
+                 registry: Any = None) -> None:
         self.workspace_root = str(workspace_root)
         self.plugin_id = str(plugin_id)
+        self.registry = registry
 
     def report_health(self, check_id: Any, status: Any, summary: str = "",
                       metrics: Mapping[str, Any] | None = None
@@ -113,6 +115,29 @@ class HostApi:
             raise ValueError("report_health 需要 check_id。")
         return write_report(self.workspace_root, self.plugin_id, check,
                             status=status, summary=summary, metrics=metrics)
+
+    def add_ddl(self, *, title: str, due: str, note: str = "",
+                link: str = "", course: str = "", semester: str = "",
+                source_label: str = "") -> dict[str, Any]:
+        """通过宿主待办状态机写入一条 DDL，并广播 ``ddl.added`` 事件。"""
+        from ..planner.ddl import add_ddl
+
+        item = add_ddl(
+            Path(self.workspace_root) / "ddls.json",
+            course=str(course or ""), title=str(title or ""),
+            due=str(due or ""), note=str(note or ""),
+            link=str(link or ""), semester=str(semester or ""),
+            source_label=str(source_label or f"plugin:{self.plugin_id}"))
+        if self.registry is not None:
+            try:
+                self.registry.notify_event("ddl.added", {
+                    "id": item.get("id"), "title": item.get("title"),
+                    "due": item.get("due"), "course": item.get("course"),
+                    "source": self.plugin_id,
+                })
+            except Exception:  # noqa: BLE001 - 广播失败不得回滚写入
+                pass
+        return item
 
 
 # -------------------------------------------------------- 外部连接器探针 ----

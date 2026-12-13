@@ -68,7 +68,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 旧工作区如果已有知识砖、题库、掌握度或速查表等学习数据，`study_pack` 会在首次
 加载时自动启用并补齐安装，平滑迁移；全新空工作区保持干净底座。
 
-## 四款官方插件（按需下载）
+## 五款官方插件（按需下载）
 
 主仓库默认不内置插件代码：安装目录 `plugins/` 已被 `.gitignore` 忽略，克隆后为空；
 官方插件以安装包形式放在 `registry/bundles/`，目录清单见 `registry/catalog.json`。
@@ -80,13 +80,16 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
+| **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 来源 / 地点搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，一键加进工作台待办；示例数据完全中性，不绑定任何学校或机构 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
 Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`；Calendar Sync
 则在「事务与监控」页挂载可视化周 / 月日历，提供「日历订阅」快捷入口、
-「列表视图 | 日历视图」切换，并在插件中心提供配置面板；插件停用时日历自动降级
-为内置只读排期，并可一键启用。
+「列表视图 | 日历视图」切换，并在插件中心提供配置面板；Info Feed 增加
+「资讯」标签页，两级订阅树与快捷入口均由本地配置驱动，可对接任意组织机构，
+并提供 `/feed <标题> | <链接>` 网关指令用于单篇转发入库。
+插件停用时日历自动降级为内置只读排期，并可一键启用。
 接口、数据格式与开发方式见后文和 [docs/plugin-guide.md](docs/plugin-guide.md)。
 
 ## 3 分钟快速上手
@@ -248,6 +251,23 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 跨平台教程 | 配置面板内嵌 iPhone / iPad、Mac、Google 日历与 Outlook / 通用客户端绑定步骤 | 「日历订阅」→「绑定教程」 |
 | 独立存储 | `<工作区>/plugin_data/calendar_sync/`：`config.json`、`state.json` 与生成的 `schedule.ics` / `timetable.ics`；停用只停同步，不删配置 | `plugin_data/calendar_sync/` |
 
+### Info Feed 插件（官方包源 `registry/bundles/info_feed/`）
+
+机构 / 院系两级的资讯与公告聚合：把网页、RSS 与本地推送统一成按日期分组的时间轴，
+可一键写入待办（默认关闭，插件中心一键开启；完全与学校 / 机构无关）：
+
+| 能力 | 说明 | 入口 |
+| --- | --- | --- |
+| 两级订阅树 | `groups → sources` 结构（`web` / `rss` / `local_push`），首次从 `feed_catalog.example.json` 初始化；订阅勾选实时持久化，并显示各分组已订阅数与信源近期条数 | `GET /api/info_feed`、`POST /api/info_feed/subscriptions` |
+| 时间轴卡片 | 按「今天 / 明天 / MM月DD日 周X」分组；展示分类、来源、`要报名`、时间地点、报名截止与摘要，附「原文」与「加进待办」 | 「资讯」标签页 |
+| 快捷入口 | 由 `quick_links` 动态驱动；内置通用的学期起始日 / 当前周数计算弹窗，其余外链按配置渲染 | `feed_catalog.json → quick_links` |
+| 一键加待办 | 经 `host_api.add_ddl` 写入工作台待办（标题、截止、摘要、原文链接），并广播 `ddl.added` 联动日历订阅；写入后按钮变为「已加待办」并持久化去重 | `POST /api/info_feed/add-ddl` |
+| 本地同步 | 外部脚本可整体更新目录（分组 / 信源 / quick_links）或推送条目（按 id 合并或替换） | `POST /api/info_feed/catalog`、`POST /api/info_feed/sync` |
+| 微信 / 网关 | `/feed <标题> \| <链接>` 把单篇转发写入第一条 `local_push` 信源，重复条目按 id 去重 | `POST /api/bot/command` |
+| 独立存储 | `<工作区>/state/feed_catalog.json`、`feed_items.json`、`feed_subscriptions.json`、`feed_added.json`；停用不删数据 | `state/` |
+
+数据契约与字段说明见 [docs/data-contracts.md](docs/data-contracts.md) §7.8。
+
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
 
@@ -341,7 +361,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    286 项离线单元测试（localhost / mock）
+├─ tests/                    295 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -623,7 +643,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 286 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 295 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

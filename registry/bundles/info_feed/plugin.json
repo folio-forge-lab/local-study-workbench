@@ -1,0 +1,66 @@
+{
+  "id": "info_feed",
+  "name": "资讯与公告聚合（Info Feed）",
+  "version": "1.0.0",
+  "host_api": "1.6",
+  "description": "按机构 / 院系两级分组聚合网页、RSS 与本地推送的公告与活动：快捷入口、订阅树、关键词搜索、时间轴卡片与一键加待办；全部数据保存在本机 state/ 目录，不含任何学校或机构绑定。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "permissions": [
+    "workspace.state.read",
+    "workspace.state.write",
+    "workspace.ddl.write"
+  ],
+  "nav_tabs": [
+    {
+      "id": "info_feed",
+      "label": "资讯",
+      "icon": "📰",
+      "render": "web/feed.js",
+      "handler": "tab_feed"
+    }
+  ],
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/info_feed",
+      "handler": "get_feed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/info_feed/subscriptions",
+      "handler": "post_subscriptions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/info_feed/add-ddl",
+      "handler": "post_add_ddl"
+    },
+    {
+      "method": "POST",
+      "path": "/api/info_feed/sync",
+      "handler": "post_sync"
+    },
+    {
+      "method": "POST",
+      "path": "/api/info_feed/catalog",
+      "handler": "post_catalog"
+    }
+  ],
+  "gateway_commands": [
+    {
+      "name": "feed",
+      "handler": "gateway_feed",
+      "usage": "/feed <标题> | <链接>",
+      "summary": "把一条转发资讯加入本地资讯流"
+    }
+  ],
+  "health_checks": [
+    {
+      "id": "info_feed.store",
+      "label": "资讯与订阅存储",
+      "handler": "health_feed"
+    }
+  ]
+}

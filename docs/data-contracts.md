@@ -1692,6 +1692,9 @@ overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 
 `host_api.report_health(check_id, status, summary, metrics)` 用于上报插件
 心跳（见 4.6）；启用 / 停用插件时健康监控项数量自动增减。
+`host_api.add_ddl(title, due, note, link, course, semester, source_label)`
+通过宿主待办状态机写入一条 DDL，写入成功后广播 `ddl.added`
+（`calendar_sync` 等监听方据此自动刷新订阅），返回 DDL 条目。
 handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
 统一登记响应 `files` 清单）、
@@ -1821,6 +1824,30 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   `category` 为 `life` 或 `project` 的空间，`saved_to` 记录转存历史；
 - 插件停用只解除导航与接口挂载，不删除 `clips/` 或已转存的资料。
 
+### 7.8 资讯与公告聚合：`info_feed`
+
+`info_feed`（默认关闭，完全与学校 / 机构无关）的状态文件统一位于
+`<工作区>/state/`，首次访问从插件目录的 `feed_*.example.json` 初始化：
+
+| 文件 | 说明 |
+| --- | --- |
+| `feed_catalog.json` | `groups[{id,name,sources[]}]` 与 `quick_links[{id,label,type,url}]`；信源字段 `id/name/type/default_subscribed`，类型 `web` / `rss` / `local_push` |
+| `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/location/deadline/requires_signup/summary/url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
+| `feed_subscriptions.json` | `{source_ids: [...]}` 用户订阅勾选 |
+| `feed_added.json` | `{items: {<item_id>: {ddl_id, added_at}}}` 加待办去重映射 |
+
+- `quick_links[].type`：`calendar_widget`（前端内置学期起始日 / 当前周数弹窗）
+  或 `link`（外链）；示例仅提供通用的「日程 / 周期视图」入口；
+- 接口：`GET /api/info_feed?filter=subscribed|all&q=`、`POST /api/info_feed/subscriptions`
+  （`source_ids` 或 `toggles`）、`POST /api/info_feed/add-ddl`（去重写入待办）、
+  `POST /api/info_feed/sync`（`items` 按 id 合并，`replace` 可整体替换）、
+  `POST /api/info_feed/catalog`（整体更新目录，失效订阅自动清理）；
+- 网关指令：`/feed <标题> | <链接>` 写入第一条 `local_push` 信源，
+  id 由标题 + 链接哈希生成，重复转发不会产生新条目；
+- 加待办截止时间优先取 `deadline`，其次 `event_time`、`published_at`；
+  备注带入摘要、来源与地点，原文链接写入 `link`；
+- 示例数据仅使用 `org_main` / `dept_cs` 等中性分组与 `example.com` 链接。
+
 ---
 
 ## 8. 版本与兼容策略
@@ -1835,6 +1862,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-13 | 1.14 | 官方插件 `info_feed`（资讯与公告聚合）：`state/feed_*.json` 两级目录 / 条目 / 订阅 / 加待办去重契约；`GET /api/info_feed`、订阅、加待办与本地同步接口；`host_api.add_ddl` 通用待办写入与 `ddl.added` 广播；「资讯」标签页快捷入口、订阅树、时间轴卡片与一键加待办 |
 | 2026-12-13 | 1.13 | Study Pack 1.1「合订本与资料汇编」：`compendiums.json` 索引与课程 `compendiums/` 目录（§3.11）；`/api/compendiums` 列表、二进制上传、pypdf 装订（目录书签）与 reportlab 知识砖精选汇编、安全删除；宿主 `api_handlers` 新增 `binary` 标记（64 MB 上限），`/api/file` 新增 `compendiums` 根；笔记栏置顶分区、语义分色卡片与分屏 PDF 预览 |
 | 2026-12-13 | 1.12 | 响应式双栏仪表盘：「概览」KPI 胶囊条 + 1.35fr / 1fr 驾驶舱（今日课表、紧急 DDL、冲刺与考试、健康简报），`/api/overview` 新增 `exams`；「事务与监控」固定工具栏 + 列表视图 1.6fr / 1fr（待办主区 + 吸顶监控侧栏，`/api/affairs` 新增 `completed_ddls`）与全宽日历视图；插件清单新增 `calendar_view` 挂载声明，`calendar_sync` 1.2 提供 `GET /api/plugins/calendar_sync/grid` 周 / 月聚合与 `web/calendar.js` 可视化日历（教学周翻页、课程分色、DDL / 考试分层、轻量增改与快速添加待办） |
 | 2026-12-13 | 1.11 | 周期课表模块：`timetable.json` 学期分桶、日期 / RRULE 计算、JSON / ICS 导入与 `GET/POST /api/timetable*`；「概览」今日课表卡片与「事务与监控」课表管理区；`calendar_sync` 1.1 合并输出周期课表 + 已确认 DDL + 考试（merged / split 双模式、Gist 多文件、RRULE 事件） |

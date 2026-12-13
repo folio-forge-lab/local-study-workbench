@@ -360,7 +360,7 @@ class PluginRegistry:
             "plugin_data_dir": str(self.root / "plugin_data" / plugin_id),
             "plugin_id": plugin_id,
             "registry": self,
-            "host_api": HostApi(self.root, plugin_id),
+            "host_api": HostApi(self.root, plugin_id, registry=self),
         }
         try:
             hook(context, *extra)

@@ -9,6 +9,9 @@ venv/
 /data/
 /upstream/
 
+# 工作区状态（订阅、已读标记、令牌等本机运行期数据）
+/state/
+
 # 运行期产物
 *.sqlite
 *.sqlite-*

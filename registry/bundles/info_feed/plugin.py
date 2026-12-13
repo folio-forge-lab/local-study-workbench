@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""资讯与公告聚合插件：生命周期钩子与清单 handler 导出。"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from src.common.workspace import Workspace
+from . import routes, store
+
+PLUGIN_ID = "info_feed"
+
+
+def on_load(context: dict) -> None:
+    root = str(context.get("workspace_root") or "").strip()
+    if not root:
+        return
+    store.bind_host_api(root, context.get("host_api"))
+    try:
+        store.ensure_state(Workspace.open(root))
+    except Exception:  # noqa: BLE001 - 首次读取失败不阻断插件加载
+        pass
+
+
+def on_enable(context: dict) -> None:
+    """只确保 state/ 下四份状态文件存在，绝不清空既有订阅与条目。"""
+    root = str(context.get("workspace_root") or "").strip()
+    if not root:
+        return
+    store.bind_host_api(root, context.get("host_api"))
+    try:
+        store.ensure_state(Workspace.open(root))
+    except Exception:  # noqa: BLE001
+        return
+    host_api = context.get("host_api")
+    if host_api is not None:
+        try:
+            workspace = Workspace.open(root)
+            report = store.health(workspace)
+            host_api.report_health("info_feed.store", report["status"],
+                                   report["summary"],
+                                   report.get("metrics"))
+        except Exception:  # noqa: BLE001 - 心跳失败不影响启用
+            pass
+
+
+def on_disable(context: dict) -> None:
+    """停用只解除挂载；订阅、条目与加待办映射全部保留。"""
+    return None
+
+
+def tab_feed(context: dict | None = None) -> dict:
+    return {"id": "info_feed"}
+
+
+def health_feed(workspace: Workspace) -> dict:
+    return store.health(workspace)
+
+
+get_feed = routes.get_feed
+post_subscriptions = routes.post_subscriptions
+post_add_ddl = routes.post_add_ddl
+post_sync = routes.post_sync
+post_catalog = routes.post_catalog
+gateway_feed = routes.gateway_feed

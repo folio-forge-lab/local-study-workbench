@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-01T00:00:00+08:00",
+  "groups": [
+    {
+      "id": "org_main",
+      "name": "机构总览",
+      "sources": [
+        {
+          "id": "org_notice",
+          "name": "综合信息网",
+          "type": "web",
+          "default_subscribed": true
+        },
+        {
+          "id": "org_calendar",
+          "name": "学术日历",
+          "type": "rss",
+          "default_subscribed": true
+        }
+      ]
+    },
+    {
+      "id": "dept_cs",
+      "name": "计算机系（示例）",
+      "sources": [
+        {
+          "id": "cs_news",
+          "name": "院系公告",
+          "type": "web",
+          "default_subscribed": true
+        },
+        {
+          "id": "cs_push",
+          "name": "本地推送（示例）",
+          "type": "local_push",
+          "default_subscribed": false
+        }
+      ]
+    }
+  ],
+  "quick_links": [
+    {
+      "id": "calendar",
+      "label": "日程 / 周期视图",
+      "type": "calendar_widget",
+      "url": ""
+    }
+  ]
+}
