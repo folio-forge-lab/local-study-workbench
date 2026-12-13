@@ -541,6 +541,33 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .event-list-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 6px}
 .event-list-head h3{margin:0}
 
+/* ---------- 周期课表 ---------- */
+.tt-card{padding:0}
+.tt-summary{list-style:none;display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;
+  cursor:pointer;padding:15px}
+.tt-summary::-webkit-details-marker{display:none}
+.tt-summary::before{content:"▸";color:var(--faint);font-size:12px;margin-top:5px;
+  transition:transform .15s ease}
+.tt-card[open] .tt-summary::before{transform:rotate(90deg)}
+.tt-summary h2{font-size:15px}
+.tt-summary .actions{margin-left:auto}
+.tt-body{padding:0 15px 15px}
+.tt-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border-top:1px dashed var(--line);padding:8px 2px;font-size:13px}
+.tt-row:first-child{border-top:0}
+.tt-row.tt-now{background:var(--green-bg);border-radius:8px;box-shadow:inset 3px 0 0 var(--green);
+  border-top-color:transparent}
+.tt-row.tt-next{background:var(--blue-soft);border-radius:8px;box-shadow:inset 3px 0 0 var(--blue);
+  border-top-color:transparent}
+.tt-time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;white-space:nowrap}
+.tt-title{font-weight:650}
+.tt-loc{color:var(--muted);font-size:12px}
+.tt-manage-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border-top:1px dashed var(--line);padding:8px 2px}
+.tt-manage-row:first-of-type{border-top:0}
+.tt-manage-row .actions{margin-left:auto}
+.tt-manage-row .tt-title{min-width:120px}
+
 /* ---------- Calendar Sync 配置面板 ---------- */
 .cal-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
   gap:8px;margin:4px 0}
@@ -646,6 +673,13 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
       </div>
     </div>
     <div class="card health-strip" id="overview-health" style="display:none"></div>
+    <div class="card" id="today-timetable-card" style="display:none">
+      <div class="card-hd"><h2>今日课表</h2><span class="sub" id="tt-today-sub"></span>
+        <div class="actions" style="margin-left:auto">
+          <button class="btn ghost small" data-empty="affairs">管理课表</button>
+        </div></div>
+      <div id="today-timetable"></div>
+    </div>
     <div class="grid2">
       <div class="card">
         <div class="card-hd"><h2>今日待办</h2>
@@ -742,6 +776,21 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
       </div>
       <div id="affairs-body"></div>
     </div>
+    <details class="card tt-card" id="timetable-card">
+      <summary class="tt-summary">
+        <div>
+          <h2>周期课表</h2>
+          <span class="sub">按学期隔离的每周固定课程；自动计算日期并生成日历订阅事件</span>
+        </div>
+        <div class="actions" onclick="event.stopPropagation()">
+          <button class="btn small primary" id="tt-add">新增课程</button>
+          <button class="btn ghost small" id="tt-import">JSON / ICS 导入</button>
+        </div>
+      </summary>
+      <div id="timetable-body" class="tt-body">
+        <div class="empty">展开后加载…</div>
+      </div>
+    </details>
   </section>
 </main>
 
@@ -2159,6 +2208,7 @@ async function loadToday(){
       : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
     renderWidgets(overview);
     if(HEALTH) renderHealthStrip(HEALTH); else loadHealth();
+    loadTimetable();
     bindEmptyActions($("#tab-today"));
   }catch(err){
     $("#today-ddls").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
@@ -2554,6 +2604,7 @@ async function loadAffairs(){
     };
     bindEmptyActions(box);
     renderAffairsShortcuts();
+    loadTimetable();
   }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 $("#watch-run").onclick = async ()=>{
@@ -2573,6 +2624,240 @@ $("#brief-build").onclick = async ()=>{
     loadAffairs();
   }catch(err){ toast(err.message); }
 };
+
+/* ---------- 周期课表 ---------- */
+let TIMETABLE = null;
+const TT_WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+function ttWeeksText(weeks){
+  const ordered = Array.from(new Set((weeks || []).map(Number)
+    .filter(w=>w>=1 && w<=30))).sort((a,b)=>a-b);
+  const parts = []; let start = null, prev = null;
+  ordered.forEach(week=>{
+    if(start === null){ start = prev = week; return; }
+    if(week === prev + 1){ prev = week; return; }
+    parts.push(prev > start ? start + "-" + prev : String(start));
+    start = prev = week;
+  });
+  if(start !== null) parts.push(prev > start ? start + "-" + prev : String(start));
+  return parts.join(",");
+}
+function ttParseWeeks(text){
+  const weeks = new Set(); let error = "";
+  String(text || "").replace(/[，、]/g, ",").split(",").forEach(part=>{
+    part = part.trim(); if(!part) return;
+    const range = part.match(/^(\d{1,2})\s*[-–—~至]\s*(\d{1,2})$/);
+    if(range){
+      let low = Number(range[1]), high = Number(range[2]);
+      if(low > high){ const temp = low; low = high; high = temp; }
+      for(let w = low; w <= high; w++) weeks.add(w);
+      return;
+    }
+    if(/^\d{1,2}$/.test(part)){ weeks.add(Number(part)); return; }
+    error = part;
+  });
+  if(error) throw new Error("无法识别的教学周写法：" + error);
+  return Array.from(weeks).sort((a,b)=>a-b);
+}
+function ttStatusBadge(status){
+  return ({ongoing:badge("green","进行中"), next:badge("blue","下一节"),
+    upcoming:badge("slate","稍后"), done:badge("slate","已结束")})[status] || "";
+}
+function ttNextText(next){
+  if(!next || !next.entry) return "";
+  const date = String(next.date || "").slice(5);
+  const time = String(next.start || "").slice(11, 16);
+  const place = next.entry.location ? " @" + next.entry.location : "";
+  return `${date} ${time} ${next.entry.title}${place}`;
+}
+function renderTodayTimetable(){
+  const card = $("#today-timetable-card");
+  const box = $("#today-timetable");
+  if(!card || !box) return;
+  const data = TIMETABLE;
+  if(!data || !(data.entries || []).length){ card.style.display = "none"; return; }
+  card.style.display = "";
+  const today = data.today || {};
+  const sub = $("#tt-today-sub");
+  if(sub){
+    sub.textContent = [today.date || "", today.weekday_label || "",
+      today.teaching_week ? "第 " + today.teaching_week + " 教学周" : ""]
+      .filter(Boolean).join(" · ");
+  }
+  const items = today.items || [];
+  const rows = items.map(row=>{
+    const entry = row.entry || {};
+    const cls = row.status === "ongoing" ? "tt-now" : row.status === "next" ? "tt-next" : "";
+    return `<div class="tt-row ${cls}">
+      <span class="tt-time">${esc(String(row.start || "").slice(11,16))}–${esc(String(row.end || "").slice(11,16))}</span>
+      <span class="tt-title">${esc(entry.title || "")}</span>
+      ${entry.location ? `<span class="tt-loc">@${esc(entry.location)}</span>` : ""}
+      ${ttStatusBadge(row.status)}</div>`;
+  }).join("");
+  const nextHint = (today.next && today.next.date !== today.date)
+    ? `<div class="meta" style="margin-top:6px">下一节：${esc(ttNextText(today.next))}</div>` : "";
+  box.innerHTML = (rows || `<div class="empty">今天没有课。</div>`) + nextHint;
+}
+function renderTimetableBody(){
+  const box = $("#timetable-body");
+  if(!box) return;
+  const data = TIMETABLE;
+  if(!data){ box.innerHTML = `<div class="empty">加载中…</div>`; return; }
+  const entries = data.entries || [];
+  const readonly = READ_ONLY();
+  const rows = entries.map(entry=>{
+    const dates = entry.dates || [];
+    const range = dates.length
+      ? `${String(dates[0].date).slice(5)} ~ ${String(dates[dates.length-1].date).slice(5)}（${dates.length} 次）`
+      : "—";
+    return `<div class="tt-manage-row">
+      <span class="badge blue">${esc(entry.weekday_label || TT_WEEKDAYS[(entry.weekday||1)-1])}</span>
+      <span class="tt-time">${esc(entry.start_time)}–${esc(entry.end_time)}</span>
+      <span class="tt-title">${esc(entry.title)}</span>
+      <span class="meta">${entry.location ? esc(entry.location) + " · " : ""}第 ${esc(entry.weeks_text || "")} 周 · ${esc(range)}</span>
+      <span class="actions">
+        <button class="btn small" data-tt-edit="${esc(entry.id)}" ${readonly?"disabled":""}>编辑</button>
+        <button class="btn ghost small" data-tt-del="${esc(entry.id)}" ${readonly?"disabled":""}>删除</button>
+      </span></div>`;
+  }).join("") || `<div class="empty">还没有周期课程；点「新增课程」或导入 JSON / ICS。</div>`;
+  const note = !data.start_date
+    ? `<div class="parse-warnings">当前学期未配置开学日期：日期与教学周无法计算，可在顶栏「学期」中补充。</div>`
+    : "";
+  box.innerHTML = `<div class="meta">当前学期 ${esc(data.semester || "")} · 开学日期 ${esc(data.start_date || "未配置")} · 共 ${entries.length} 门固定课程</div>
+    ${note}${rows}${readonly ? `<div class="meta" style="margin-top:8px">历史学期为只读视图，切回活跃学期后可编辑。</div>` : ""}`;
+  box.querySelectorAll("[data-tt-edit]").forEach(btn=>{
+    btn.onclick = ()=>{
+      const entry = entries.find(row=>row.id === btn.dataset.ttEdit);
+      openTimetableEditor(entry);
+    };
+  });
+  box.querySelectorAll("[data-tt-del]").forEach(btn=>{
+    btn.onclick = async ()=>{
+      if(!window.confirm("删除这门周期课程？已同步到日历的事件会在下次刷新后消失。")) return;
+      try{
+        const data2 = await api("/api/timetable/delete",
+          {method:"POST", body:JSON.stringify({id:btn.dataset.ttDel})});
+        TIMETABLE = data2;
+        renderTodayTimetable(); renderTimetableBody();
+        toast("已删除周期课程");
+      }catch(err){ toast(err.message); }
+    };
+  });
+}
+async function loadTimetable(){
+  try{
+    TIMETABLE = await api("/api/timetable");
+  }catch(err){
+    TIMETABLE = null;
+  }
+  renderTodayTimetable();
+  renderTimetableBody();
+}
+function openTimetableEditor(entry){
+  if(READ_ONLY()){ toast("历史学期为只读视图：请先切回活跃学期"); return; }
+  const current = entry || {};
+  const spaceOptions = [`<option value="">不关联空间</option>`]
+    .concat((SPACES || []).map(space=>`<option value="${esc(space.slug)}"
+      ${space.slug === current.space_id ? "selected" : ""}>${esc(space.name)}</option>`)).join("");
+  const weekdayOptions = TT_WEEKDAYS.map((label, index)=>
+    `<option value="${index+1}" ${Number(current.weekday) === index+1 ? "selected" : ""}>${label}</option>`).join("");
+  showModal(entry ? "编辑周期课程" : "新增周期课程", `
+    <div class="form-grid" style="grid-template-columns:1fr">
+      <section>
+        <div class="field"><label>课程名称</label>
+          <input id="tt-title" value="${esc(current.title || "")}" placeholder="例如：高等数学（示例）"></div>
+        <div class="field"><label>关联空间（可选）</label>
+          <select id="tt-space">${spaceOptions}</select></div>
+        <div class="parse-row">
+          <div class="parse-field"><label>星期</label>
+            <select id="tt-weekday">${weekdayOptions}</select></div>
+          <div class="parse-field"><label>教学周</label>
+            <input id="tt-weeks" value="${esc(ttWeeksText(current.weeks || []))}" placeholder="例如 11-16 或 11,13,15"></div>
+        </div>
+        <div class="parse-row">
+          <div class="parse-field"><label>开始时间</label>
+            <input id="tt-start" type="time" value="${esc(current.start_time || "08:00")}"></div>
+          <div class="parse-field"><label>结束时间</label>
+            <input id="tt-end" type="time" value="${esc(current.end_time || "09:50")}"></div>
+        </div>
+        <div class="field"><label>地点</label>
+          <input id="tt-location" value="${esc(current.location || "")}" placeholder="例如：教一 101"></div>
+        <div class="field"><label>备注（可选）</label>
+          <input id="tt-note" value="${esc(current.note || "")}"></div>
+        <div class="actions"><button class="btn primary" id="tt-save">保存</button></div>
+      </section>
+    </div>`);
+  $("#tt-save").onclick = async ()=>{
+    let weeks;
+    try{ weeks = ttParseWeeks($("#tt-weeks").value); }
+    catch(err){ toast(err.message); return; }
+    if(!weeks.length){ toast("教学周不能为空"); return; }
+    const payload = {
+      id: current.id || "",
+      title: $("#tt-title").value.trim(),
+      space_id: $("#tt-space").value,
+      weekday: Number($("#tt-weekday").value),
+      start_time: $("#tt-start").value,
+      end_time: $("#tt-end").value,
+      location: $("#tt-location").value.trim(),
+      weeks,
+      note: $("#tt-note").value.trim(),
+    };
+    if(!payload.title){ toast("课程名称不能为空"); return; }
+    try{
+      const data = await api("/api/timetable/save",
+        {method:"POST", body:JSON.stringify({entry:payload})});
+      closeModal();
+      TIMETABLE = data;
+      renderTodayTimetable(); renderTimetableBody();
+      toast("周期课程已保存");
+    }catch(err){ toast(err.message); }
+  };
+}
+function openTimetableImport(){
+  if(READ_ONLY()){ toast("历史学期为只读视图：请先切回活跃学期"); return; }
+  showModal("导入周期课表", `
+    <div class="parse-zone">
+      <div class="parse-row">
+        <div class="parse-field"><label>格式</label>
+          <select id="tt-format">
+            <option value="json">JSON 条目数组</option>
+            <option value="ics">ICS 日历文件</option>
+          </select></div>
+        <div class="parse-field"><label>选择文件（可选）</label>
+          <input type="file" id="tt-file" accept=".json,.ics,application/json,text/calendar"></div>
+      </div>
+      <div class="parse-field"><label>粘贴内容</label>
+        <textarea id="tt-content" placeholder='[{"title":"示例课程","weekday":2,"start_time":"08:00","end_time":"09:50","location":"教一 101","weeks":[11,12,13,14,15,16]}]'></textarea></div>
+      <label class="chk"><input type="checkbox" id="tt-replace"> 导入前清空本学期现有课表</label>
+      <div class="actions"><button class="btn primary" id="tt-import-run">导入</button></div>
+      <p class="meta">ICS 支持每周重复事件（RRULE FREQ=WEEKLY + COUNT/UNTIL），按学期开学日期换算教学周与星期。</p>
+    </div>`);
+  const fileInput = $("#tt-file");
+  fileInput.onchange = async ()=>{
+    const file = fileInput.files[0];
+    if(!file) return;
+    $("#tt-content").value = await file.text();
+    if(String(file.name).toLowerCase().endsWith(".ics")) $("#tt-format").value = "ics";
+  };
+  $("#tt-import-run").onclick = async ()=>{
+    const content = $("#tt-content").value.trim();
+    if(!content){ toast("请粘贴或选择要导入的内容"); return; }
+    try{
+      const data = await api("/api/timetable/import", {method:"POST",
+        body:JSON.stringify({format: $("#tt-format").value, content,
+          replace: $("#tt-replace").checked})});
+      closeModal();
+      TIMETABLE = data;
+      renderTodayTimetable(); renderTimetableBody();
+      const info = data.import || {};
+      toast(`导入完成：新增 ${info.added || 0} / 更新 ${info.updated || 0}`);
+    }catch(err){ toast(err.message); }
+  };
+}
+$("#tt-add").onclick = ()=>openTimetableEditor(null);
+$("#tt-import").onclick = openTimetableImport;
+const ttCard = $("#timetable-card");
+if(ttCard) ttCard.addEventListener("toggle", ()=>{ if(ttCard.open) renderTimetableBody(); });
 
 /* ---------- 聊天 ---------- */
 const chatPanel = $("#chat-panel");

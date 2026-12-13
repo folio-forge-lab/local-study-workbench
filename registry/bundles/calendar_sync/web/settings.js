@@ -78,7 +78,8 @@
           <div class="meta">上次同步
             <span title="${esc(state.last_sync_at || "")}">${esc(fmtWhen(state.last_sync_at))}</span>
             ${state.last_reason ? " · 触发 " + esc(state.last_reason) : ""}</div>
-          <div class="meta">待办 ${Number(counts.ddl || 0)} 条 · 考试 ${Number(counts.exams || 0)} 场</div>
+          <div class="meta">待办 ${Number(counts.ddl || 0)} 条 · 考试 ${Number(counts.exams || 0)} 场 · 课表 ${Number(counts.timetable || 0)} 节</div>
+          <div class="meta">输出模式：${state.mode === "split" ? "课表 / DDL 分源订阅" : "合并单源（推荐）"}</div>
           ${state.last_error ? `<div class="meta" style="color:var(--red)">${esc(state.last_error)}</div>` : ""}
         </div>
         <div class="cal-status-card">
@@ -131,14 +132,28 @@
             <code class="cal-link">${esc(links.gist_webcal)}</code>
             <button class="btn small" data-copy-gist-webcal>复制 webcal</button>
           </div>
+          ${links.mode === "split" && links.timetable_gist_https ? `
+          <div class="cal-link-row">
+            <span class="meta">课表分源：</span>
+            <code class="cal-link">${esc(links.timetable_gist_https)}</code>
+            <button class="btn small" data-copy-gist-timetable>复制 https</button>
+          </div>
+          <div class="cal-link-row">
+            <code class="cal-link">${esc(links.timetable_gist_webcal)}</code>
+            <button class="btn small" data-copy-gist-timetable-webcal>复制 webcal</button>
+          </div>` : ""}
           <p class="meta">首次推送成功后，这里会显示基于 Gist 原始文件地址的订阅链接。</p>`
         : `<p class="meta">在「配置」页填写 Gist ID 与仅含 gist 权限的 Token，点「立即同步」推送成功后即可获得公网订阅链接。</p>`}
       </div>
       <div class="cal-section">
         <b>单次下载（兜底）</b>
-        <p class="meta">直接下载当前学期待办与考试日程，可手动导入任意日历客户端。</p>
-        <a class="btn small" href="/api/plugins/calendar_sync/calendar.ics"
-          download="schedule.ics">下载 schedule.ics</a>
+        <p class="meta">直接下载当前学期待办与考试日程，可手动导入任意日历客户端；课表可单独下载。</p>
+        <div class="actions">
+          <a class="btn small" href="/api/plugins/calendar_sync/calendar.ics?source=ddl"
+            download="schedule.ics">下载待办 / 考试 .ics</a>
+          <a class="btn small" href="/api/plugins/calendar_sync/calendar.ics?source=timetable"
+            download="timetable.ics">下载课表 .ics</a>
+        </div>
       </div>`;
   }
 
@@ -174,6 +189,11 @@
               <option value="active" ${events.scope === "active" ? "selected" : ""}>当前活跃学期</option>
               <option value="all" ${events.scope === "all" ? "selected" : ""}>全部未归档待办</option>
             </select></div>
+          <div class="field"><label>日历输出模式</label>
+            <select id="cal-mode">
+              <option value="merged" ${events.calendar_mode !== "split" ? "selected" : ""}>合并单源（课表 + 待办 + 考试，推荐）</option>
+              <option value="split" ${events.calendar_mode === "split" ? "selected" : ""}>课表 / 待办分源订阅</option>
+            </select></div>
           <div class="field"><label>时区</label>
             <input id="cal-timezone" value="${esc(events.timezone || "Asia/Shanghai")}"></div>
           <div class="field"><label>提前提醒（分钟，0 表示不提醒）</label>
@@ -181,6 +201,8 @@
               value="${Number(events.alarm_minutes || 30)}"></div>
           <label class="chk"><input type="checkbox" id="cal-include-exams"
             ${events.include_exams ? "checked" : ""}> 包含考试日期</label>
+          <label class="chk" style="margin-top:6px"><input type="checkbox" id="cal-include-timetable"
+            ${events.include_timetable !== false ? "checked" : ""}> 包含周期课表</label>
           <label class="chk" style="margin-top:6px"><input type="checkbox" id="cal-webcal-enabled"
             ${webcal.enabled ? "checked" : ""}> 启用本地令牌订阅源</label>
         </section>
@@ -289,6 +311,12 @@
     root.querySelectorAll("[data-copy-gist-webcal]").forEach(btn=>{
       btn.onclick = ()=>copyText(links.gist_webcal, "Gist webcal 链接");
     });
+    root.querySelectorAll("[data-copy-gist-timetable]").forEach(btn=>{
+      btn.onclick = ()=>copyText(links.timetable_gist_https, "课表分源链接");
+    });
+    root.querySelectorAll("[data-copy-gist-timetable-webcal]").forEach(btn=>{
+      btn.onclick = ()=>copyText(links.timetable_gist_webcal, "课表分源 webcal");
+    });
     const reset = root.querySelector("[data-reset-token]");
     if(reset) reset.onclick = ()=>resetToken(root, reset);
   }
@@ -323,7 +351,8 @@
       const sync = result.sync || {};
       if(sync.ok){
         F.toast("同步完成：待办 " + ((sync.counts || {}).ddl || 0) +
-          " 条 / 考试 " + ((sync.counts || {}).exams || 0) + " 场");
+          " 条 / 考试 " + ((sync.counts || {}).exams || 0) + " 场 / 课表 " +
+          ((sync.counts || {}).timetable || 0) + " 节");
       }else{
         F.toast("同步完成，但推送失败：" + (sync.error || "未知原因"));
       }
@@ -354,9 +383,11 @@
       webcal: {enabled: checked("#cal-webcal-enabled")},
       events: {
         scope: value("#cal-scope") || "active",
+        calendar_mode: value("#cal-mode") || "merged",
         timezone: value("#cal-timezone") || "Asia/Shanghai",
         alarm_minutes: Number(value("#cal-alarm") || 0),
         include_exams: checked("#cal-include-exams"),
+        include_timetable: checked("#cal-include-timetable"),
       },
     };
     if(clearToken) body.clear_gist_token = true;

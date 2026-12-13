@@ -361,6 +361,95 @@ class CalendarSyncTests(unittest.TestCase):
         self.assertTrue(any(item["id"] == "demo.connector"
                             for item in issues))
 
+    def _prepare_semester_timetable(self) -> None:
+        from src.common import timetable as tt
+        self.workspace.register_semester("2026-fall",
+                                         display_name="2026 秋季学期",
+                                         start_date="2026-09-07")
+        self.workspace.set_active_semester("2026-fall")
+        tt.upsert_entry(self.wb, "2026-fall", {
+            "title": "高等数学（示例）", "weekday": 2,
+            "start_time": "08:00", "end_time": "09:50",
+            "location": "教一 101", "weeks": [11, 12, 13, 14, 15, 16]})
+
+    def test_merged_ics_includes_timetable_with_rrule(self) -> None:
+        self._prepare_semester_timetable()
+        config = self._config()
+        config["events"]["include_timetable"] = True
+        add_ddl(self.wb / "ddls.json", course="calculus-1",
+                title="演练课程A 作业", due="2026-12-20 23:59",
+                semester="2026-fall", source_label="test")
+        items = load_json(self.wb / "ddls.json")
+        items.append({"id": 901, "course": "calculus-1",
+                      "title": "未确认条目", "due": "2026-12-21 23:59",
+                      "status": "pending", "due_confirmed": False,
+                      "semester": "2026-fall"})
+        save_json(self.wb / "ddls.json", items)
+        built = plugin.build_ics(self.workspace, config, now=CLOCK)
+        content = built["content"]
+        self.assertEqual(built["counts"]["timetable"], 6)
+        self.assertIn("UID:tt-", content)
+        self.assertIn("RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=6", content)
+        self.assertIn("LOCATION:教一 101", content)
+        self.assertIn("DTSTART;TZID=Asia/Shanghai:20261117T080000", content)
+        self.assertNotIn("演练课程A", content)
+        self.assertNotIn("未确认条目", content)
+        ddl_only = plugin.build_ics(self.workspace, config, now=CLOCK,
+                                    sources="ddl")
+        self.assertEqual(ddl_only["counts"]["timetable"], 0)
+        self.assertNotIn("UID:tt-", ddl_only["content"])
+        tt_only = plugin.build_ics(self.workspace, config, now=CLOCK,
+                                   sources="timetable")
+        self.assertEqual(tt_only["counts"]["timetable"], 6)
+        self.assertNotIn("UID:ddl-", tt_only["content"])
+
+    def test_split_mode_pushes_two_files_and_filters_feeds(self) -> None:
+        self._prepare_semester_timetable()
+        plugin.post_config(self.workspace, {
+            "gist": {"enabled": True, "gist_id": "abcdef123456",
+                     "filename": "schedule.ics", "token": "demo-token"},
+            "events": {"calendar_mode": "split", "include_timetable": True},
+        })
+        calls = []
+
+        def fake_poster(url, payload, headers, timeout):
+            calls.append(payload)
+            return 200, json.dumps({"owner": {"login": "demo-user"}})
+
+        result = plugin.sync_now(self.workspace, force=True, poster=fake_poster,
+                                 now=CLOCK)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["mode"], "split")
+        self.assertEqual(sorted(calls[0]["files"]),
+                         ["schedule.ics", "timetable.ics"])
+        self.assertIn("RRULE:FREQ=WEEKLY",
+                      calls[0]["files"]["timetable.ics"]["content"])
+        self.assertNotIn("UID:tt-", calls[0]["files"]["schedule.ics"]["content"])
+        view = plugin.get_config(self.workspace)
+        self.assertEqual(view["links"]["mode"], "split")
+        self.assertEqual(view["state"]["counts"]["timetable"], 6)
+        self.assertEqual(view["state"]["mode"], "split")
+        self.assertTrue(view["links"]["timetable_gist_https"].endswith(
+            "/raw/timetable.ics"))
+        token = plugin.ensure_config(self.wb)["webcal"]["token"]
+        feed_tt = plugin.get_feed(self.workspace, None,
+                                  {"token": [token], "source": ["timetable"]})
+        self.assertEqual(feed_tt["status"], 200)
+        self.assertIn("UID:tt-", feed_tt["body"])
+        self.assertNotIn("UID:ddl-", feed_tt["body"])
+        feed_ddl = plugin.get_feed(self.workspace, None,
+                                   {"token": [token], "source": ["ddl"]})
+        self.assertIn("UID:ddl-", feed_ddl["body"])
+        self.assertNotIn("UID:tt-", feed_ddl["body"])
+        default_feed = plugin.get_feed(self.workspace, None,
+                                       {"token": [token]})
+        self.assertNotIn("UID:tt-", default_feed["body"])
+
+    def test_config_mode_validation(self) -> None:
+        with self.assertRaises(ValueError):
+            plugin.post_config(self.workspace,
+                               {"events": {"calendar_mode": "bad"}})
+
 
 if __name__ == "__main__":
     unittest.main()

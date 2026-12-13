@@ -51,9 +51,9 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 
 | 标签 | 你可以在里面做什么 |
 | --- | --- |
-| 概览 | 看今天的待办、活跃空间、监控提醒；启用的插件会把自己的卡片放到这里 |
+| 概览 | 看今天的待办、**今日课表**、活跃空间、监控提醒；启用的插件会把自己的卡片放到这里 |
 | 空间与资料 | 新建生活 / 项目 / 工作 / 学习空间，按类型和年份收资料，内嵌预览 PDF / Markdown |
-| 事务与监控 | 智能解析待办、管理 DDL 与周期性琐事、晨间简报、网页变动提醒、通知队列，导出 `.ics` 日历 |
+| 事务与监控 | 智能解析待办、管理 DDL 与周期性琐事、**周期课表**、晨间简报、网页变动提醒、通知队列，导出 `.ics` 日历 |
 
 顶栏提供**学期切换器**与教学周徽标：冲刺、DDL、热力图、模拟考默认只展示当前
 活跃学期；切到历史学期自动进入只读查阅，`搜索` 按钮支持跨学期全局检索。
@@ -79,7 +79,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **灵感剪藏 Quick Inbox** | 先收进来，再慢慢整理 | 记录一句话或粘贴链接；链接自动尝试补网页标题；支持标签、搜索、归档，并可一键转存成生活 / 项目空间的 Markdown 资料 |
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
-| **日历同步 Calendar Sync** | 把待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；待办变更后自动同步，并内置各平台绑定教程 |
+| **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步，并内置各平台绑定教程 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -134,6 +134,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 | 空间与资料 | 生活 / 项目 / 工作 / 学习分类、资料手风琴、PDF / Markdown 抽屉预览、Note Studio 入口 | `src/web/` |
 | 学期与教学周 | `semesters.json` 顶层学期维度、活跃学期 / 历史学期只读切换、开学日期与 `第 X 教学周` | `src/common/semesters.py` |
 | 事务与监控 | DDL 生命周期、**周期性琐事自动顺延**、300 秒智能解析、晨间简报、网页变动监控、通知队列、外部同步摘要、`.ics` 导出 | `src/planner/`、`src/watchers/`、`src/notifier/` |
+| 周期课表 | 学期分桶的每周固定课程、教学周 / 日期展开、RRULE 与 JSON / ICS 导入，今日课表高亮 | `src/common/timetable.py` |
 | 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针 + 外部连接器 TTL 探针，心跳与指标聚合 | `src/plugins/health.py` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 自然语言确认状态机、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
@@ -272,7 +273,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    239 项离线单元测试（localhost / mock）
+├─ tests/                    248 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -554,7 +555,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 239 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 248 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

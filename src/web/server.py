@@ -17,6 +17,15 @@ from urllib.parse import parse_qs, quote, urlsplit
 from ..common.atomic import atomic_write_text
 from ..common.net import is_local_host
 from ..common.studio import open_studio, probe_studio, studio_url
+from ..common.timetable import (
+    TimetableError,
+    delete_entry,
+    import_entries,
+    import_json,
+    parse_ics,
+    upsert_entry,
+    view_payload,
+)
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
 from ..onboarding import clear_demo, create_course, load_demo
@@ -278,6 +287,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(data.overview(workspace, self._registry()))
             elif path == "/api/affairs":
                 self._json(data.affairs_view(workspace))
+            elif path == "/api/timetable":
+                self._json(view_payload(
+                    workspace.root, workspace.semester_id,
+                    workspace.semester_start_date(workspace.semester_id)))
             elif path == "/api/lecture":
                 course = (query.get("course") or [""])[0]
                 stem = (query.get("stem") or [""])[0]
@@ -529,6 +542,50 @@ class WebHandler(BaseHTTPRequestHandler):
                     ids=payload.get("ids")
                     if isinstance(payload.get("ids"), list) else None,
                     all_events=payload.get("all") is True))
+                return
+            if path == "/api/timetable/save":
+                entry_raw = payload.get("entry")
+                if not isinstance(entry_raw, dict):
+                    raise TimetableError("缺少 entry 对象。")
+                entry = upsert_entry(workspace.root, workspace.semester_id,
+                                     entry_raw)
+                view = view_payload(
+                    workspace.root, workspace.semester_id,
+                    workspace.semester_start_date(workspace.semester_id))
+                view["entry"] = entry
+                self._json(view)
+                return
+            if path == "/api/timetable/delete":
+                deleted = delete_entry(workspace.root, workspace.semester_id,
+                                       str(payload.get("id") or ""))
+                view = view_payload(
+                    workspace.root, workspace.semester_id,
+                    workspace.semester_start_date(workspace.semester_id))
+                view["deleted"] = deleted
+                self._json(view)
+                return
+            if path == "/api/timetable/import":
+                fmt = str(payload.get("format") or "json").strip().lower()
+                text = str(payload.get("content") or "")
+                if not text.strip():
+                    raise TimetableError("导入内容不能为空。")
+                if fmt == "ics":
+                    rows = parse_ics(
+                        text,
+                        semester_start=workspace.semester_start_date(
+                            workspace.semester_id))
+                elif fmt == "json":
+                    rows = import_json(text)
+                else:
+                    raise TimetableError("导入格式只支持 json / ics。")
+                result = import_entries(workspace.root, workspace.semester_id,
+                                        rows,
+                                        replace=payload.get("replace") is True)
+                view = view_payload(
+                    workspace.root, workspace.semester_id,
+                    workspace.semester_start_date(workspace.semester_id))
+                view["import"] = result
+                self._json(view)
                 return
             if path == "/api/v1/plugins/install":
                 self._json(plugin_api.install_payload(

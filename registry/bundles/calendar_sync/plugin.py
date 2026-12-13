@@ -30,6 +30,7 @@ from typing import Any, Callable
 
 from src.common.atomic import atomic_write_json, atomic_write_text
 from src.common.locking import FileLock
+from src.common import timetable as timetable_mod
 from src.common.workspace import Workspace
 from src.planner.ddl import PlannerError, load_items, parse_due
 from src.planner.ics import escape_text, fold_line
@@ -40,7 +41,9 @@ DATA_REL = Path("plugin_data") / PLUGIN_ID
 CONFIG_FILE = DATA_REL / "config.json"
 STATE_FILE = DATA_REL / "state.json"
 ICS_FILE = DATA_REL / "schedule.ics"
+TIMETABLE_ICS_FILE = DATA_REL / "timetable.ics"
 DEFAULT_FILENAME = "schedule.ics"
+DEFAULT_TIMETABLE_FILENAME = "timetable.ics"
 DEFAULT_TZID = "Asia/Shanghai"
 DEFAULT_OFFSET_MIN = 480
 DEFAULT_ALARM_MIN = 30
@@ -95,18 +98,23 @@ def ics_path(root: str | Path) -> Path:
     return Path(root) / ICS_FILE
 
 
+def timetable_ics_path(root: str | Path) -> Path:
+    return Path(root) / TIMETABLE_ICS_FILE
+
+
 # ------------------------------------------------------------ 配置读写 ----
 def _blank_config() -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "updated_at": "",
         "gist": {"enabled": False, "gist_id": "",
-                 "filename": DEFAULT_FILENAME, "token": ""},
+                 "filename": DEFAULT_FILENAME, "token": "", "owner": ""},
         "webcal": {"enabled": True, "token": ""},
         "events": {"scope": "active", "timezone": DEFAULT_TZID,
                    "utc_offset_minutes": DEFAULT_OFFSET_MIN,
                    "alarm_minutes": DEFAULT_ALARM_MIN,
-                   "include_exams": True},
+                   "include_exams": True, "include_timetable": True,
+                   "calendar_mode": "merged"},
     }
 
 
@@ -122,6 +130,7 @@ def normalize_config(raw: Any) -> dict[str, Any]:
         cfg["gist"]["filename"] = (filename if FILENAME_RE.match(filename)
                                    else DEFAULT_FILENAME)
         cfg["gist"]["token"] = str(gist.get("token") or "").strip()
+        cfg["gist"]["owner"] = str(gist.get("owner") or "").strip()[:64]
         cfg["webcal"]["enabled"] = bool(webcal.get("enabled", True))
         cfg["webcal"]["token"] = str(webcal.get("token") or "").strip()
         scope = str(events.get("scope") or "active").strip().lower()
@@ -141,6 +150,11 @@ def normalize_config(raw: Any) -> dict[str, Any]:
             alarm = DEFAULT_ALARM_MIN
         cfg["events"]["alarm_minutes"] = max(0, min(7 * 24 * 60, alarm))
         cfg["events"]["include_exams"] = bool(events.get("include_exams", True))
+        cfg["events"]["include_timetable"] = bool(
+            events.get("include_timetable", True))
+        mode = str(events.get("calendar_mode") or "merged").strip().lower()
+        cfg["events"]["calendar_mode"] = (mode if mode in ("merged", "split")
+                                          else "merged")
     if not cfg["webcal"]["token"]:
         cfg["webcal"]["token"] = secrets.token_urlsafe(24)
     return cfg
@@ -191,9 +205,11 @@ def load_state(root: str | Path) -> dict[str, Any]:
         "last_reason": str(raw.get("last_reason") or ""),
         "last_status": str(raw.get("last_status") or ""),
         "last_error": str(raw.get("last_error") or ""),
+        "mode": str(raw.get("mode") or ""),
         "fingerprint": str(raw.get("fingerprint") or ""),
         "counts": {"ddl": int(counts.get("ddl") or 0),
-                   "exams": int(counts.get("exams") or 0)},
+                   "exams": int(counts.get("exams") or 0),
+                   "timetable": int(counts.get("timetable") or 0)},
         "gist": {
             "gist_id": str(gist.get("gist_id") or ""),
             "filename": str(gist.get("filename") or ""),
@@ -228,6 +244,9 @@ def _tz_context(tzid: str, fallback_offset: int,
         return fallback_offset, "LOCAL"
 
 
+DDL_TEST_MARKERS = ("演练", "联调", "测试课程")
+
+
 def _ddl_rows(workspace: Workspace, scope: str) -> list[Any]:
     path = workspace.root / "ddls.json"
     if not path.is_file():
@@ -241,6 +260,12 @@ def _ddl_rows(workspace: Workspace, scope: str) -> list[Any]:
     rows = []
     for item in items:
         if item.status != "pending":
+            continue
+        # 默认过滤未确认（pending_confirm 已不在 pending）与演练/联调残留。
+        if getattr(item, "due_confirmed", None) is False:
+            continue
+        title = str(item.title or "")
+        if any(marker in title for marker in DDL_TEST_MARKERS):
             continue
         if scope == "active" and active:
             explicit = str(getattr(item, "semester", "") or "").strip()
@@ -324,9 +349,71 @@ def _exam_events(workspace: Workspace, stamp: str, *,
     return lines
 
 
+def _timetable_events(workspace: Workspace, stamp: str, *, tzid: str,
+                      alarm_min: int, warnings: list[str]
+                      ) -> tuple[list[str], int]:
+    """周期课表 → VEVENT（连续教学周用标准 RRULE 表达）。"""
+    semester_id = workspace.active_semester or workspace.semester_id
+    start = timetable_mod.parse_start_date(
+        workspace.semester_start_date(semester_id))
+    entries = timetable_mod.entries_for(workspace.root, semester_id)
+    if not entries:
+        return [], 0
+    if start is None:
+        warnings.append("周期课表：当前学期未配置开学日期，已跳过。")
+        return [], 0
+    lines: list[str] = []
+    count = 0
+    for entry in entries:
+        try:
+            sh, sm = (int(part) for part in entry["start_time"].split(":"))
+            eh, em = (int(part) for part in entry["end_time"].split(":"))
+        except (KeyError, ValueError, TypeError):
+            warnings.append(f"周期课表条目跳过：{entry.get('title')}（时间格式异常）")
+            continue
+        title = escape_text(str(entry.get("title") or "课程"))
+        for run in timetable_mod.week_runs(entry.get("weeks") or []):
+            first_day = timetable_mod.monday_of_week(start, run[0]) + timedelta(
+                days=int(entry["weekday"]) - 1)
+            begin = datetime(first_day.year, first_day.month, first_day.day,
+                             sh, sm)
+            end = datetime(first_day.year, first_day.month, first_day.day,
+                           eh, em)
+            lines.append("BEGIN:VEVENT")
+            lines += _emit("UID",
+                           f"tt-{entry['id']}-w{run[0]}@{UID_SUFFIX}")
+            lines += _emit("DTSTAMP", stamp)
+            lines += _emit("SUMMARY", title)
+            if entry.get("location"):
+                lines += _emit("LOCATION", escape_text(str(entry["location"])))
+            lines += _emit("DESCRIPTION", escape_text(
+                "每周固定课程；第 %s 教学周" % timetable_mod.weeks_to_text(run)))
+            lines += _emit(f"DTSTART;TZID={tzid}",
+                           begin.strftime("%Y%m%dT%H%M%S"))
+            lines += _emit(f"DTEND;TZID={tzid}",
+                           end.strftime("%Y%m%dT%H%M%S"))
+            if len(run) > 1:
+                byday = timetable_mod.WEEKDAY_RRULE[
+                    int(entry["weekday"]) - 1]
+                lines.append(f"RRULE:FREQ=WEEKLY;BYDAY={byday};COUNT={len(run)}")
+            if alarm_min > 0:
+                lines += ["BEGIN:VALARM", "ACTION:DISPLAY",
+                          *_emit("DESCRIPTION", title),
+                          *_emit("TRIGGER", f"-PT{int(alarm_min)}M"),
+                          "END:VALARM"]
+            lines.append("END:VEVENT")
+            count += len(run)
+    return lines, count
+
+
 def build_ics(workspace: Workspace, config: dict[str, Any], *,
-              now: datetime | None = None) -> dict[str, Any]:
-    """生成 RFC 5545 日历：标准 VTIMEZONE、提前提醒 VALARM、CRLF 折行。"""
+              now: datetime | None = None,
+              sources: str = "all") -> dict[str, Any]:
+    """生成 RFC 5545 日历：VTIMEZONE、VALARM、RRULE 与 CRLF 折行。
+
+    ``sources``：``all``（课表 + DDL + 考试，默认单源合并）/ ``ddl``（仅待办
+    与考试，用于分源订阅的主日历）/ ``timetable``（仅周期课表）。
+    """
     moment = now or datetime.now().astimezone()
     events = config.get("events") or {}
     tzid = str(events.get("timezone") or DEFAULT_TZID)
@@ -335,6 +422,8 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
     offset, tzname = _tz_context(tzid, fallback, moment)
     stamp = _utc_stamp(moment)
     warnings: list[str] = []
+    calendar_name = ("FolioForge 课程表" if sources == "timetable"
+                     else "FolioForge 日历订阅")
 
     lines = [
         "BEGIN:VCALENDAR",
@@ -343,7 +432,7 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
     ]
-    lines += _emit("X-WR-CALNAME", "FolioForge 日历订阅")
+    lines += _emit("X-WR-CALNAME", calendar_name)
     lines += _emit("X-WR-TIMEZONE", tzid)
     lines += ["REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
     lines += [
@@ -360,23 +449,33 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
     ]
 
     ddl_count = 0
-    for item in _ddl_rows(workspace, str(events.get("scope") or "active")):
-        event = _ddl_event(item, stamp, tzid=tzid, alarm_min=alarm_min,
-                           warnings=warnings)
-        if event:
-            lines.extend(event)
-            ddl_count += 1
-    exam_lines: list[str] = []
-    if events.get("include_exams", True):
-        exam_lines = _exam_events(workspace, stamp, alarm_min=alarm_min,
-                                  warnings=warnings)
-    exam_count = exam_lines.count("BEGIN:VEVENT")
-    lines.extend(exam_lines)
+    exam_count = 0
+    if sources in ("all", "ddl"):
+        for item in _ddl_rows(workspace, str(events.get("scope") or "active")):
+            event = _ddl_event(item, stamp, tzid=tzid, alarm_min=alarm_min,
+                               warnings=warnings)
+            if event:
+                lines.extend(event)
+                ddl_count += 1
+        exam_lines: list[str] = []
+        if events.get("include_exams", True):
+            exam_lines = _exam_events(workspace, stamp, alarm_min=alarm_min,
+                                      warnings=warnings)
+        exam_count = exam_lines.count("BEGIN:VEVENT")
+        lines.extend(exam_lines)
+    tt_count = 0
+    if sources in ("all", "timetable") and events.get("include_timetable", True):
+        tt_lines, tt_count = _timetable_events(
+            workspace, stamp, tzid=tzid, alarm_min=alarm_min, warnings=warnings)
+        lines.extend(tt_lines)
+    if sources == "timetable":
+        ddl_count = exam_count = 0
     lines.append("END:VCALENDAR")
     content = "\r\n".join(lines) + "\r\n"
     return {
         "content": content,
-        "counts": {"ddl": ddl_count, "exams": exam_count},
+        "counts": {"ddl": ddl_count, "exams": exam_count,
+                   "timetable": tt_count},
         "warnings": warnings,
         "timezone": {"id": tzid, "offset_minutes": offset, "name": tzname},
     }
@@ -407,15 +506,16 @@ def _default_poster(url: str, payload: dict, headers: dict,
         method="PATCH")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, response.read(4000).decode(
+            # Gist 响应会把文件正文一起返回；读满 200KB，确保 owner 字段不被截断。
+            return response.status, response.read(200_000).decode(
                 "utf-8", "replace")
     except urllib.error.HTTPError as exc:
         body = exc.read(2000).decode("utf-8", "replace") if exc.fp else ""
         return exc.code, body
 
 
-def _push_gist(config: dict[str, Any], state: dict[str, Any], content: str,
-               fingerprint: str, *, force: bool,
+def _push_gist(config: dict[str, Any], state: dict[str, Any],
+               files: dict[str, str], fingerprint: str, *, force: bool,
                poster: Poster | None) -> dict[str, Any]:
     gist = config.get("gist") or {}
     if not gist.get("enabled"):
@@ -433,9 +533,10 @@ def _push_gist(config: dict[str, Any], state: dict[str, Any], content: str,
             and previous.get("gist_id") == gist_id:
         return {"status": "unchanged", "gist_id": gist_id,
                 "owner": previous.get("owner") or "",
-                "filename": previous.get("filename") or gist.get("filename")}
-    filename = str(gist.get("filename") or DEFAULT_FILENAME)
-    payload = {"files": {filename: {"content": content}}}
+                "filename": previous.get("filename") or gist.get("filename"),
+                "filenames": list(files)}
+    payload = {"files": {name: {"content": text}
+                         for name, text in files.items()}}
     headers = {"Authorization": f"Bearer {token}",
                "Accept": "application/vnd.github+json"}
     try:
@@ -455,9 +556,15 @@ def _push_gist(config: dict[str, Any], state: dict[str, Any], content: str,
         owner = str(((data.get("owner") or {}).get("login")) or "")
     except (json.JSONDecodeError, AttributeError):
         owner = ""
+    if not owner and body:
+        match = re.search(r'"owner"\s*:\s*\{[^{}]*?"login"\s*:\s*"([^"]+)"',
+                          body)
+        owner = match.group(1) if match else ""
+    if not owner:
+        owner = str((gist.get("owner") or "")).strip()
     return {"status": "ok", "http_status": int(status), "gist_id": gist_id,
-            "filename": filename, "owner": owner,
-            "token_source": token_source}
+            "filename": next(iter(files), ""), "filenames": list(files),
+            "owner": owner, "token_source": token_source}
 
 
 # ------------------------------------------------------------ 同步主流程 ----
@@ -483,21 +590,47 @@ def sync_now(workspace: Workspace, *, force: bool = False,
              reason: str = "manual", now: datetime | None = None,
              poster: Poster | None = None, push: bool = True
              ) -> dict[str, Any]:
-    """重建本地 .ics；按需推送 Gist；持久化状态与健康心跳。"""
+    """重建本地 .ics；按需推送 Gist；持久化状态与健康心跳。
+
+    合并单源（默认）：课表 + 已确认 DDL + 考试写进同一个 ``schedule.ics``，
+    老订阅链接无需更换即可看到全部内容；分源：主日历只含 DDL / 考试，
+    周期课表另写 ``timetable.ics``，同一个 Gist 一次 PATCH 两个文件。
+    """
     root = Path(workspace.root)
     config = ensure_config(root)
     moment = now or datetime.now().astimezone()
-    built = build_ics(workspace, config, now=moment)
-    content = built["content"]
-    fingerprint = _fingerprint(content)
+    events = config.get("events") or {}
+    mode = str(events.get("calendar_mode") or "merged")
+    main_filename = str((config.get("gist") or {}).get("filename")
+                        or DEFAULT_FILENAME)
     target = ics_path(root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(target, content)
+    warnings: list[str] = []
+    if mode == "split":
+        main = build_ics(workspace, config, now=moment, sources="ddl")
+        tt = build_ics(workspace, config, now=moment, sources="timetable")
+        files = {main_filename: main["content"],
+                 DEFAULT_TIMETABLE_FILENAME: tt["content"]}
+        fingerprint = _fingerprint(
+            main["content"] + "\r\n--split--\r\n" + tt["content"])
+        counts = {"ddl": main["counts"]["ddl"],
+                  "exams": main["counts"]["exams"],
+                  "timetable": tt["counts"]["timetable"]}
+        warnings = main["warnings"] + tt["warnings"]
+        atomic_write_text(target, main["content"])
+        atomic_write_text(timetable_ics_path(root), tt["content"])
+    else:
+        built = build_ics(workspace, config, now=moment, sources="all")
+        files = {main_filename: built["content"]}
+        fingerprint = _fingerprint(built["content"])
+        counts = built["counts"]
+        warnings = built["warnings"]
+        atomic_write_text(target, built["content"])
 
     state = load_state(root)
     previous_gist = state.get("gist") or {}
     if push:
-        gist_result = _push_gist(config, state, content, fingerprint,
+        gist_result = _push_gist(config, state, files, fingerprint,
                                  force=force, poster=poster)
     else:
         gist_result = {"status": "skipped"}
@@ -515,14 +648,13 @@ def sync_now(workspace: Workspace, *, force: bool = False,
                        or previous_gist.get("gist_id") or ""),
         "filename": str(gist_result.get("filename")
                         or previous_gist.get("filename")
-                        or (config.get("gist") or {}).get("filename") or ""),
+                        or main_filename),
         "owner": str(gist_result.get("owner")
                      or previous_gist.get("owner") or ""),
         "pushed_at": (_stamp(moment) if push_status in ("ok", "unchanged")
                       else str(previous_gist.get("pushed_at") or "")),
         "status": push_status,
     }
-    counts = built["counts"]
     new_state = {
         "last_sync_at": _stamp(moment),
         "last_reason": str(reason),
@@ -530,35 +662,37 @@ def sync_now(workspace: Workspace, *, force: bool = False,
         "last_error": error,
         "fingerprint": fingerprint,
         "counts": counts,
+        "mode": mode,
         "gist": gist_state,
     }
     save_state(root, new_state)
 
+    counts_text = (f"待办 {counts['ddl']} 条 / 考试 {counts['exams']} 场 / "
+                   f"课表 {counts['timetable']} 节")
     if not push:
         health_status = "healthy"
-        summary = (f"已生成订阅文件：待办 {counts['ddl']} 条 / "
-                   f"考试 {counts['exams']} 场（未推送外部目标）。")
+        summary = f"已生成订阅文件：{counts_text}（未推送外部目标）。"
     elif status == "ok":
         health_status = "healthy"
         if push_status in ("disabled", "skipped"):
-            summary = (f"本地订阅已更新：待办 {counts['ddl']} 条 / "
-                       f"考试 {counts['exams']} 场（Gist 推送未启用）。")
+            summary = f"本地订阅已更新：{counts_text}（Gist 推送未启用）。"
         else:
-            summary = (f"Gist 同步成功：待办 {counts['ddl']} 条 / "
-                       f"考试 {counts['exams']} 场。")
+            summary = f"Gist 同步成功：{counts_text}。"
     else:
         health_status = "degraded"
         summary = "Gist 推送失败：" + (error or "未知错误")
     _report_health(root, health_status, summary, {
         "ddl_events": counts["ddl"], "exam_events": counts["exams"],
-        "gist_status": push_status or "skipped"})
+        "timetable_events": counts["timetable"],
+        "gist_status": push_status or "skipped", "mode": mode})
     return {
         "ok": status == "ok",
         "status": status,
         "reason": reason,
         "error": error,
+        "mode": mode,
         "counts": counts,
-        "warnings": built["warnings"],
+        "warnings": warnings,
         "gist": gist_result,
         "synced_at": _stamp(moment),
     }
@@ -663,6 +797,8 @@ def health_calendar_sync(workspace: Workspace) -> dict[str, Any]:
         "webcal_enabled": webcal_enabled,
         "ddl_events": counts.get("ddl", 0),
         "exam_events": counts.get("exams", 0),
+        "timetable_events": counts.get("timetable", 0),
+        "mode": state.get("mode") or "",
         "last_sync_at": state.get("last_sync_at") or "",
     }
     if not gist_enabled and not webcal_enabled:
@@ -679,7 +815,8 @@ def health_calendar_sync(workspace: Workspace) -> dict[str, Any]:
         friendly = last[:16].replace("T", " ")
         return {"status": "healthy",
                 "summary": (f"最近同步 {friendly}：待办 {counts.get('ddl', 0)} "
-                            f"条 / 考试 {counts.get('exams', 0)} 场。"),
+                            f"条 / 考试 {counts.get('exams', 0)} 场 / "
+                            f"课表 {counts.get('timetable', 0)} 节。"),
                 "metrics": metrics}
     return {"status": "healthy",
             "summary": "日历同步已就绪：尚未生成订阅文件，将按需生成。",
@@ -693,29 +830,48 @@ def _public_state(state: dict[str, Any]) -> dict[str, Any]:
         "last_reason": state.get("last_reason") or "",
         "last_status": state.get("last_status") or "",
         "last_error": state.get("last_error") or "",
-        "counts": state.get("counts") or {"ddl": 0, "exams": 0},
+        "mode": state.get("mode") or "",
+        "counts": state.get("counts") or {"ddl": 0, "exams": 0,
+                                          "timetable": 0},
         "gist": state.get("gist") or {},
     }
+
+
+def _gist_raw_url(owner: str, gist_id: str, filename: str) -> str:
+    if not (owner and gist_id and filename):
+        return ""
+    return ("https://gist.githubusercontent.com/"
+            f"{owner}/{gist_id}/raw/{filename}")
 
 
 def _links(config: dict[str, Any], state: dict[str, Any]
            ) -> dict[str, str]:
     gist = config.get("gist") or {}
-    owner = str((state.get("gist") or {}).get("owner") or "")
+    owner = str((state.get("gist") or {}).get("owner")
+                or gist.get("owner") or "")
     filename = str(gist.get("filename") or DEFAULT_FILENAME)
     gist_id = str(gist.get("gist_id") or "")
-    https_url = ""
-    if gist_id and owner:
-        https_url = ("https://gist.githubusercontent.com/"
-                     f"{owner}/{gist_id}/raw/{filename}")
+    mode = str((config.get("events") or {}).get("calendar_mode") or "merged")
+    https_url = _gist_raw_url(owner, gist_id, filename)
+    timetable_url = _gist_raw_url(owner, gist_id, DEFAULT_TIMETABLE_FILENAME)
     token = str((config.get("webcal") or {}).get("token") or "")
+    local_feed = ("/api/plugins/calendar_sync/feed.ics?token=" + token
+                  if token else "")
     return {
+        "mode": mode,
         "gist_https": https_url,
         "gist_webcal": ("webcal://" + https_url[len("https://"):]
                         if https_url else ""),
-        "local_feed": ("/api/plugins/calendar_sync/feed.ics?token=" + token
-                       if token else ""),
+        "timetable_gist_https": timetable_url if mode == "split" else "",
+        "timetable_gist_webcal": ("webcal://" + timetable_url[len("https://"):]
+                                  if timetable_url and mode == "split" else ""),
+        "local_feed": local_feed,
+        "local_feed_ddl": local_feed + "&source=ddl" if local_feed else "",
+        "local_feed_timetable": (local_feed + "&source=timetable"
+                                 if local_feed else ""),
         "download": "/api/plugins/calendar_sync/calendar.ics",
+        "download_timetable":
+            "/api/plugins/calendar_sync/calendar.ics?source=timetable",
     }
 
 
@@ -732,6 +888,7 @@ def _config_payload(workspace: Workspace) -> dict[str, Any]:
                 "enabled": bool(gist.get("enabled")),
                 "gist_id": str(gist.get("gist_id") or ""),
                 "filename": str(gist.get("filename") or DEFAULT_FILENAME),
+                "owner": str(gist.get("owner") or ""),
                 "token_set": bool(token),
                 "token_source": token_source,
             },
@@ -783,6 +940,9 @@ def post_config(workspace: Workspace, payload: dict[str, Any] | None = None,
         token_in = str(gist_in.get("token") or "").strip()
         if token_in:
             config["gist"]["token"] = token_in
+        if "owner" in gist_in:
+            config["gist"]["owner"] = str(
+                gist_in.get("owner") or "").strip()[:64]
         webcal_in = payload.get("webcal") if isinstance(payload.get("webcal"),
                                                         dict) else {}
         if "enabled" in webcal_in:
@@ -809,6 +969,14 @@ def post_config(workspace: Workspace, payload: dict[str, Any] | None = None,
             if "include_exams" in events_in:
                 config["events"]["include_exams"] = bool(
                     events_in.get("include_exams"))
+            if "include_timetable" in events_in:
+                config["events"]["include_timetable"] = bool(
+                    events_in.get("include_timetable"))
+            if "calendar_mode" in events_in:
+                mode = str(events_in.get("calendar_mode") or "").strip().lower()
+                if mode not in ("merged", "split"):
+                    raise ValueError("日历模式只支持 merged / split。")
+                config["events"]["calendar_mode"] = mode
         _write_config(path, config)
     return _config_payload(workspace)
 
@@ -841,12 +1009,29 @@ def get_config(workspace: Workspace, payload: dict[str, Any] | None = None,
     return _config_payload(workspace)
 
 
+def _resolve_sources(config: dict[str, Any], query: dict[str, Any] | None
+                     ) -> tuple[str, str]:
+    """返回 (sources, 输出文件名)。
+
+    ``?source=ddl`` / ``?source=timetable`` 显式选择；缺省按 calendar_mode：
+    合并单源输出全部事件，分源模式主文件只含 DDL / 考试。
+    """
+    wanted = str(((query or {}).get("source") or [""])[0]).strip().lower()
+    main_filename = str((config.get("gist") or {}).get("filename")
+                        or DEFAULT_FILENAME)
+    if wanted == "timetable":
+        return "timetable", DEFAULT_TIMETABLE_FILENAME
+    if wanted == "ddl":
+        return "ddl", main_filename
+    mode = str((config.get("events") or {}).get("calendar_mode") or "merged")
+    return ("ddl" if mode == "split" else "all"), main_filename
+
+
 def get_calendar(workspace: Workspace, payload: dict[str, Any] | None = None,
                  query: dict[str, Any] | None = None) -> dict[str, Any]:
     config = ensure_config(workspace.root)
-    built = build_ics(workspace, config)
-    filename = str((config.get("gist") or {}).get("filename")
-                   or DEFAULT_FILENAME)
+    sources, filename = _resolve_sources(config, query)
+    built = build_ics(workspace, config, sources=sources)
     return {
         "status": 200,
         "content_type": "text/calendar; charset=utf-8",
@@ -870,10 +1055,12 @@ def get_feed(workspace: Workspace, payload: dict[str, Any] | None = None,
         return {"status": 403,
                 "content_type": "text/plain; charset=utf-8",
                 "body": "forbidden\n"}
-    built = build_ics(workspace, config)
+    sources, filename = _resolve_sources(config, query)
+    built = build_ics(workspace, config, sources=sources)
     return {
         "status": 200,
         "content_type": "text/calendar; charset=utf-8",
-        "headers": {"Content-Disposition": 'inline; filename="schedule.ics"'},
+        "headers": {"Content-Disposition":
+                    f'inline; filename="{filename}"'},
         "body": built["content"],
     }

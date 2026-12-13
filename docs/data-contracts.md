@@ -62,6 +62,7 @@
 ├─ semesters.json                  学期注册表（活跃学期 / 别名 / 开学日期）
 ├─ courses.json                    课程绑定（含多上游讲义源与学期字段）
 ├─ ddls.json                       DDL / 日程
+├─ timetable.json                  周期课表（按学期分桶的每周固定课程）
 ├─ notify_queue.json               消息发送队列
 ├─ watch_rules.json                网页通知监控规则
 ├─ watch_events.json               网页通知事件
@@ -1109,6 +1110,44 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
 `status` 建议使用 `ok / degraded / error / idle`；宿主只做通用展示，不绑定
 邮箱、IM 或任何私有协议。
 
+### 4.7 周期课表 `timetable.json`
+
+按学期分桶的每周固定课程；日期由 `semesters.json` 的 `start_date` 计算
+（第 1 教学周从开学日当天开始，周一为每周首日）。
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-13T19:30:00+08:00",
+  "semesters": {
+    "2026-2027-fall": {"entries": [
+      {"id": "tt-1a2b3c4d", "title": "高等数学（示例）", "space_id": "math-1",
+       "weekday": 2, "start_time": "08:00", "end_time": "09:50",
+       "location": "教一 101", "weeks": [11, 12, 13, 14, 15, 16], "note": ""}
+    ]}
+  }
+}
+```
+
+- `weekday` 1–7（周一到周日）；`weeks` 为生效教学周列表；
+- `space_id` 可关联 `courses.json` 里的空间；空串表示不归属具体空间；
+- 对外派生字段（只读）：`weeks_text`（`11-16` / `11,13,15-16`）、
+  `weekday_label`、`dates`（逐周具体日期）与 `rrule`
+  （`FREQ=WEEKLY;BYDAY=TU;COUNT=6`，非连续周自动拆段）；
+- 导入：`POST /api/timetable/import` 支持 JSON 条目数组与 ICS
+  （VEVENT + `RRULE:FREQ=WEEKLY` + `COUNT`/`UNTIL`，按开学日换算教学周）；
+- `calendar_sync` 默认把课表与已确认 DDL、考试合并进同一个订阅文件；
+  分源模式下课表单独写入 `timetable.ics`。
+
+API：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/timetable` | 当前学期课表、展开日期、今日/下一节高亮 |
+| POST | `/api/timetable/save` | 新增 / 更新条目 `{entry: {...}}` |
+| POST | `/api/timetable/delete` | 删除条目 `{id}` |
+| POST | `/api/timetable/import` | 导入 `{format: "json"\|"ics", content, replace?}` |
+
 ---
 
 ## 5. CLI 命令与输出规范
@@ -1762,6 +1801,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-13 | 1.11 | 周期课表模块：`timetable.json` 学期分桶、日期 / RRULE 计算、JSON / ICS 导入与 `GET/POST /api/timetable*`；「概览」今日课表卡片与「事务与监控」课表管理区；`calendar_sync` 1.1 合并输出周期课表 + 已确认 DDL + 考试（merged / split 双模式、Gist 多文件、RRULE 事件） |
 | 2026-12-13 | 1.10 | 官方插件 `calendar_sync`（RFC 5545 + VTIMEZONE / VALARM、GitHub Gist 托管、本地令牌 WebCal、单次下载、DDL 事件防抖自动同步与健康探针）；插件清单新增 `permissions` / `settings` / `shortcuts` 与 api_handlers 的 `raw` / `public`；新增宿主事件钩子 `on_host_event`；事务页新增 `POST /api/v1/affairs/events/read`（NEW 高亮 48h 自动过期）；`/status` 增加活跃学期教学周与健康聚合 |
 | 2026-12-12 | 1.9 | `quick_inbox` 灵感剪藏插件：`clips/clips.json`（文本 / 链接、标签、归档、转存历史）、后台标题抓取与离线降级、life/project 空间 Markdown 转存、`/clip` 与 `/clips` 网关指令；新增插件 API 清单 |
 | 2026-12-12 | 1.8 | 插件指令动态发现：网关新增只读鉴权接口 `GET /api/bot/commands`（插件 id/name/enabled + gateway_commands + 已启用指令平铺），供外部 IM/桥接器自动发现，无需为每个新插件改桥接代码 |
