@@ -1,9 +1,9 @@
 {
   "id": "calendar_sync",
   "name": "日历同步（Calendar Sync）",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "host_api": "1.6",
-  "description": "把周期课表、待办与考试日程生成标准 .ics 订阅：支持 GitHub Gist 托管、本地令牌 WebCal 与单次下载；支持合并单源或课表 / 待办分源订阅，课程与 DDL 变更后自动同步，内置手机 / 桌面日历绑定教程。",
+  "description": "把周期课表、待办与考试日程生成标准 .ics 订阅：支持 GitHub Gist 托管、本地令牌 WebCal 与单次下载；支持合并单源或课表 / 待办分源订阅，课程与 DDL 变更后自动同步。内置可视化周 / 月日历视图（教学周翻页、课程分色、DDL 与考试分层、轻量增改交互），并附手机 / 桌面日历绑定教程。",
   "default_enabled": false,
   "entry": "plugin.py",
   "builtin": true,
@@ -17,6 +17,10 @@
     "render": "web/settings.js",
     "handler": "settings_entry",
     "label": "日历订阅 & 配置"
+  },
+  "calendar_view": {
+    "render": "web/calendar.js",
+    "label": "可视化日历"
   },
   "shortcuts": [
     {
@@ -44,6 +48,11 @@
       "method": "POST",
       "path": "/api/plugins/calendar_sync/token/reset",
       "handler": "post_reset_token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plugins/calendar_sync/grid",
+      "handler": "get_grid"
     },
     {
       "method": "GET",

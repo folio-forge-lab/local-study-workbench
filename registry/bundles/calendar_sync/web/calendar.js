@@ -1,0 +1,659 @@
+/* Calendar Sync · 可视化周 / 月日历（原生 CSS Grid + Vanilla JS，零外部依赖）。
+ * 挂载：window.FolioForge.registerCalendarView("calendar_sync", mount)。
+ * 数据：GET /api/plugins/calendar_sync/grid（教学周推算与课程 / 待办 / 考试聚合）。
+ * 写操作一律走宿主 /api/action（ddl.complete / ddl.update），由宿主广播事件后
+ * 自动联动本插件的订阅源刷新。 */
+(function(){
+  const F = window.FolioForge;
+  if(!F) return;
+  const PLUGIN_ID = "calendar_sync";
+  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css";
+  const DAY_START = 8;
+  const DAY_END = 22;
+  const HOUR_PX = 42;
+  const TOTAL_PX = (DAY_END - DAY_START) * HOUR_PX;
+  /* 课程色板与全天 DDL（珊瑚 / 琥珀）和考试（深红 / 紫罗兰）彻底区隔。 */
+  const PALETTE = [
+    {bg:"#e8f0fe", bd:"#a8c7fa", ink:"#174ea6"},
+    {bg:"#e6f4ea", bd:"#a8dab5", ink:"#137333"},
+    {bg:"#f3e8fd", bd:"#d7aefb", ink:"#681da8"},
+    {bg:"#e0f7fa", bd:"#80deea", ink:"#006064"},
+    {bg:"#e8eaf6", bd:"#9fa8da", ink:"#283593"},
+    {bg:"#e3f2f6", bd:"#9cc7d4", ink:"#0b4f60"},
+  ];
+
+  let ROOT = null;
+  let GRID = null;
+  let MODE = "week";
+  let WEEK = null;
+  let MONTH = null;
+  let SHOW_OFFWEEK = false;
+  let BUSY = false;
+  let NOW_TIMER = null;
+  let POPOVER = null;
+  let OPTIONS = {};
+
+  function esc(value){ return F.esc(value); }
+  function pad2(value){ return String(value).padStart(2, "0"); }
+
+  function ensureCss(){
+    if(document.getElementById("cal-sync-style")) return;
+    const link = document.createElement("link");
+    link.id = "cal-sync-style";
+    link.rel = "stylesheet";
+    link.href = CSS_HREF;
+    document.head.appendChild(link);
+  }
+
+  function hashKey(text){
+    let hash = 0x811c9dc5;
+    const raw = String(text || "");
+    for(let i = 0; i < raw.length; i += 1){
+      hash ^= raw.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }
+  function colorFor(key){
+    return PALETTE[hashKey(key) % PALETTE.length];
+  }
+
+  function minutesOf(value){
+    const match = String(value || "").match(/^(\d{1,2}):(\d{2})/);
+    return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+  }
+  function fmtClock(value){
+    const minutes = minutesOf(value);
+    if(minutes === null) return String(value || "");
+    return pad2(Math.floor(minutes / 60)) + ":" + pad2(minutes % 60);
+  }
+  function fmtRange(start, end){
+    const left = String(start || "").slice(5).replace("-", "/");
+    const right = String(end || "").slice(5).replace("-", "/");
+    return left && right ? left + " – " + right : "";
+  }
+  function shiftMonth(value, delta){
+    const parts = String(value || "").split("-").map(Number);
+    const base = new Date(parts[0] || 2026, (parts[1] || 1) - 1 + delta, 1);
+    return base.getFullYear() + "-" + pad2(base.getMonth() + 1);
+  }
+
+  function notifyHost(){
+    try{
+      document.dispatchEvent(new CustomEvent("folioforge:ddl-changed",
+        {detail:{source: PLUGIN_ID}}));
+    }catch(err){ /* 自定义事件不可用时静默降级 */ }
+  }
+
+  async function apiGrid(){
+    const params = ["view=" + encodeURIComponent(MODE)];
+    if(MODE === "week" && WEEK) params.push("week=" + encodeURIComponent(WEEK));
+    if(MODE === "month" && MONTH) params.push("month=" + encodeURIComponent(MONTH));
+    return F.api("/api/plugins/calendar_sync/grid?" + params.join("&"));
+  }
+
+  async function reload(){
+    if(!ROOT || BUSY) return;
+    BUSY = true;
+    try{
+      const data = await apiGrid();
+      GRID = data;
+      if(MODE === "week" && GRID.week) WEEK = GRID.week.number;
+      if(MODE === "month" && GRID.month){
+        MONTH = GRID.month.year + "-" + pad2(GRID.month.month);
+      }
+      paint();
+    }catch(err){
+      stopNowTimer();
+      ROOT.innerHTML = `<div class="cal-shell"><div class="cal-card">
+        <div class="empty">日历数据加载失败：${esc(err.message)}
+          <div class="actions"><button class="btn small" data-cal-retry>重试</button></div>
+        </div></div></div>`;
+      const retry = ROOT.querySelector("[data-cal-retry]");
+      if(retry) retry.onclick = () => reload();
+    }finally{
+      BUSY = false;
+    }
+  }
+
+  /* ------------------------------------------------------------ 渲染 ---- */
+  function paint(){
+    if(!ROOT || !GRID) return;
+    closePopover();
+    const warnings = (GRID.warnings || []).map(text =>
+      `<div>${esc(text)}</div>`).join("");
+    ROOT.innerHTML = `<div class="cal-shell">
+      <div class="cal-card">
+        ${toolbarHtml()}
+      </div>
+      ${warnings ? `<div class="cal-warnings">${warnings}</div>` : ""}
+      ${MODE === "week" ? weekHtml() : monthHtml()}
+    </div>`;
+    bindToolbar();
+    if(MODE === "week"){
+      bindWeek();
+      startNowTimer();
+    }else{
+      stopNowTimer();
+      bindMonth();
+    }
+  }
+
+  function toolbarHtml(){
+    const week = GRID.week || {};
+    const month = GRID.month || {};
+    const modeButtons = [["week", "周视图"], ["month", "月视图"]].map(entry =>
+      `<button type="button" data-cal-mode="${entry[0]}"
+        class="${MODE === entry[0] ? "active" : ""}">${entry[1]}</button>`).join("");
+    let nav = "";
+    if(MODE === "week"){
+      const navigable = week.number !== null && week.number !== undefined;
+      const label = navigable
+        ? `第 ${week.number} 教学周${week.is_current ? "（本周）" : ""}`
+        : "未配置开学日期";
+      nav = `
+        <button type="button" class="btn ghost small" data-cal-nav="prev"
+          ${navigable ? "" : "disabled"}>‹ 上一周</button>
+        <b class="cal-nav-label">${esc(label)}</b>
+        <span class="meta">${esc(fmtRange(week.monday, week.sunday))}</span>
+        <button type="button" class="btn ghost small" data-cal-nav="next"
+          ${navigable ? "" : "disabled"}>下一周 ›</button>
+        <button type="button" class="btn small" data-cal-nav="today"
+          ${week.is_current ? "disabled" : ""}>回到本周</button>
+        <label class="chk cal-ghost-toggle"><input type="checkbox" id="cal-show-offweek"
+          ${SHOW_OFFWEEK ? "checked" : ""}> 显示非本周课程</label>`;
+    }else{
+      nav = `
+        <button type="button" class="btn ghost small" data-cal-nav="prev">‹ 上一月</button>
+        <b class="cal-nav-label">${esc(month.label || "")}</b>
+        <button type="button" class="btn ghost small" data-cal-nav="next">下一月 ›</button>
+        <button type="button" class="btn small" data-cal-nav="today"
+          ${month.is_current ? "disabled" : ""}>回到本月</button>`;
+    }
+    return `<div class="cal-toolbar">
+      <div class="seg cal-mode-switch">${modeButtons}</div>
+      <div class="cal-nav">${nav}</div>
+    </div>`;
+  }
+
+  function bindToolbar(){
+    if(!ROOT) return;
+    ROOT.querySelectorAll("[data-cal-mode]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.calMode === "month" ? "month" : "week";
+        if(next === MODE) return;
+        if(next === "month"){
+          const anchor = (GRID && GRID.week && GRID.week.monday) ||
+            (GRID && GRID.today) || "";
+          MONTH = String(anchor).slice(0, 7) || MONTH;
+        }else if(GRID && GRID.month){
+          WEEK = GRID.now_week || WEEK;
+        }
+        MODE = next;
+        reload();
+      });
+    });
+    ROOT.querySelectorAll("[data-cal-nav]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const action = btn.dataset.calNav;
+        if(!GRID) return;
+        if(MODE === "week"){
+          const current = GRID.week && GRID.week.number;
+          if(action === "today"){
+            WEEK = GRID.now_week || (current || 1);
+          }else if(current === null || current === undefined){
+            return;
+          }else{
+            WEEK = action === "prev" ? Math.max(1, current - 1)
+              : Math.min(30, current + 1);
+          }
+        }else{
+          const month = GRID.month || {};
+          const base = (month.year && month.month)
+            ? month.year + "-" + pad2(month.month)
+            : String(GRID.today || "").slice(0, 7);
+          MONTH = action === "today" ? String(GRID.today || "").slice(0, 7)
+            : shiftMonth(base, action === "prev" ? -1 : 1);
+        }
+        reload();
+      });
+    });
+    const ghost = ROOT.querySelector("#cal-show-offweek");
+    if(ghost){
+      ghost.addEventListener("change", () => {
+        SHOW_OFFWEEK = Boolean(ghost.checked);
+        paint();
+      });
+    }
+  }
+
+  /* ------------------------------------------------------------ 周视图 ---- */
+  function weekHtml(){
+    const week = GRID.week || {days: []};
+    const days = week.days || [];
+    const hours = [];
+    for(let hour = DAY_START; hour <= DAY_END; hour += 1) hours.push(hour);
+    const head = `<div class="cal-week-head">
+      <div class="cal-corner"></div>
+      ${days.map(day => `<div class="cal-day-head ${day.is_today ? "is-today" : ""}">
+        <span class="cal-dow">${esc(day.weekday_label)}</span>
+        <span class="cal-date">${esc(String(day.date).slice(5).replace("-", "/"))}</span>
+        ${day.teaching_week ? `<span class="cal-wk">W${esc(day.teaching_week)}</span>` : ""}
+      </div>`).join("")}
+    </div>`;
+    const allDay = `<div class="cal-allday">
+      <div class="cal-allday-label">全天<br>截止</div>
+      ${days.map(day => `<div class="cal-allday-cell ${day.is_today ? "is-today" : ""}">
+        ${(day.ddls || []).map(ddlCapsuleHtml).join("")}
+        ${(day.exams || []).map(examBadgeHtml).join("")}
+        ${(!(day.ddls || []).length && !(day.exams || []).length)
+          ? `<span class="cal-allday-empty">—</span>` : ""}
+      </div>`).join("")}
+    </div>`;
+    const grid = `<div class="cal-week-grid">
+      <div class="cal-time-col" style="height:${TOTAL_PX}px">
+        ${hours.map(hour => `<div class="cal-hour-label"
+          style="top:${(hour - DAY_START) * HOUR_PX}px">${pad2(hour)}:00</div>`).join("")}
+      </div>
+      ${days.map(day => `<div class="cal-day-col ${day.is_today ? "is-today" : ""}"
+        data-day="${esc(day.date)}" style="height:${TOTAL_PX}px">
+        ${hours.map(hour => `<div class="cal-hour-line"
+          style="top:${(hour - DAY_START) * HOUR_PX}px"></div>`).join("")}
+        ${(day.courses || []).map(courseBlockHtml).join("")}
+        ${day.is_today ? `<div class="cal-now-line" data-cal-now></div>` : ""}
+      </div>`).join("")}
+    </div>`;
+    return `<div class="cal-week">${head}${allDay}${grid}</div>`;
+  }
+
+  function courseBlockHtml(course){
+    const start = minutesOf(course.start_time);
+    const end = minutesOf(course.end_time);
+    if(start === null || end === null || end <= start) return "";
+    if(!course.in_week && !SHOW_OFFWEEK) return "";
+    const rawTop = (start - DAY_START * 60) * HOUR_PX / 60;
+    const rawBottom = (end - DAY_START * 60) * HOUR_PX / 60;
+    const top = Math.max(0, rawTop);
+    const bottom = Math.min(TOTAL_PX, rawBottom);
+    if(bottom - top < 8) return "";
+    const color = colorFor(course.color_key || course.title);
+    const title = course.title + " · " + fmtClock(course.start_time) +
+      "–" + fmtClock(course.end_time) + (course.location ? " @" + course.location : "");
+    return `<button type="button" class="cal-course ${course.in_week ? "" : "is-offweek"}"
+      title="${esc(title)}"
+      data-course-key="${esc(course.color_key || course.title)}"
+      data-course-title="${esc(course.title)}"
+      data-course-start="${esc(course.start_time)}"
+      data-course-end="${esc(course.end_time)}"
+      data-course-loc="${esc(course.location || "")}"
+      data-course-weeks="${esc(course.weeks_text || "")}"
+      data-course-space="${esc(course.space_id || "")}"
+      data-course-inweek="${course.in_week ? "1" : "0"}"
+      style="top:${top}px;height:${bottom - top}px;--c-bg:${color.bg};
+        --c-bd:${color.bd};--c-ink:${color.ink}">
+      <span class="cal-course-title">${esc(course.title)}</span>
+      <span class="cal-course-meta">${esc(fmtClock(course.start_time))}–${esc(fmtClock(course.end_time))}${course.location ? " · " + esc(course.location) : ""}</span>
+    </button>`;
+  }
+
+  function ddlCapsuleHtml(ddl){
+    return `<button type="button" class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
+      data-ddl-id="${esc(ddl.id)}" title="${esc(ddl.title)} · 截止 ${esc(ddl.due)}">
+      <span class="cal-ddl-dot"></span>${ddl.time ? esc(ddl.time) + " " : ""}${esc(ddl.title)}${ddl.done ? " ✓" : ""}
+    </button>`;
+  }
+
+  function examBadgeHtml(exam){
+    return `<span class="cal-exam" title="${esc(exam.name)} · ${esc(exam.date)}">
+      ▣ ${esc(exam.name)}</span>`;
+  }
+
+  function bindWeek(){
+    if(!ROOT) return;
+    ROOT.querySelectorAll(".cal-course").forEach(btn => {
+      btn.addEventListener("click", event => {
+        event.stopPropagation();
+        openCoursePopover(btn);
+      });
+    });
+    ROOT.querySelectorAll(".cal-ddl").forEach(btn => {
+      btn.addEventListener("click", event => {
+        event.stopPropagation();
+        const ddl = findDdl(btn.dataset.ddlId);
+        if(ddl) openDdlPopover(ddl, btn);
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------ 月视图 ---- */
+  function monthHtml(){
+    const month = GRID.month || {days: []};
+    const cells = [];
+    const lead = Math.max(1, Number(month.first_weekday || 1));
+    for(let index = 1; index < lead; index += 1){
+      cells.push(`<div class="cal-month-cell is-empty"></div>`);
+    }
+    (month.days || []).forEach(day => {
+      const marks = [];
+      if(day.course_count) marks.push(`<span class="cal-mark course">课 ${day.course_count}</span>`);
+      if(day.ddl_count) marks.push(`<span class="cal-mark ddl">DDL ${day.ddl_count}</span>`);
+      if(day.exam_count) marks.push(`<span class="cal-mark exam">考 ${day.exam_count}</span>`);
+      cells.push(`<div class="cal-month-cell ${day.is_today ? "is-today" : ""}"
+        data-month-day="${esc(day.date)}">
+        <div class="cal-month-cell-hd">
+          <span class="cal-month-date">${esc(String(day.date).slice(8))}</span>
+          <button type="button" class="cal-month-add" data-quick-add="${esc(day.date)}"
+            title="添加待办">+</button>
+        </div>
+        <div class="cal-month-marks">${marks.join("")}</div>
+        ${day.teaching_week ? `<span class="cal-month-wk">W${esc(day.teaching_week)}</span>` : ""}
+      </div>`);
+    });
+    while(cells.length % 7 !== 0){
+      cells.push(`<div class="cal-month-cell is-empty"></div>`);
+    }
+    return `<div class="cal-month-wrap">
+      <div class="cal-month-grid">
+        ${["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+          .map(label => `<div class="cal-month-head">${label}</div>`).join("")}
+        ${cells.join("")}
+      </div>
+      <div class="cal-month-detail" id="cal-month-detail">
+        <div class="empty">点击任意日期查看当天课程、待办与考试详情。</div>
+      </div>
+    </div>`;
+  }
+
+  function bindMonth(){
+    if(!ROOT) return;
+    ROOT.querySelectorAll("[data-month-day]").forEach(cell => {
+      cell.addEventListener("click", event => {
+        if(event.target.closest("[data-quick-add]")) return;
+        const day = findDay(cell.dataset.monthDay);
+        if(day) paintMonthDetail(day);
+      });
+    });
+    ROOT.querySelectorAll("[data-quick-add]").forEach(btn => {
+      btn.addEventListener("click", event => {
+        event.stopPropagation();
+        quickAdd(btn.dataset.quickAdd, btn);
+      });
+    });
+  }
+
+  function paintMonthDetail(day){
+    const box = ROOT ? ROOT.querySelector("#cal-month-detail") : null;
+    if(!box) return;
+    const rows = [];
+    (day.courses || []).forEach(course => {
+      const color = colorFor(course.color_key || course.title);
+      rows.push(`<div class="cal-detail-row">
+        <span class="cal-swatch" style="background:${color.bd}"></span>
+        <span class="grow"><b>${esc(course.title)}</b>
+          <span class="meta">${esc(fmtClock(course.start_time))}–${esc(fmtClock(course.end_time))}
+          ${course.location ? " · " + esc(course.location) : ""} · 第 ${esc(course.weeks_text || "")} 周</span></span>
+        ${course.space_id ? `<button class="btn ghost small"
+          data-detail-notes="${esc(course.space_id)}">课程笔记</button>` : ""}
+      </div>`);
+    });
+    (day.ddls || []).forEach(ddl => {
+      rows.push(`<div class="cal-detail-row">
+        <span class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
+          data-ddl-id="${esc(ddl.id)}"><span class="cal-ddl-dot"></span>
+          ${esc(ddl.title)}</span>
+        <span class="meta grow">${esc(ddl.course || "通用")} · 截止 ${esc(ddl.due)}</span>
+        <button class="btn ghost small" data-detail-ddl="${esc(ddl.id)}">详情</button>
+      </div>`);
+    });
+    (day.exams || []).forEach(exam => {
+      rows.push(`<div class="cal-detail-row">
+        ${examBadgeHtml(exam)}
+        <span class="meta grow">${esc(exam.name)} · ${esc(exam.date)}</span>
+      </div>`);
+    });
+    box.innerHTML = `
+      <div class="cal-detail-hd"><b>${esc(day.date)}</b>
+        <span class="meta">${esc(day.weekday_label)}
+          ${day.teaching_week ? " · 第 " + esc(day.teaching_week) + " 教学周" : ""}</span>
+        <button class="btn small" data-quick-add="${esc(day.date)}"
+          style="margin-left:auto">+ 添加待办</button>
+      </div>
+      ${rows.join("") || `<div class="empty">这一天没有课程、待办或考试。</div>`}`;
+    box.querySelectorAll("[data-quick-add]").forEach(btn => {
+      btn.onclick = () => quickAdd(btn.dataset.quickAdd, btn);
+    });
+    box.querySelectorAll("[data-detail-ddl]").forEach(btn => {
+      btn.onclick = event => {
+        if(event) event.stopPropagation();
+        const ddl = findDdl(btn.dataset.detailDdl);
+        if(ddl) openDdlPopover(ddl, btn);
+      };
+    });
+    box.querySelectorAll("[data-detail-notes]").forEach(btn => {
+      btn.onclick = event => {
+        if(event) event.stopPropagation();
+        openNotes(btn.dataset.detailNotes);
+      };
+    });
+  }
+
+  function findDay(isoDate){
+    const weekDays = (GRID && GRID.week && GRID.week.days) || [];
+    const monthDays = (GRID && GRID.month && GRID.month.days) || [];
+    return weekDays.concat(monthDays)
+      .find(day => day.date === isoDate) || null;
+  }
+
+  function findDdl(id){
+    const pools = [];
+    if(GRID && GRID.week) pools.push(...(GRID.week.days || []));
+    if(GRID && GRID.month) pools.push(...(GRID.month.days || []));
+    for(const day of pools){
+      const found = (day.ddls || []).find(item => String(item.id) === String(id));
+      if(found) return found;
+    }
+    return null;
+  }
+
+  /* -------------------------------------------------------- 轻量浮层 ---- */
+  function closePopover(){
+    if(POPOVER){
+      POPOVER.remove();
+      POPOVER = null;
+    }
+  }
+
+  function placePopover(anchor){
+    const pop = POPOVER;
+    if(!pop || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const width = pop.offsetWidth;
+    const height = pop.offsetHeight;
+    let left = rect.right + 8;
+    if(left + width > window.innerWidth - 8) left = Math.max(8, rect.left - width - 8);
+    let top = rect.top;
+    if(top + height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - height - 8);
+    pop.style.left = Math.max(8, left) + "px";
+    pop.style.top = Math.max(8, top) + "px";
+  }
+
+  function showPopover(anchor, html){
+    closePopover();
+    const pop = document.createElement("div");
+    pop.className = "cal-pop";
+    pop.innerHTML = html + `<button type="button" class="cal-pop-close"
+      aria-label="关闭">×</button>`;
+    document.body.appendChild(pop);
+    POPOVER = pop;
+    placePopover(anchor);
+    const close = pop.querySelector(".cal-pop-close");
+    if(close) close.onclick = () => closePopover();
+    return pop;
+  }
+
+  function openCoursePopover(anchor){
+    const space = anchor.dataset.courseSpace || "";
+    const inWeek = anchor.dataset.courseInweek === "1";
+    const pop = showPopover(anchor, `
+      <div class="cal-pop-hd"><b>${esc(anchor.dataset.courseTitle)}</b>
+        ${inWeek ? F.badge("blue", "本周生效") : F.badge("slate", "非本周预览")}</div>
+      <div class="cal-pop-meta">${esc(fmtClock(anchor.dataset.courseStart))}–${esc(fmtClock(anchor.dataset.courseEnd))}
+        ${anchor.dataset.courseLoc ? " · @" + esc(anchor.dataset.courseLoc) : ""}</div>
+      <div class="cal-pop-meta">生效周次：第 ${esc(anchor.dataset.courseWeeks || "—")} 周</div>
+      <div class="actions">
+        <button type="button" class="btn small" data-pop-notes
+          ${space ? "" : "disabled"}>打开课程笔记</button>
+        <button type="button" class="btn ghost small" data-pop-board
+          ${space ? "" : "disabled"}>知识看板</button>
+      </div>
+      ${space ? "" : `<div class="meta" style="margin-top:6px">该课程未关联空间，绑定后可一键跳转笔记与看板。</div>`}`);
+    const notes = pop.querySelector("[data-pop-notes]");
+    if(notes) notes.onclick = () => openNotes(space);
+    const board = pop.querySelector("[data-pop-board]");
+    if(board) board.onclick = () => openBoard(space);
+  }
+
+  function openNotes(space){
+    closePopover();
+    if(F.hasTab && F.hasTab("notes")) F.switchTab("notes");
+    else F.toast("请先在插件中心启用 Study Pack，再打开课程笔记");
+  }
+
+  function openBoard(space){
+    closePopover();
+    if(F.hasTab && F.hasTab("board")) F.switchTab("board");
+    else F.toast("请先在插件中心启用 Study Pack，再打开知识看板");
+  }
+
+  function openDdlPopover(ddl, anchor){
+    const pop = showPopover(anchor, `
+      <div class="cal-pop-hd"><b>${esc(ddl.title)}</b>
+        ${ddl.done ? F.badge("green", "已完成") : F.badge("amber", "待办")}
+        ${ddl.repeat ? F.badge("violet", "周期") : ""}</div>
+      <div class="cal-pop-meta">${esc(ddl.course || "通用 / 未归属")} · 截止 ${esc(ddl.due)}</div>
+      ${ddl.note ? `<div class="cal-pop-note">${esc(ddl.note)}</div>` : ""}
+      <div class="cal-pop-field">
+        <label>截止时间</label>
+        <input data-ddl-due value="${esc(ddl.due)}" placeholder="YYYY-MM-DD HH:MM">
+        <button type="button" class="btn small" data-ddl-save>保存日期</button>
+      </div>
+      <div class="actions">
+        ${ddl.done
+          ? `<button type="button" class="btn small" data-ddl-reopen>恢复未完成</button>`
+          : `<button type="button" class="btn primary small" data-ddl-complete>标记完成</button>`}
+      </div>`);
+    const save = pop.querySelector("[data-ddl-save]");
+    if(save) save.onclick = async () => {
+      const input = pop.querySelector("[data-ddl-due]");
+      const value = input ? String(input.value || "").trim() : "";
+      if(!value){ F.toast("请填写截止时间"); return; }
+      save.disabled = true; save.textContent = "保存中…";
+      try{
+        await F.action("ddl.update", {id: Number(ddl.id), due: value});
+        F.toast("截止日期已更新，日历订阅将自动同步");
+        closePopover();
+        notifyHost();
+        await reload();
+      }catch(err){
+        F.toast(err.message);
+        save.disabled = false; save.textContent = "保存日期";
+      }
+    };
+    const done = pop.querySelector("[data-ddl-complete]");
+    if(done) done.onclick = async () => {
+      done.disabled = true;
+      try{
+        const result = await F.action("ddl.complete", {id: Number(ddl.id)});
+        const next = result && result.item && result.item.next;
+        F.toast(next ? "已完成，已顺延下一期：" + next.due : "待办已完成");
+        closePopover();
+        notifyHost();
+        await reload();
+      }catch(err){
+        F.toast(err.message);
+        done.disabled = false;
+      }
+    };
+    const reopen = pop.querySelector("[data-ddl-reopen]");
+    if(reopen) reopen.onclick = async () => {
+      reopen.disabled = true;
+      try{
+        await F.action("ddl.update", {id: Number(ddl.id), status: "pending"});
+        F.toast("已恢复为未完成");
+        closePopover();
+        notifyHost();
+        await reload();
+      }catch(err){
+        F.toast(err.message);
+        reopen.disabled = false;
+      }
+    };
+  }
+
+  function quickAdd(date, anchor){
+    if(!F.openDdlQuickAdd){
+      F.toast("当前宿主版本不支持快速添加待办");
+      return;
+    }
+    F.openDdlQuickAdd(date);
+  }
+
+  /* ------------------------------------------------------ 实时时间线 ---- */
+  function startNowTimer(){
+    stopNowTimer();
+    updateNowLine();
+    NOW_TIMER = setInterval(updateNowLine, 60000);
+  }
+  function stopNowTimer(){
+    if(NOW_TIMER){ clearInterval(NOW_TIMER); NOW_TIMER = null; }
+  }
+  function updateNowLine(){
+    if(!ROOT) return;
+    const now = new Date();
+    const minutes = now.getHours() * 60 + now.getMinutes();
+    ROOT.querySelectorAll("[data-cal-now]").forEach(line => {
+      if(minutes < DAY_START * 60 || minutes > DAY_END * 60){
+        line.style.display = "none";
+        return;
+      }
+      line.style.display = "";
+      line.style.top = Math.min(TOTAL_PX,
+        (minutes - DAY_START * 60) * HOUR_PX / 60) + "px";
+    });
+  }
+
+  /* ------------------------------------------------------------ 挂载 ---- */
+  function mount(container, options){
+    if(!container) return;
+    ensureCss();
+    closePopover();
+    ROOT = container;
+    OPTIONS = options || {};
+    MODE = OPTIONS.mode === "month" ? "month" : "week";
+    WEEK = OPTIONS.week || null;
+    MONTH = OPTIONS.month || null;
+    SHOW_OFFWEEK = Boolean(OPTIONS.showOffWeek);
+    ROOT.classList.add("cal-host");
+    ROOT.innerHTML = `<div class="cal-shell"><div class="cal-card">
+      <div class="empty">正在加载日历…</div></div></div>`;
+    reload();
+  }
+
+  document.addEventListener("click", event => {
+    if(POPOVER && !event.target.closest(".cal-pop")) closePopover();
+  });
+  document.addEventListener("keydown", event => {
+    if(event.key === "Escape") closePopover();
+  });
+  window.addEventListener("scroll", () => closePopover(), true);
+  window.addEventListener("resize", () => closePopover());
+  document.addEventListener("folioforge:ddl-changed", event => {
+    const source = event && event.detail ? event.detail.source : "";
+    if(source === PLUGIN_ID) return;
+    if(ROOT && document.body.contains(ROOT)) reload();
+  });
+
+  if(typeof F.registerCalendarView === "function"){
+    F.registerCalendarView(PLUGIN_ID, mount);
+  }
+})();

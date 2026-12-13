@@ -38,10 +38,10 @@
     {
       "id": "calendar_sync",
       "name": "日历同步（Calendar Sync）",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "host_api": "1.6",
       "category": "productivity",
-      "description": "把周期课表、待办与考试日程生成标准 .ics 订阅：GitHub Gist 托管、本地令牌 WebCal 与单次下载；支持合并单源或课表 / 待办分源订阅，课程与 DDL 变更后自动同步，内置手机 / 桌面日历绑定教程。",
+      "description": "把周期课表、待办与考试日程生成标准 .ics 订阅：GitHub Gist 托管、本地令牌 WebCal 与单次下载；支持合并单源或课表 / 待办分源订阅，课程与 DDL 变更后自动同步；内置可视化周 / 月日历视图与手机 / 桌面日历绑定教程。",
       "source_type": "official",
       "bundle_path": "registry/bundles/calendar_sync",
       "verified": true

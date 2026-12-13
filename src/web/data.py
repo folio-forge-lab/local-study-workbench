@@ -463,6 +463,30 @@ def set_material_status(workspace: Workspace, slug: str, root: str, rel: str,
 
 
 # ------------------------------------------------------------------ 概览 ----
+def exam_rows(workspace: Workspace, *, now: datetime | None = None
+              ) -> list[dict[str, Any]]:
+    """当前学期各空间的考试日期（course_meta.exam.date），按日期升序。"""
+    now = now or datetime.now()
+    rows = []
+    for binding in workspace.courses:
+        date_text = str((binding.exam or {}).get("date") or "").strip()
+        if not date_text:
+            continue
+        try:
+            exam_date = datetime.fromisoformat(date_text[:10]).date()
+        except ValueError:
+            continue
+        rows.append({
+            "slug": binding.course_slug,
+            "name": binding.display_name or binding.course_slug,
+            "date": exam_date.isoformat(),
+            "kind": str((binding.exam or {}).get("kind") or ""),
+            "days_left": (exam_date - now.date()).days,
+        })
+    rows.sort(key=lambda row: (row["date"], row["slug"]))
+    return rows
+
+
 def overview(workspace: Workspace, registry=None, *,
              now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now()
@@ -511,6 +535,7 @@ def overview(workspace: Workspace, registry=None, *,
             "within_24h": len(buckets["within_24h"]),
             "within_7d": len(buckets["within_7d"]),
         },
+        "exams": exam_rows(workspace, now=now),
         "events": events,
         "notify": {
             "queued": sum(1 for item in queue if item.get("status") == "queued"),
@@ -674,11 +699,21 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
                               bucket="pending", now=now)]
     keep = _ddl_in_semester(workspace)
     pending_ddls = [row for row in pending_ddls if keep(row)]
+    completed_ddls = [attach(item) for item in
+                      list_ddls(workspace.root / "ddls.json", bucket="all",
+                                now=now)
+                      if item.get("status") == "completed"]
+    completed_ddls = [row for row in completed_ddls if keep(row)]
+    completed_ddls.sort(
+        key=lambda row: (str(row.get("completed_at") or ""),
+                         str(row.get("due") or ""), int(row.get("id") or 0)),
+        reverse=True)
     return {
         "ok": True,
         "semester": semester_context(workspace),
         "ddls": buckets,
         "pending_ddls": pending_ddls,
+        "completed_ddls": completed_ddls,
         "brief": affairs_tools.latest_brief(workspace),
         "notify_detail": affairs_tools.notify_detail(workspace),
         "sync": affairs_tools.sync_summary(workspace),

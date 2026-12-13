@@ -481,6 +481,264 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
     }
 
 
+# ---------------------------------------------------------- 可视化日历网格 ----
+# 周 / 月网格数据只做只读聚合，供 ``web/calendar.js`` 渲染；写操作仍经宿主
+# ``/api/action``（ddl.complete / ddl.update），由宿主广播事件后触发订阅同步。
+GRID_MAX_WEEK = timetable_mod.MAX_WEEK
+
+
+def _grid_semester_keep(workspace: Workspace):
+    active = workspace.active_semester or workspace.semester_id
+    mapping = {
+        binding.course_slug: (str(binding.semester or "").strip() or active)
+        for binding in workspace.all_courses
+    }
+    current = workspace.semester_id
+
+    def keep(course: Any, explicit: Any) -> bool:
+        value = str(explicit or "").strip() or mapping.get(
+            str(course or "").strip(), active)
+        return not value or value == current
+
+    return keep
+
+
+def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
+    """学期范围内的全部待办（含已完成），按截止时间升序。"""
+    path = workspace.root / "ddls.json"
+    if not path.is_file():
+        return []
+    keep = _grid_semester_keep(workspace)
+    rows: list[dict[str, Any]] = []
+    for item in load_items(path):
+        if getattr(item, "due_confirmed", None) is False:
+            continue
+        title = str(item.title or "")
+        if any(marker in title for marker in DDL_TEST_MARKERS):
+            continue
+        if not keep(item.course, getattr(item, "semester", "")):
+            continue
+        try:
+            due = parse_due(item.due)
+        except PlannerError:
+            continue
+        rows.append({
+            "id": int(item.id),
+            "title": title,
+            "course": str(item.course or ""),
+            "due": str(item.due),
+            "date": due.date().isoformat(),
+            "time": due.strftime("%H:%M") if ":" in str(item.due) else "",
+            "status": str(item.status or "pending"),
+            "done": str(item.status or "") == "completed",
+            "repeat": str(item.repeat or ""),
+            "note": str(item.note or "")[:300],
+        })
+    rows.sort(key=lambda row: (row["date"], row["time"], row["id"]))
+    return rows
+
+
+def _calendar_exam_rows(workspace: Workspace) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for binding in workspace.courses:
+        meta_path = workspace.paths(binding.course_slug)["course_meta"]
+        meta = _read_json(meta_path, {})
+        exam = meta.get("exam") if isinstance(meta, dict) \
+            and isinstance(meta.get("exam"), dict) else {}
+        if not exam:
+            exam = binding.exam if isinstance(binding.exam, dict) else {}
+        raw_date = str(exam.get("date") or "").strip()
+        if not raw_date:
+            continue
+        try:
+            day = datetime.strptime(raw_date[:10], "%Y-%m-%d")
+        except ValueError:
+            continue
+        name = str(meta.get("display_name") or binding.display_name
+                   or binding.course_slug)
+        rows.append({
+            "slug": binding.course_slug,
+            "name": name,
+            "date": day.date().isoformat(),
+            "kind": str(exam.get("kind") or "final"),
+        })
+    rows.sort(key=lambda row: (row["date"], row["slug"]))
+    return rows
+
+
+def _course_block(entry: dict[str, Any], week_no: int | None
+                  ) -> dict[str, Any]:
+    weeks = [int(w) for w in entry.get("weeks") or []]
+    return {
+        "id": str(entry.get("id") or ""),
+        "title": str(entry.get("title") or "课程"),
+        "space_id": str(entry.get("space_id") or ""),
+        "start_time": str(entry.get("start_time") or ""),
+        "end_time": str(entry.get("end_time") or ""),
+        "location": str(entry.get("location") or ""),
+        "weeks_text": timetable_mod.weeks_to_text(weeks),
+        "weeks": weeks,
+        "in_week": bool(week_no is not None and week_no in weeks),
+        "color_key": str(entry.get("space_id") or entry.get("title") or ""),
+        "note": str(entry.get("note") or ""),
+    }
+
+
+def _group_by_date(rows: list[dict[str, Any]]) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("date") or ""), []).append(row)
+    return grouped
+
+
+def _parse_month(value: Any) -> tuple[int, int] | None:
+    match = re.match(r"^\s*(\d{4})-(\d{1,2})\s*$", str(value or ""))
+    if not match:
+        return None
+    year, month = int(match.group(1)), int(match.group(2))
+    if not 1 <= month <= 12:
+        return None
+    return year, month
+
+
+def build_grid(workspace: Workspace, *, now: datetime | None = None,
+               view: str = "week", week: Any = None,
+               month: Any = None) -> dict[str, Any]:
+    """教学周推算 + 周 / 月可视化数据聚合（课程、待办、考试）。
+
+    * 第 1 教学周从学期 ``start_date`` 当天（周一）开始；
+    * 周视图默认定位当前教学周，按条目 ``weeks`` 过滤生效课程，
+      非本周课程以 ``in_week: false`` 返回供前端「置灰预览」；
+    * 月视图按自然月展开，逐日给出课程 / 待办 / 考试与计数角标；
+    * 未配置开学日期时以今天所在自然周 / 自然月降级展示 DDL 与考试。
+    """
+    moment = now or datetime.now()
+    today = moment.date()
+    semester_id = workspace.semester_id
+    entry = workspace.semester_entry(semester_id)
+    start = timetable_mod.parse_start_date(
+        workspace.semester_start_date(semester_id))
+    entries = timetable_mod.entries_for(workspace.root, semester_id)
+    current_week = (timetable_mod.teaching_week_of(start, today)
+                    if start is not None else None)
+    warnings: list[str] = []
+    if start is None:
+        warnings.append("当前学期未配置开学日期：课程无法展开，"
+                        "仅展示待办与考试。")
+    ddls = _calendar_ddl_rows(workspace)
+    exams = _calendar_exam_rows(workspace)
+    ddl_by_date = _group_by_date(ddls)
+    exam_by_date = _group_by_date(exams)
+    view = "month" if str(view or "").strip().lower() == "month" else "week"
+
+    def day_row(day: Any, week_no: int | None,
+                *, include_preview: bool) -> dict[str, Any]:
+        iso = day.isoformat()
+        blocks = []
+        # 未配置开学日期时无法换算教学周，课程整体不展开。
+        for row in (entries if week_no is not None else []):
+            if int(row.get("weekday") or 0) != day.isoweekday():
+                continue
+            block = _course_block(row, week_no)
+            if not block["in_week"] and not include_preview:
+                continue
+            blocks.append(block)
+        blocks.sort(key=lambda item: (item["start_time"], item["id"]))
+        return {
+            "date": iso,
+            "weekday": day.isoweekday(),
+            "weekday_label": timetable_mod.WEEKDAY_CN[day.isoweekday() - 1],
+            "teaching_week": week_no,
+            "is_today": day == today,
+            "courses": blocks,
+            "ddls": ddl_by_date.get(iso, []),
+            "exams": exam_by_date.get(iso, []),
+        }
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "semester": semester_id,
+        "semester_name": str(entry.get("display_name") or semester_id),
+        "start_date": start.isoformat() if start else "",
+        "today": today.isoformat(),
+        "now": moment.strftime("%H:%M"),
+        "now_week": current_week,
+        "view": view,
+        "warnings": warnings,
+        "week": None,
+        "month": None,
+    }
+
+    if view == "week":
+        requested = None
+        try:
+            requested = int(week)
+        except (TypeError, ValueError):
+            requested = None
+        if start is None:
+            anchor = today - timedelta(days=today.isoweekday() - 1)
+            number = None
+        else:
+            if requested is None:
+                requested = current_week if (current_week or 0) >= 1 else 1
+            number = max(1, min(GRID_MAX_WEEK, int(requested)))
+            anchor = timetable_mod.monday_of_week(start, number)
+        days = []
+        for offset in range(7):
+            day = anchor + timedelta(days=offset)
+            week_no = (timetable_mod.teaching_week_of(start, day)
+                       if start is not None else None)
+            days.append(day_row(day, week_no, include_preview=True))
+        payload["week"] = {
+            "number": number,
+            "monday": anchor.isoformat(),
+            "sunday": (anchor + timedelta(days=6)).isoformat(),
+            "is_current": bool(number is not None and current_week == number),
+            "days": days,
+        }
+        return payload
+
+    parsed = _parse_month(month)
+    year, month_no = parsed if parsed else (today.year, today.month)
+    first = datetime(year, month_no, 1).date()
+    if month_no == 12:
+        following = datetime(year + 1, 1, 1).date()
+    else:
+        following = datetime(year, month_no + 1, 1).date()
+    days = []
+    cursor = first
+    while cursor < following:
+        week_no = (timetable_mod.teaching_week_of(start, cursor)
+                   if start is not None else None)
+        row = day_row(cursor, week_no, include_preview=False)
+        row["course_count"] = len(row["courses"])
+        row["ddl_count"] = len(row["ddls"])
+        row["exam_count"] = len(row["exams"])
+        days.append(row)
+        cursor += timedelta(days=1)
+    payload["month"] = {
+        "year": year,
+        "month": month_no,
+        "label": f"{year}年{month_no}月",
+        "first_weekday": first.isoweekday(),
+        "is_current": (year, month_no) == (today.year, today.month),
+        "days": days,
+    }
+    return payload
+
+
+def get_grid(workspace: Workspace, payload: dict[str, Any] | None = None,
+             query: dict[str, Any] | None = None) -> dict[str, Any]:
+    query = query or {}
+
+    def first(name: str) -> Any:
+        values = query.get(name) or [""]
+        return values[0] if isinstance(values, list) else values
+
+    return build_grid(workspace, view=first("view"), week=first("week"),
+                      month=first("month"))
+
+
 # ------------------------------------------------------------ Gist 推送 ----
 def _fingerprint(content: str) -> str:
     stable = "\n".join(line for line in content.splitlines()

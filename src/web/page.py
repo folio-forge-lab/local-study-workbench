@@ -592,14 +592,132 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   transition:transform .15s ease;align-self:flex-start;margin-top:5px}
 .space-card[open]>summary.space-hd::before{transform:rotate(90deg)}
 
+/* ---------- 概览：KPI 胶囊 + 双栏驾驶舱 ---------- */
+.hero-compact{align-items:flex-start}
+.kpi-strip{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;
+  flex:1;justify-content:flex-end}
+.kpi-pill{display:inline-flex;align-items:baseline;gap:7px;background:#fff;
+  border:1px solid var(--line);border-radius:var(--radius-pill);padding:6px 13px;
+  box-shadow:var(--shadow-1);min-height:36px}
+.kpi-pill b{font-size:16px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.kpi-pill span{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.kpi-pill.red{background:var(--red-bg);border-color:var(--red-line)}
+.kpi-pill.red b{color:var(--red)}
+.kpi-pill.amber{background:var(--amber-bg);border-color:var(--amber-line)}
+.kpi-pill.amber b{color:var(--amber)}
+.kpi-pill.blue{background:var(--blue-soft);border-color:rgba(37,99,235,.22)}
+.kpi-pill.blue b{color:var(--blue)}
+.dash-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);
+  gap:14px;align-items:start;margin-bottom:14px}
+.dash-col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.dash-col>.card{margin-bottom:0}
+.dash-card .card-hd{margin-bottom:8px}
+.dash-card .card-hd .sub{margin-top:0}
+.today-ddl-list{max-height:372px;overflow:auto;padding-right:2px}
+.ddl-line{display:flex;align-items:flex-start;gap:9px;padding:8px 0;
+  border-top:1px dashed var(--line)}
+.ddl-line:first-child{border-top:0}
+.ddl-check{width:19px;height:19px;border-radius:6px;border:1.5px solid var(--line-2);
+  background:#fff;cursor:pointer;flex:none;margin-top:2px;display:inline-flex;
+  align-items:center;justify-content:center;color:transparent;font-size:12px;
+  line-height:1;padding:0}
+.ddl-check:hover{border-color:var(--blue);color:var(--blue)}
+.ddl-line .d-main{min-width:0;flex:1}
+.ddl-line .d-title{font-weight:620;font-size:13px;word-break:break-word}
+.ddl-line .d-meta{font-size:11.5px;color:var(--muted)}
+.ddl-line .d-due{font-size:11.5px;font-weight:650;white-space:nowrap;
+  font-variant-numeric:tabular-nums;color:var(--muted)}
+.ddl-line.overdue .d-due{color:var(--red)}
+.ddl-line.today .d-due{color:#c2410c}
+.sprint-course{display:grid;grid-template-columns:minmax(76px,1.05fr) minmax(0,1.7fr);
+  gap:8px;align-items:center;margin:7px 0;font-size:12px}
+.sprint-course .sc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-weight:600;min-width:0}
+.sprint-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;
+  background:var(--soft-2)}
+.sprint-bar i{display:block;height:100%}
+.sprint-bar .r{background:#dc2626}.sprint-bar .y{background:#f59e0b}
+.sprint-bar .g{background:#16a34a}.sprint-bar .u{background:#cbd5e1}
+.sprint-count{grid-column:1 / -1;font-size:10.5px;color:var(--muted);margin-top:-3px}
+.sprint-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;
+  color:var(--muted);margin-top:6px}
+.sprint-legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}
+.exam-line{display:flex;align-items:center;gap:8px;padding:7px 0;
+  border-top:1px dashed var(--line);font-size:12.5px}
+.exam-line:first-child{border-top:0}
+.exam-line .e-main{flex:1;min-width:0;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.exam-line .e-date{color:var(--muted);font-size:11.5px;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.exam-line .badge{flex:none}
+.hb-line{display:flex;align-items:baseline;gap:10px;padding:5px 0;font-size:12.5px;
+  border-top:1px dashed var(--line)}
+.hb-line:first-child{border-top:0}
+.hb-line span{color:var(--muted);font-size:11.5px;min-width:64px;flex:none}
+.hb-line b{font-weight:600;min-width:0;word-break:break-word}
+.link-card{cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.link-card:hover{border-color:var(--blue);box-shadow:var(--shadow)}
+
+/* ---------- 事务与监控：固定工具栏 + 双栏工作台 ---------- */
+.affairs-topbar{position:sticky;top:52px;z-index:26;padding:9px 12px;
+  background:var(--glass);backdrop-filter:saturate(180%) blur(14px);
+  -webkit-backdrop-filter:saturate(180%) blur(14px)}
+.affairs-topbar .card-hd{margin-bottom:0;align-items:center}
+.view-switch button{display:inline-flex;align-items:center;gap:5px}
+.affairs-workspace{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
+  gap:14px;align-items:start;margin-top:14px}
+.affairs-workspace.calendar-mode{grid-template-columns:minmax(0,1fr)}
+.affairs-main{min-width:0;display:flex;flex-direction:column;gap:14px}
+.affairs-main>.card{margin-bottom:0}
+.affairs-side{position:sticky;top:110px;display:flex;flex-direction:column;gap:12px;
+  min-width:0;max-height:calc(100vh - 122px);overflow:auto;scrollbar-width:thin}
+.affairs-side>.card{margin-bottom:0;flex:none}
+.side-card{padding:12px 13px}
+.side-card .card-hd{margin-bottom:7px}
+.side-card h2{font-size:13.5px}
+.side-event{display:flex;align-items:flex-start;gap:7px;padding:6px 0;
+  border-top:1px dashed var(--line);font-size:12px}
+.side-event:first-of-type{border-top:0}
+.side-event .se-main{min-width:0;flex:1}
+.side-event .se-title{font-weight:600;word-break:break-word;display:flex;gap:6px;
+  flex-wrap:wrap;align-items:center}
+.acc-card{padding:0;overflow:hidden}
+.acc-card>summary{list-style:none;display:flex;align-items:center;gap:8px;
+  flex-wrap:wrap;cursor:pointer;padding:11px 13px;min-height:46px}
+.acc-card>summary::-webkit-details-marker{display:none}
+.acc-card>summary::before{content:"▸";color:var(--faint);font-size:12px;
+  transition:transform .15s ease;flex:none}
+.acc-card[open]>summary::before{transform:rotate(90deg)}
+.acc-card>summary h2{font-size:13.5px}
+.acc-card>summary .sub{font-size:11.5px}
+.acc-card>summary .actions{margin-left:auto}
+.acc-body{padding:0 13px 12px;border-top:1px dashed var(--line)}
+.acc-body h3{font-size:12.5px;margin:10px 0 5px}
+.ddl-filter-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 10px}
+.ddl-filter-bar select{max-width:210px}
+.ddl-done-group{margin-top:10px}
+.ddl-done-group>summary{list-style:none;cursor:pointer;display:flex;align-items:center;
+  gap:6px;font-size:12.5px;color:var(--muted);padding:6px 2px;min-height:34px}
+.ddl-done-group>summary::-webkit-details-marker{display:none}
+.ddl-done-group>summary::before{content:"▸";color:var(--faint);font-size:11px;
+  transition:transform .15s}
+.ddl-done-group[open]>summary::before{transform:rotate(90deg)}
+.ddl-empty-tip{padding:16px 4px}
+.topbar-anchor{display:block;height:0}
+
 /* ---------- 响应式 ---------- */
 @media(max-width:1100px){.notes-layout{grid-template-columns:1fr}.notes-side{position:static}
-  .notes-split{grid-template-columns:1fr}.affairs-grid{grid-template-columns:1fr}}
+  .notes-split{grid-template-columns:1fr}}
 @media(max-width:960px){
   .parse-row{grid-template-columns:1fr}
-  .semester-select{max-width:150px}}
+  .semester-select{max-width:150px}
   .grid2{grid-template-columns:1fr}
   .stat-row{grid-template-columns:repeat(2,1fr);min-width:100%;margin-left:0}
+  .dash-grid{grid-template-columns:1fr}
+  .affairs-workspace{grid-template-columns:1fr}
+  .affairs-side{position:static;max-height:none;overflow:visible}
+  .affairs-topbar{position:static}
+  .kpi-strip{justify-content:flex-start;margin-left:0}
 }
 @media(max-width:720px){
   .topbar{padding:7px 10px;gap:8px}
@@ -660,35 +778,62 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 <main>
   <section class="panel active" id="tab-today">
     <div id="onboarding-slot"></div>
-    <div class="card hero">
+    <div class="card hero hero-compact">
       <div>
         <h1>今日概览</h1>
-        <p class="sub">先清逾期待办，再看活跃空间与监控提醒。</p>
+        <p class="sub">先清逾期待办，再看今日课表、冲刺进度与后台动态。</p>
       </div>
-      <div class="stat-row" id="overview-stats">
-        <div class="stat"><b>—</b><span>活跃空间</span></div>
-        <div class="stat"><b>—</b><span>资料文件</span></div>
-        <div class="stat"><b>—</b><span>逾期 / 24h 内</span></div>
-        <div class="stat"><b>—</b><span>监控提醒</span></div>
+      <div class="kpi-strip" id="overview-stats">
+        <div class="kpi-pill"><b>—</b><span>待办 DDL</span></div>
+        <div class="kpi-pill"><b>—</b><span>今日课数</span></div>
+        <div class="kpi-pill"><b>—</b><span>待冲刺红/黄砖</span></div>
+        <div class="kpi-pill"><b>—</b><span>最近考试倒计时</span></div>
       </div>
     </div>
-    <div class="card health-strip" id="overview-health" style="display:none"></div>
-    <div class="card" id="today-timetable-card" style="display:none">
-      <div class="card-hd"><h2>今日课表</h2><span class="sub" id="tt-today-sub"></span>
-        <div class="actions" style="margin-left:auto">
-          <button class="btn ghost small" data-empty="affairs">管理课表</button>
-        </div></div>
-      <div id="today-timetable"></div>
+    <div class="dash-grid">
+      <div class="dash-col" id="dash-left">
+        <div class="card dash-card" id="today-timetable-card" style="display:none">
+          <div class="card-hd">
+            <div><h2>今日课表</h2><span class="sub" id="tt-today-sub"></span></div>
+            <div class="actions" style="margin-left:auto">
+              <button class="btn ghost small" id="open-week-calendar">查看完整周课表 →</button>
+            </div>
+          </div>
+          <div id="today-timetable"></div>
+        </div>
+        <div class="card dash-card">
+          <div class="card-hd">
+            <div><h2>近期紧急 DDL</h2><span class="sub" id="today-ddl-sub"></span></div>
+            <div class="actions" style="margin-left:auto">
+              <button class="btn small" data-empty="ddl">添加待办</button>
+              <button class="btn ghost small" id="view-all-ddls">查看全部待办 →</button>
+            </div>
+          </div>
+          <div id="today-ddls" class="today-ddl-list"></div>
+        </div>
+      </div>
+      <div class="dash-col" id="dash-right">
+        <div class="card dash-card" id="sprint-card">
+          <div class="card-hd"><h2>复习冲刺</h2><span class="sub" id="sprint-sub"></span></div>
+          <div id="sprint-bars"></div>
+          <div class="actions" style="margin-top:10px">
+            <button class="btn primary" id="start-sprint">开始今日冲刺</button>
+          </div>
+        </div>
+        <div class="card dash-card" id="exam-card">
+          <div class="card-hd"><h2>近期考试</h2></div>
+          <div id="exam-list"></div>
+        </div>
+        <div class="card dash-card link-card" id="overview-health"
+          title="点击进入事务与监控">
+          <div class="card-hd"><h2>后台健康简报</h2>
+            <span class="actions" style="margin-left:auto">
+              <span class="meta">事务与监控 →</span></span></div>
+          <div id="health-brief-body"></div>
+        </div>
+      </div>
     </div>
     <div class="grid2">
-      <div class="card">
-        <div class="card-hd"><h2>今日待办</h2>
-          <div class="actions" style="margin-left:auto">
-            <button class="btn small" data-empty="ddl">添加待办</button>
-            <button class="btn ghost small" data-empty="affairs">全部待办</button>
-          </div></div>
-        <div id="today-ddls"></div>
-      </div>
       <div class="card">
         <div class="card-hd"><h2>活跃空间</h2>
           <div class="actions" style="margin-left:auto">
@@ -696,10 +841,10 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
           </div></div>
         <div id="today-spaces"></div>
       </div>
-    </div>
-    <div class="card">
-      <div class="card-hd"><h2>监控提醒</h2><span class="sub">网页变动与公告事件</span></div>
-      <div id="today-events"></div>
+      <div class="card">
+        <div class="card-hd"><h2>监控提醒</h2><span class="sub">网页变动与公告事件</span></div>
+        <div id="today-events"></div>
+      </div>
     </div>
     <div class="grid2" id="plugin-widgets" style="display:none"></div>
   </section>
@@ -737,33 +882,20 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   </section>
 
   <section class="panel" id="tab-affairs">
-    <div class="card" id="smart-parse-card">
+    <div class="card affairs-topbar">
       <div class="card-hd">
-        <div><h2>智能解析 · 300 秒核对确认</h2>
-          <p class="sub">整段粘贴通知或直接说口语指令，先解析成结构化字段，核对后再写入 DDL。</p></div>
-        <div class="actions">
-          <button class="btn primary small" id="smart-parse-open">开始解析</button>
+        <div class="seg view-switch" id="affairs-view-switch">
+          <button type="button" data-affairs-view="list" class="active">📋 列表视图</button>
+          <button type="button" data-affairs-view="calendar">📅 日历视图</button>
         </div>
-      </div>
-      <div class="parse-zone">
-        <textarea id="smart-parse-text"
-          placeholder="例如：提醒我周五 18:00 前提交高数作业，地点教三 305。"></textarea>
-        <div class="actions">
-          <button class="btn primary small" id="smart-parse-run">智能解析</button>
-          <span class="meta">解析结果会给出结构化预览；300 秒内可核对并确认写入。</span>
-        </div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-hd">
-        <div><h2>事务与监控</h2>
-          <p class="sub">DDL 与周期性琐事、晨间简报、通知队列与外部同步摘要都在这里。</p></div>
-        <div class="actions">
+        <div class="actions" style="margin-left:auto">
           <span id="affairs-shortcuts"></span>
+          <button class="btn ghost" id="calendar-subscribe">日历订阅</button>
           <div class="menu" id="affairs-more">
             <button class="btn ghost" id="affairs-more-toggle"
               aria-haspopup="true" aria-expanded="false">更多操作 ▾</button>
             <div class="menu-list" id="affairs-more-list" role="menu">
+              <button class="menu-item" role="menuitem" id="smart-parse-menu">智能解析待办</button>
               <a class="menu-item" role="menuitem" href="/api/calendar.ics"
                 download="calendar.ics">导出 .ics</a>
               <button class="menu-item" role="menuitem" id="watch-run">预览监控结果</button>
@@ -774,23 +906,50 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
           <button class="btn primary small" data-empty="ddl">+ 添加待办</button>
         </div>
       </div>
-      <div id="affairs-body"></div>
     </div>
-    <details class="card tt-card" id="timetable-card">
-      <summary class="tt-summary">
-        <div>
-          <h2>周期课表</h2>
-          <span class="sub">按学期隔离的每周固定课程；自动计算日期并生成日历订阅事件</span>
+    <div class="affairs-workspace" id="affairs-list-mode">
+      <div class="affairs-main" id="affairs-body"></div>
+      <aside class="affairs-side" id="affairs-side">
+        <div class="card side-card" id="monitor-sync-card">
+          <div class="card-hd"><h2>外部采集 / 同步摘要</h2>
+            <div class="actions" style="margin-left:auto"><span id="monitor-read-slot"></span></div>
+          </div>
+          <div class="meta">汇总外部连接器与内置监控源的最近同步状态与通知事件。</div>
+          <div class="sync-cards" id="monitor-sync-entries"></div>
+          <div class="sync-watch" id="monitor-watch"></div>
+          <div class="event-list-head"><h3>最新监控事件</h3>
+            <span class="hint" id="monitor-events-count"></span></div>
+          <div id="monitor-events"></div>
         </div>
-        <div class="actions" onclick="event.stopPropagation()">
-          <button class="btn small primary" id="tt-add">新增课程</button>
-          <button class="btn ghost small" id="tt-import">JSON / ICS 导入</button>
-        </div>
-      </summary>
-      <div id="timetable-body" class="tt-body">
-        <div class="empty">展开后加载…</div>
-      </div>
-    </details>
+        <details class="card acc-card" id="timetable-card">
+          <summary>
+            <div>
+              <h2>周期课表</h2>
+              <span class="sub" id="tt-acc-summary">按学期隔离的每周固定课程；展开后管理</span>
+            </div>
+            <div class="actions" onclick="event.stopPropagation()">
+              <button class="btn small primary" id="tt-add">新增课程</button>
+              <button class="btn ghost small" id="tt-import">JSON / ICS 导入</button>
+            </div>
+          </summary>
+          <div id="timetable-body" class="acc-body">
+            <div class="empty">展开后加载…</div>
+          </div>
+        </details>
+        <details class="card acc-card" id="brief-card">
+          <summary>
+            <div>
+              <h2>今日简报与监控规则</h2>
+              <span class="sub" id="brief-acc-summary">折叠晨报正文、通知队列与监控规则</span>
+            </div>
+          </summary>
+          <div id="brief-body" class="acc-body"></div>
+        </details>
+      </aside>
+    </div>
+    <div class="affairs-workspace calendar-mode" id="affairs-calendar-mode" style="display:none">
+      <div id="calendar-mount"></div>
+    </div>
   </section>
 </main>
 
@@ -853,6 +1012,12 @@ let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
 let SEMESTER = {active: "", current: "", list: []};
 let HEALTH = null;
 let PARSE_TIMER = null;
+let AFFAIRS_VIEW = "list";
+let AFFAIRS_FILTER = {status: "pending", course: ""};
+let AFFAIRS_DATA = null;
+let CALENDAR_RENDERERS = {};
+let CALENDAR_SCRIPT = null;
+let CALENDAR_MOUNT_OPTIONS = null;
 const TAB_RENDERERS = {};
 const TAB_SCRIPTS = {};
 const BASE_TABS = {today: ()=>loadToday(), spaces: ()=>loadSpaces(), affairs: ()=>loadAffairs()};
@@ -963,6 +1128,8 @@ function renderAffairsShortcuts(){
   const rows = [];
   (PLUGIN_META.plugins || []).forEach(plugin=>{
     if(!plugin.enabled) return;
+    /* calendar_sync 使用工具栏固定的「日历订阅」入口，避免重复按钮。 */
+    if(plugin.id === "calendar_sync") return;
     (plugin.shortcuts || []).forEach(shortcut=>{
       if((shortcut.surface || "affairs") !== "affairs") return;
       rows.push({plugin, shortcut});
@@ -1090,21 +1257,8 @@ function healthBadgeClass(status){
     : status === "degraded" ? "amber" : "slate";
 }
 function renderHealthStrip(data){
-  const box = $("#overview-health");
-  if(!box) return;
-  if(!data || !(data.items||[]).length){ box.style.display = "none"; return; }
-  box.style.display = "";
-  box.innerHTML = `<b>运行健康</b>
-    ${badge(data.status==="healthy"?"green":data.status==="error"?"red":"amber",
-      `${data.label||""} · ${data.healthy}/${data.total}`)}
-    ${(data.items||[]).map(item=>`
-      <span class="health-item"><i class="health-dot ${esc(item.status)}"></i>
-        <span class="health-target">${esc(item.label)}</span>
-        <span class="h-sum" title="${esc(item.summary||"")}">${esc(item.summary||"")}</span>
-      </span>`).join("")}
-    <button class="btn ghost small" id="health-open" style="margin-left:auto">查看详情</button>`;
-  const btn = $("#health-open");
-  if(btn) btn.onclick = openHealthDrawer;
+  if(data) HEALTH = data;
+  renderHealthBrief();
 }
 function openHealthDrawer(){
   if(!HEALTH){ loadHealth().then(()=>openHealthDrawer()); return; }
@@ -1311,14 +1465,19 @@ async function runSmartParse(text){
 }
 function openSmartParse(){
   if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期"); return; }
-  const text = $("#smart-parse-text") ? $("#smart-parse-text").value.trim() : "";
-  if(text){ runSmartParse(text); return; }
-  switchTab("affairs");
-  setTimeout(()=>{ const input = $("#smart-parse-text"); if(input) input.focus(); }, 60);
-  toast("请先粘贴通知或输入口语指令");
+  showModal("智能解析 · 300 秒核对确认", `
+    <div class="parse-zone">
+      <textarea id="smart-parse-text"
+        placeholder="例如：提醒我周五 18:00 前提交高数作业，地点教三 305。"></textarea>
+      <div class="actions">
+        <button class="btn primary small" id="smart-parse-run">智能解析</button>
+        <span class="meta">解析结果会给出结构化预览；300 秒内可核对并确认写入。</span>
+      </div>
+    </div>`);
+  const run = $("#smart-parse-run");
+  if(run) run.onclick = ()=>runSmartParse($("#smart-parse-text").value);
+  setTimeout(()=>{ const input = $("#smart-parse-text"); if(input) input.focus(); }, 30);
 }
-$("#smart-parse-run").onclick = ()=>runSmartParse($("#smart-parse-text").value);
-$("#smart-parse-open").onclick = openSmartParse;
 
 /* ---------- 弹窗 / 抽屉 ---------- */
 function showModal(title, html){
@@ -1795,6 +1954,45 @@ async function togglePlugin(pluginId, btn){
   }
 }
 
+/* ---------- 事务视图：列表 / 日历（localStorage + hash 记忆） ---------- */
+function affairsHash(){ return "#affairs" + (AFFAIRS_VIEW === "calendar" ? "/calendar" : ""); }
+function readAffairsView(){
+  const raw = String(location.hash || "").replace("#", "");
+  if(raw === "affairs/calendar") return "calendar";
+  try{
+    const params = new URLSearchParams(location.search || "");
+    const view = params.get("view");
+    if(view === "calendar" || view === "list") return view;
+  }catch(e){ /* 老浏览器不支持 URLSearchParams 时忽略 */ }
+  try{
+    if(localStorage.getItem("folioforge.affairs.view") === "calendar") return "calendar";
+  }catch(e){ /* 隐私模式下 localStorage 不可用时保持默认 */ }
+  return "list";
+}
+function applyAffairsChrome(){
+  $$("#affairs-view-switch [data-affairs-view]").forEach(btn=>
+    btn.classList.toggle("active", btn.dataset.affairsView === AFFAIRS_VIEW));
+  const listMode = $("#affairs-list-mode");
+  const calendarMode = $("#affairs-calendar-mode");
+  if(listMode) listMode.style.display = AFFAIRS_VIEW === "list" ? "" : "none";
+  if(calendarMode) calendarMode.style.display = AFFAIRS_VIEW === "calendar" ? "" : "none";
+  const active = document.querySelector("#tabs .tab.active");
+  if(active && active.dataset.tab === "affairs"){
+    try{ history.replaceState(null, "", affairsHash()); }catch(e){}
+  }
+}
+function setAffairsView(view, options){
+  AFFAIRS_VIEW = view === "calendar" ? "calendar" : "list";
+  try{ localStorage.setItem("folioforge.affairs.view", AFFAIRS_VIEW); }catch(e){}
+  applyAffairsChrome();
+  if(AFFAIRS_VIEW === "calendar"){
+    mountAffairsCalendar(options || CALENDAR_MOUNT_OPTIONS || null);
+    CALENDAR_MOUNT_OPTIONS = null;
+  }else if(AFFAIRS_DATA){
+    loadAffairs();
+  }
+}
+
 /* ---------- 标签切换 ---------- */
 function switchTab(name){
   const isBase = Boolean(BASE_TABS[name]);
@@ -1802,7 +2000,7 @@ function switchTab(name){
   if(!isBase && !pluginTab) name = "today";
   $$("#tabs .tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
   $$("main > .panel").forEach(panel=>panel.classList.toggle("active",panel.id==="tab-"+name));
-  try{ history.replaceState(null,"","#"+name); }catch(e){}
+  try{ history.replaceState(null,"", name === "affairs" ? affairsHash() : "#"+name); }catch(e){}
   if(BASE_TABS[name]){ BASE_TABS[name](); return; }
   loadPluginTab(name);
 }
@@ -2117,26 +2315,187 @@ async function ensureLecture(det){
 }
 
 /* ---------- 概览 ---------- */
+function notifyDdlChanged(source){
+  try{
+    document.dispatchEvent(new CustomEvent("folioforge:ddl-changed",
+      {detail:{source: source || "host"}}));
+  }catch(err){ /* 自定义事件不可用时静默降级 */ }
+}
 function markCompleteButtons(root, after){
+  if(!root) return;
   root.querySelectorAll("button[data-complete]").forEach(btn=>{
     btn.onclick = async ()=>{
+      btn.disabled = true;
       try{
         const data = await action("ddl.complete",{id:Number(btn.dataset.complete)});
         const next = data && data.item && data.item.next;
         toast(next ? "已完成，已顺延下一期：" + next.due : "已完成待办");
+        notifyDdlChanged("host");
         if(after) after();
-      }catch(err){ toast(err.message); }
+      }catch(err){ toast(err.message); btn.disabled = false; }
     };
   });
 }
-function renderDdlRow(item, tone){
-  return `<div class="item">
-    <div class="title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""}</div>
-    <div class="meta">${item.course?esc(item.course)+" · ":""}${esc(item.due||"")}
-      ${item.place?" · "+esc(item.place):""}</div>
-    <div class="actions">${item.status==="pending"?`<button class="btn small" data-complete="${item.id}">标记完成</button>`:""}
-      <button class="btn ghost small" data-empty="affairs">查看详情</button></div>
+function markReopenButtons(root, after){
+  if(!root) return;
+  root.querySelectorAll("button[data-reopen]").forEach(btn=>{
+    btn.onclick = async ()=>{
+      btn.disabled = true;
+      try{
+        await action("ddl.update",{id:Number(btn.dataset.reopen), status:"pending"});
+        toast("已恢复为未完成");
+        notifyDdlChanged("host");
+        if(after) after();
+      }catch(err){ toast(err.message); btn.disabled = false; }
+    };
+  });
+}
+function ddlTone(item){
+  const due = new Date(String((item && item.due) || "").replace(" ", "T"));
+  if(isNaN(due.getTime())) return "slate";
+  const diff = due.getTime() - Date.now();
+  if(diff < 0) return "red";
+  if(diff <= 24 * 3600 * 1000) return "amber";
+  if(diff <= 7 * 24 * 3600 * 1000) return "blue";
+  return "slate";
+}
+function renderDdlRow(item){
+  const tone = ddlTone(item);
+  const dueCls = tone === "red" ? "overdue" : tone === "amber" ? "today" : "";
+  return `<div class="ddl-line ${dueCls}">
+    <button type="button" class="ddl-check" data-complete="${item.id}"
+      title="标记完成" aria-label="标记完成">✓</button>
+    <div class="d-main">
+      <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""}</div>
+      <div class="d-meta">${item.course?esc(item.course):"通用"}${item.place?" · "+esc(item.place):""}</div>
+    </div>
+    <span class="d-due">${esc(fmtWhen(item.due))}</span>
   </div>`;
+}
+function renderOverviewKpis(){
+  const box = $("#overview-stats");
+  if(!box) return;
+  const overview = LAST_OVERVIEW || {};
+  const affairs = LAST_AFFAIRS || {};
+  const pending = (affairs.pending_ddls || []).length ||
+    Object.values(overview.ddls || {}).reduce(
+      (sum, value)=>sum + Number(value || 0), 0);
+  const overdue = Number((overview.ddls && overview.ddls.overdue) || 0);
+  const todayCount = (TIMETABLE && TIMETABLE.today &&
+    (TIMETABLE.today.items || []).length) || 0;
+  const totals = overview.totals || {};
+  const rush = Number(totals.red || 0) + Number(totals.yellow || 0);
+  const exams = (overview.exams || []).filter(row => Number(row.days_left) >= 0);
+  const nextExam = exams[0] || null;
+  const examText = nextExam
+    ? (Number(nextExam.days_left) === 0 ? "今天" : `还有 ${nextExam.days_left} 天`)
+    : "—";
+  box.innerHTML = `
+    <div class="kpi-pill ${overdue ? "red" : pending ? "amber" : ""}">
+      <b>${pending}</b><span>待办 DDL${overdue ? " · 逾期 " + overdue : ""}</span></div>
+    <div class="kpi-pill ${todayCount ? "blue" : ""}"><b>${todayCount}</b><span>今日课数</span></div>
+    <div class="kpi-pill ${rush ? "amber" : ""}"><b>${rush}</b><span>待冲刺红/黄砖</span></div>
+    <div class="kpi-pill ${nextExam && Number(nextExam.days_left) <= 7 ? "red" : ""}">
+      <b>${esc(examText)}</b><span>${nextExam ? esc(nextExam.name) : "最近考试倒计时"}</span></div>`;
+}
+function renderTodayDdls(affairs){
+  const ddlBox = $("#today-ddls");
+  if(!ddlBox) return;
+  const all = affairs.pending_ddls || [];
+  const rows = all.slice(0, 5);
+  const sub = $("#today-ddl-sub");
+  if(sub) sub.textContent = all.length ? `共 ${all.length} 条未完成，按截止时间排序` : "";
+  ddlBox.innerHTML = rows.length ? rows.map(renderDdlRow).join("")
+    : ONBOARDING_ACTIVE
+    ? `<div class="empty">今天没有逾期或临期待办；先按上方三步引导开始。</div>`
+    : `<div class="empty">今天没有逾期或临期待办。
+      <div class="empty-actions"><button class="btn primary small" data-empty="ddl">添加第一条待办</button></div></div>`;
+  if(all.length > rows.length){
+    ddlBox.insertAdjacentHTML("beforeend",
+      `<div class="meta" style="padding-top:6px">还有 ${all.length - rows.length} 条未展示，点右上角「查看全部待办 →」。</div>`);
+  }
+  markCompleteButtons(ddlBox, ()=>{ loadToday(); });
+}
+function renderSprintCard(overview){
+  const box = $("#sprint-bars");
+  if(!box) return;
+  const totals = (overview && overview.totals) || {};
+  const study = (PLUGIN_META.plugins||[]).find(plugin=>plugin.id === "study_pack");
+  const studyOn = Boolean(study && study.enabled);
+  const courses = ((overview && overview.courses) || []).filter(row =>
+    row && row.counts && Number(row.bricks || 0) > 0);
+  const sub = $("#sprint-sub");
+  if(sub){
+    sub.textContent = `${Number(totals.red || 0)} 红 · ${Number(totals.yellow || 0)} 黄 · ${Number(totals.bricks || 0)} 块知识砖`;
+  }
+  if(!courses.length){
+    box.innerHTML = `<div class="empty">${studyOn
+      ? "还没有知识砖；可在「看板」导入或生成后开始冲刺。"
+      : "启用 Study Pack 后，这里会展示各科红 / 黄分布与冲刺进度。"}</div>`;
+  }else{
+    box.innerHTML = courses.map(row=>{
+      const counts = row.counts || {};
+      const total = ["red","yellow","green","unrated"].reduce(
+        (sum,key)=>sum + Number(counts[key] || 0), 0) || 1;
+      const seg = key => `<i class="${key === "red" ? "r" : key === "yellow" ? "y"
+        : key === "green" ? "g" : "u"}"
+        style="width:${(Number(counts[key] || 0) / total * 100).toFixed(1)}%"></i>`;
+      return `<div class="sprint-course">
+        <span class="sc-name" title="${esc(row.name)}">${esc(row.name)}</span>
+        <span class="sprint-bar">${seg("red")}${seg("yellow")}${seg("green")}${seg("unrated")}</span>
+        <span class="sprint-count">红 ${Number(counts.red || 0)} · 黄 ${Number(counts.yellow || 0)} · 绿 ${Number(counts.green || 0)}</span>
+      </div>`;
+    }).join("") + `<div class="sprint-legend">
+      <span><i style="background:#dc2626"></i>红</span>
+      <span><i style="background:#f59e0b"></i>黄</span>
+      <span><i style="background:#16a34a"></i>绿</span>
+      <span><i style="background:#cbd5e1"></i>未评</span></div>`;
+  }
+  const start = $("#start-sprint");
+  if(start){
+    start.disabled = !studyOn;
+    start.title = studyOn ? "跳到「复习」页开始今日冲刺"
+      : "请先在插件中心启用 Study Pack";
+  }
+}
+function renderExamCard(overview){
+  const box = $("#exam-list");
+  if(!box) return;
+  const rows = ((overview && overview.exams) || [])
+    .filter(row => Number(row.days_left) >= 0).slice(0, 3);
+  box.innerHTML = rows.length ? rows.map(row=>{
+    const days = Number(row.days_left);
+    const tone = days <= 7 ? "red" : days <= 21 ? "amber" : "slate";
+    return `<div class="exam-line">
+      <span class="e-main" title="${esc(row.name)}">${esc(row.name)}</span>
+      <span class="e-date">${esc(row.date)}</span>
+      ${badge(tone, days === 0 ? "今天" : `还有 ${days} 天`)}
+    </div>`;
+  }).join("")
+    : `<div class="empty">还没有设置考试日期；可在空间元数据中补充 exam.date。</div>`;
+}
+function renderHealthBrief(){
+  const box = $("#health-brief-body");
+  if(!box) return;
+  const sem = (LAST_OVERVIEW && LAST_OVERVIEW.semester) || {};
+  const sync = (LAST_AFFAIRS && LAST_AFFAIRS.sync) || {};
+  let lastSync = String(sync.updated_at || "");
+  if(!lastSync){
+    lastSync = ((sync.entries || []).map(entry=>String(entry.last_run_at || ""))
+      .filter(Boolean).sort().pop()) || "";
+  }
+  const healthText = HEALTH ? `${HEALTH.healthy}/${HEALTH.total} 正常` : "读取中…";
+  const healthCls = HEALTH
+    ? (HEALTH.status === "healthy" ? "green"
+      : HEALTH.status === "error" ? "red" : "amber")
+    : "slate";
+  const weekText = (sem.teaching_week !== null && sem.teaching_week !== undefined)
+    ? ` · 第 ${sem.teaching_week} 教学周` : "";
+  box.innerHTML = `
+    <div class="hb-line"><span>活跃学期</span>
+      <b>${esc(sem.display_name || sem.id || "—")}${esc(weekText)}</b></div>
+    <div class="hb-line"><span>同步 / 聚合健康</span>
+      <b>最近同步 ${lastSync ? esc(fmtWhen(lastSync)) : "暂无记录"} · ${badge(healthCls, healthText)}</b></div>`;
 }
 function renderWidgets(overview){
   const box = $("#plugin-widgets");
@@ -2168,24 +2527,11 @@ async function loadToday(){
     LAST_OVERVIEW = overview;
     LAST_AFFAIRS = affairs;
     renderOnboarding(overview);
-    const totalDue = overview.ddls.overdue + overview.ddls.within_24h;
-    $("#overview-stats").innerHTML = `
-      <div class="stat"><b>${(overview.spaces||[]).length}</b><span>活跃空间</span></div>
-      <div class="stat"><b>${overview.totals.materials||0}</b><span>资料文件</span></div>
-      <div class="stat"><b>${totalDue}</b><span>逾期 / 24h 内</span></div>
-      <div class="stat"><b>${overview.events||0}</b><span>监控提醒</span></div>`;
-    const buckets = affairs.ddls || {};
-    const ddlBox = $("#today-ddls");
-    const rows = [].concat(
-      (buckets.overdue||[]).slice(0,3),
-      (buckets.within_24h||[]).slice(0,3),
-      (buckets.within_7d||[]).slice(0,2));
-    ddlBox.innerHTML = rows.length ? rows.map(item=>renderDdlRow(item)).join("")
-      : ONBOARDING_ACTIVE
-      ? `<div class="empty">今天没有逾期或临期待办；先按上方三步引导开始。</div>`
-      : `<div class="empty">今天没有逾期或临期待办。
-        <div class="empty-actions"><button class="btn primary small" data-empty="ddl">添加第一条待办</button></div></div>`;
-    markCompleteButtons(ddlBox, loadToday);
+    renderOverviewKpis();
+    renderTodayDdls(affairs);
+    renderSprintCard(overview);
+    renderExamCard(overview);
+    renderHealthBrief();
     const spacesBox = $("#today-spaces");
     const spaces = overview.spaces || [];
     spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
@@ -2207,7 +2553,7 @@ async function loadToday(){
       </div>`).join("")
       : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
     renderWidgets(overview);
-    if(HEALTH) renderHealthStrip(HEALTH); else loadHealth();
+    if(HEALTH) renderHealthBrief(); else loadHealth();
     loadTimetable();
     bindEmptyActions($("#tab-today"));
   }catch(err){
@@ -2499,16 +2845,20 @@ function renderDdl(d, tone){
       ${(d.sources||[]).length?`<div class="meta">来源：${d.sources.map(s=>esc(s)).join(" · ")}</div>`:""}
       ${link}
       ${attach}
-      ${d.status==="pending"?`<div class="actions"><button class="btn primary small" data-complete="${d.id}">标记完成</button></div>`:""}
+      ${d.status==="pending"
+        ? `<div class="actions"><button class="btn primary small" data-complete="${d.id}">标记完成</button></div>`
+        : `<div class="actions"><button class="btn small" data-reopen="${d.id}">恢复未完成</button></div>`}
     </div>
   </details>`;
 }
-async function loadAffairs(){
-  try{
-    const data = await api("/api/affairs");
-    LAST_AFFAIRS = data;
-    const hasDdls = Object.values(data.ddls || {}).some(items => (items || []).length > 0);
-    const emptyBanner = hasDdls ? "" : `<div class="onboard-card">
+
+function renderAffairsList(data){
+  const box = $("#affairs-body");
+  if(!box) return;
+  const pending = data.pending_ddls || [];
+  const completed = data.completed_ddls || [];
+  const hasDdls = pending.length > 0 || completed.length > 0;
+  const emptyBanner = hasDdls ? "" : `<div class="onboard-card">
       <div><div class="onboard-kicker">事务</div>
         <h2>还没有待办</h2>
         <p>添加第一条待办；也可以回概览页加载生活与项目演示数据，看看完整的 DDL 与周期性提醒。</p></div>
@@ -2517,94 +2867,183 @@ async function loadAffairs(){
         <button class="btn small" data-empty="demo">加载演示数据</button>
         <button class="btn small" data-empty="today">回到概览</button>
       </div></div>`;
-    const section = (title,items,tone)=>`<div class="bucket-title">${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",title)}
-      <span class="hint">${items.length} 条</span></div>` +
-      (items.map(d=>renderDdl(d,tone)).join("") || `<div class="empty">暂无</div>`);
-    const brief = data.brief || {};
-    const detail = data.notify_detail || {counts:{},items:[]};
-    const sync = data.sync || {entries:[],
-      watch:{enabled:false,targets:0,recent_events:0}, hint:""};
-    const box = $("#affairs-body");
-    box.innerHTML = `${emptyBanner}
-      <div class="grid2">
-        <div>
-          ${section("已逾期",data.ddls.overdue,"red")}
-          ${section("24 小时内",data.ddls.within_24h,"amber")}
-          ${section("7 天内",data.ddls.within_7d,"blue")}
-          ${section("更晚",data.ddls.later||[],"slate")}
-        </div>
-        <div>
-          <h3>今日晨间简报</h3>
-          ${brief.exists ? `
-            <div class="meta">${esc(brief.name||"")} · 生成于 ${esc(brief.generated_at||"")}</div>
-            <div class="brief-text">${esc((brief.markdown||"").slice(0,2400))}</div>`
-            : `<div class="empty">${esc(brief.hint||"还没有简报。")}</div>`}
-          <h3>通知队列明细流</h3>
-          <div class="badges" style="margin-bottom:6px">
-            ${badge("slate",`总记录 ${(detail.counts||{}).total||0}`)}
-            ${badge("amber",`待发 ${(detail.counts||{}).queued||0}`)}
-            ${badge("green",`已发 ${(detail.counts||{}).sent||0}`)}
-            ${badge("red",`丢弃 ${(detail.counts||{}).dropped||0}`)}
-          </div>
-          ${(detail.items||[]).map(item=>`
-            <details class="queue-row">
-              <summary>${badge(item.bucket==="sent"?"green":item.bucket==="dropped"?"red":item.bucket==="failed"?"amber":"slate", item.status)}
-                <span class="meta">${esc(item.updated||item.timestamp||"")}</span>
-                <span class="meta">${esc((item.content||"").slice(0,80))}</span></summary>
-              <div class="queue-content">${esc(item.content||"")}
-                ${item.last_error?`\n错误：${esc(item.last_error)}`:""}</div>
-            </details>`).join("")||`<div class="empty">队列为空。</div>`}
-          <h3>外部采集 / 同步摘要</h3>
-          <div class="meta">汇总外部连接器与内置监控源的最近同步状态与通知事件。</div>
-          <div class="sync-cards">
-            ${(sync.entries||[]).map(entry=>`
-              <div class="sync-card">
-                <div class="sync-card-hd">
-                  ${badge(entry.status==="ok"?"green":entry.status==="error"?"red":"amber", entry.source)}
-                  ${whenHtml(entry.last_run_at)}
-                  ${entry.items_found?badge("blue","新增 "+entry.items_found):""}
-                </div>
-                <div class="sync-card-sum">${esc(entry.summary||"")}</div>
-                ${(entry.highlights||[]).map(text=>`<div class="sync-high">· ${esc(text)}</div>`).join("")}
-              </div>`).join("")||`<div class="empty">${esc(sync.hint||"暂无外部同步摘要。")}</div>`}
-          </div>
-          <div class="sync-watch">
-            ${badge(sync.watch.enabled?"green":"slate", sync.watch.enabled?"网页监控已启用":"网页监控未启用")}
-            <span class="meta">${sync.watch.targets} 条规则 · 最近事件 ${sync.watch.recent_events} 条</span>
-          </div>
-          <div class="event-list-head">
-            <h3>最新监控事件（${data.events.length}）</h3>
-            ${(data.events_new||0)
-              ? `<button class="btn ghost small" id="events-read">标记已读（${data.events_new}）</button>`
-              : ""}
-          </div>
-          ${data.events.map(e=>`<div class="item ${e.is_new?"event-new":""}">
-            <div class="title">${esc(e.title)} ${e.is_new?badge("red","NEW"):""}</div>
-            <div class="meta">${esc(e.target)} · ${whenHtml(e.detected_at)}
-              ${e.due? " · 截止 "+esc(e.due):""} · ${badge("slate",e.status)}</div>
-            ${e.url? `<div class="meta"><a href="${esc(e.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
-            </div>`).join("")||`<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`}
-          <h3>监控规则</h3>
-          <div class="meta">${data.watch.enabled?"已启用":"未启用"} ·
-            ${(data.watch.targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>
-        </div>
-      </div>`;
-    markCompleteButtons(box, ()=>{ loadAffairs(); loadToday(); });
-    box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
-      btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
-    });
-    const readBtn = box.querySelector("#events-read");
-    if(readBtn) readBtn.onclick = async ()=>{
-      try{
-        await api("/api/v1/affairs/events/read",
-          {method:"POST", body:JSON.stringify({all:true})});
-        toast("监控事件已标记已读");
-        loadAffairs();
-      }catch(err){ toast(err.message); }
+  const courses = Array.from(new Set([...pending, ...completed]
+    .map(item => String(item.course || "").trim()).filter(Boolean))).sort();
+  if(AFFAIRS_FILTER.course && !courses.includes(AFFAIRS_FILTER.course)){
+    AFFAIRS_FILTER.course = "";
+  }
+  const match = item => !AFFAIRS_FILTER.course ||
+    String(item.course || "").trim() === AFFAIRS_FILTER.course;
+  const pendingRows = pending.filter(match);
+  const completedRows = completed.filter(match);
+  const status = AFFAIRS_FILTER.status;
+  const statusPills = [["pending","待办"],["completed","已完成"],["all","全部"]]
+    .map(([key,label])=>`<button type="button" data-ddl-status="${key}"
+      class="${status === key ? "active" : ""}">${label}</button>`).join("");
+  const courseOptions = [`<option value="">全部课程</option>`].concat(
+    courses.map(name=>`<option value="${esc(name)}"
+      ${AFFAIRS_FILTER.course === name ? "selected" : ""}>${esc(name)}</option>`)).join("");
+  let content = "";
+  if(!hasDdls){
+    content = `<div class="empty ddl-empty-tip">还没有待办。点上方「+ 添加待办」，
+      或在「更多操作 → 智能解析待办」粘贴一段通知。</div>`;
+  }else if(status === "pending"){
+    content = pendingRows.length
+      ? pendingRows.map(d=>renderDdl(d, ddlTone(d))).join("")
+      : `<div class="empty">这个筛选下没有未完成待办。</div>`;
+  }else if(status === "completed"){
+    content = completedRows.length
+      ? completedRows.map(d=>renderDdl(d, "slate")).join("")
+      : `<div class="empty">还没有已完成待办。</div>`;
+  }else{
+    content = (pendingRows.map(d=>renderDdl(d, ddlTone(d))).join("")
+      || `<div class="empty">没有未完成待办。</div>`) +
+      (completedRows.length ? `<details class="ddl-done-group">
+        <summary>已完成 ${completedRows.length} 条（默认折叠）</summary>
+        ${completedRows.map(d=>renderDdl(d, "slate")).join("")}
+      </details>` : "");
+  }
+  box.innerHTML = `${emptyBanner}
+    <div class="card">
+      <div class="card-hd">
+        <div><h2>待办清单</h2>
+          <p class="sub">共 ${pending.length} 条未完成${completed.length
+            ? ` · ${completed.length} 条已完成` : ""}；勾选左侧方块可直接标记完成。</p></div>
+      </div>
+      <div class="ddl-filter-bar">
+        <div class="seg status" id="ddl-status-filter">${statusPills}</div>
+        <select id="ddl-course-filter" title="按课程筛选">${courseOptions}</select>
+        <span class="spacer"></span>
+        <span class="hint">按截止时间排序</span>
+      </div>
+      <div id="ddl-list">${content}</div>
+    </div>`;
+  box.querySelectorAll("[data-ddl-status]").forEach(btn=>{
+    btn.onclick = ()=>{
+      AFFAIRS_FILTER.status = btn.dataset.ddlStatus;
+      renderAffairsList(LAST_AFFAIRS || data);
     };
-    bindEmptyActions(box);
+  });
+  const courseSelect = box.querySelector("#ddl-course-filter");
+  if(courseSelect){
+    courseSelect.onchange = ()=>{
+      AFFAIRS_FILTER.course = courseSelect.value;
+      renderAffairsList(LAST_AFFAIRS || data);
+    };
+  }
+  markCompleteButtons(box, ()=>loadAffairs());
+  markReopenButtons(box, ()=>loadAffairs());
+  box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
+    btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
+  });
+  bindEmptyActions(box);
+}
+
+function renderAffairsSideCards(data){
+  const sync = data.sync || {entries:[],
+    watch:{enabled:false,targets:0,recent_events:0}, hint:""};
+  const events = data.events || [];
+  const syncBox = $("#monitor-sync-entries");
+  if(syncBox){
+    syncBox.innerHTML = (sync.entries||[]).map(entry=>`
+      <div class="sync-card">
+        <div class="sync-card-hd">
+          ${badge(entry.status==="ok"?"green":entry.status==="error"?"red":"amber", entry.source)}
+          ${whenHtml(entry.last_run_at)}
+          ${entry.items_found?badge("blue","新增 "+entry.items_found):""}
+        </div>
+        <div class="sync-card-sum">${esc(entry.summary||"")}</div>
+        ${(entry.highlights||[]).map(text=>`<div class="sync-high">· ${esc(text)}</div>`).join("")}
+      </div>`).join("")
+      || `<div class="empty">${esc(sync.hint||"暂无外部同步摘要。")}</div>`;
+  }
+  const watchBox = $("#monitor-watch");
+  if(watchBox) watchBox.innerHTML = `
+    ${badge(sync.watch.enabled?"green":"slate", sync.watch.enabled?"网页监控已启用":"网页监控未启用")}
+    <span class="meta">${sync.watch.targets} 条规则 · 最近事件 ${sync.watch.recent_events} 条</span>`;
+  const eventBox = $("#monitor-events");
+  if(eventBox){
+    eventBox.innerHTML = events.slice(0, 10).map(e=>`
+      <div class="side-event ${e.is_new?"event-new":""}">
+        <div class="se-main">
+          <div class="se-title">${esc(e.title)} ${e.is_new?badge("red","NEW"):""}</div>
+          <div class="meta">${esc(e.target||"")} · ${whenHtml(e.detected_at)}
+            ${e.due?" · 截止 "+esc(e.due):""} · ${badge("slate",e.status)}</div>
+          ${e.url?`<div class="meta"><a href="${esc(e.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
+        </div>
+      </div>`).join("")
+      || `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
+  }
+  const count = $("#monitor-events-count");
+  if(count){
+    count.textContent = `${events.length} 条` +
+      (data.events_new ? ` · ${data.events_new} 条 NEW` : "");
+  }
+  const readSlot = $("#monitor-read-slot");
+  if(readSlot){
+    readSlot.innerHTML = "";
+    if(data.events_new){
+      readSlot.innerHTML = `<button class="btn ghost small" id="events-read">标记已读（${data.events_new}）</button>`;
+      const readBtn = readSlot.querySelector("#events-read");
+      if(readBtn) readBtn.onclick = async ()=>{
+        try{
+          await api("/api/v1/affairs/events/read",
+            {method:"POST", body:JSON.stringify({all:true})});
+          toast("监控事件已标记已读");
+          loadAffairs();
+        }catch(err){ toast(err.message); }
+      };
+    }
+  }
+  const brief = data.brief || {};
+  const detail = data.notify_detail || {counts:{},items:[]};
+  const briefBox = $("#brief-body");
+  if(briefBox){
+    briefBox.innerHTML = `
+      <h3>今日晨间简报</h3>
+      ${brief.exists ? `
+        <div class="meta">${esc(brief.name||"")} · 生成于 ${esc(brief.generated_at||"")}</div>
+        <div class="brief-text">${esc((brief.markdown||"").slice(0,2400))}</div>`
+        : `<div class="empty">${esc(brief.hint||"还没有简报。")}</div>`}
+      <h3>通知队列明细流</h3>
+      <div class="badges" style="margin-bottom:6px">
+        ${badge("slate",`总记录 ${(detail.counts||{}).total||0}`)}
+        ${badge("amber",`待发 ${(detail.counts||{}).queued||0}`)}
+        ${badge("green",`已发 ${(detail.counts||{}).sent||0}`)}
+        ${badge("red",`丢弃 ${(detail.counts||{}).dropped||0}`)}
+      </div>
+      ${(detail.items||[]).map(item=>`
+        <details class="queue-row">
+          <summary>${badge(item.bucket==="sent"?"green":item.bucket==="dropped"?"red":item.bucket==="failed"?"amber":"slate", item.status)}
+            <span class="meta">${esc(item.updated||item.timestamp||"")}</span>
+            <span class="meta">${esc((item.content||"").slice(0,80))}</span></summary>
+          <div class="queue-content">${esc(item.content||"")}
+            ${item.last_error?`\n错误：${esc(item.last_error)}`:""}</div>
+        </details>`).join("")||`<div class="empty">队列为空。</div>`}
+      <h3>监控规则</h3>
+      <div class="meta">${(data.watch||{}).enabled?"已启用":"未启用"} ·
+        ${((data.watch||{}).targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>`;
+  }
+  const briefSummary = $("#brief-acc-summary");
+  if(briefSummary){
+    briefSummary.textContent = `晨报 ${brief.exists?"已生成":"未生成"} · 待发 ${(detail.counts||{}).queued||0} · 规则 ${((data.watch||{}).targets||[]).length}`;
+  }
+}
+
+async function loadAffairs(){
+  try{
+    const data = await api("/api/affairs");
+    LAST_AFFAIRS = data;
+    AFFAIRS_DATA = data;
+    applyAffairsChrome();
+    renderAffairsList(data);
+    renderAffairsSideCards(data);
     renderAffairsShortcuts();
     loadTimetable();
+    if(AFFAIRS_VIEW === "calendar"){
+      mountAffairsCalendar(CALENDAR_MOUNT_OPTIONS);
+      CALENDAR_MOUNT_OPTIONS = null;
+    }
   }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 $("#watch-run").onclick = async ()=>{
@@ -2624,6 +3063,168 @@ $("#brief-build").onclick = async ()=>{
     loadAffairs();
   }catch(err){ toast(err.message); }
 };
+
+/* ---------- 可视化日历挂载（calendar_sync 插件 + 内置只读降级） ---------- */
+function hasTab(id){
+  return Boolean(BASE_TABS[id]) ||
+    (PLUGIN_META.nav_tabs||[]).some(tab=>tab.id === id);
+}
+function calendarPlugin(){
+  return (PLUGIN_META.plugins||[]).find(plugin =>
+    plugin.enabled && plugin.calendar_view &&
+    plugin.calendar_view.render) || null;
+}
+function registerCalendarView(pluginId, mountFn){
+  if(pluginId && typeof mountFn === "function"){
+    CALENDAR_RENDERERS[pluginId] = mountFn;
+  }
+}
+async function ensureCalendarRenderer(){
+  const plugin = calendarPlugin();
+  if(!plugin) return null;
+  if(CALENDAR_RENDERERS[plugin.id]) return CALENDAR_RENDERERS[plugin.id];
+  const src = "/plugin-assets/" + plugin.id + "/" + plugin.calendar_view.render;
+  try{
+    if(!CALENDAR_SCRIPT) CALENDAR_SCRIPT = loadScript(src);
+    await CALENDAR_SCRIPT;
+  }catch(err){
+    toast("日历组件加载失败：" + err.message);
+    CALENDAR_SCRIPT = null;
+    return null;
+  }
+  return CALENDAR_RENDERERS[plugin.id] || null;
+}
+function renderFallbackCalendar(box, options){
+  const plugin = (PLUGIN_META.plugins||[]).find(item=>item.id === "calendar_sync");
+  const enabled = Boolean(plugin && plugin.enabled);
+  const entries = (TIMETABLE && TIMETABLE.entries) || [];
+  const week = TIMETABLE && TIMETABLE.today ? TIMETABLE.today.teaching_week : null;
+  const days = TT_WEEKDAYS.map((label, index)=>{
+    const rows = entries.filter(entry =>
+      Number(entry.weekday) === index + 1 &&
+      (week === null || week === undefined ||
+        (entry.weeks||[]).map(Number).includes(week)));
+    return `<div class="cal-fallback-day"><b>${label}</b>
+      ${rows.map(row=>`<div class="fc-item">${esc(String(row.start_time||"").slice(0,5))} ${esc(row.title)}</div>`).join("")
+      || `<span class="meta">—</span>`}</div>`;
+  }).join("");
+  box.innerHTML = `<div class="card">
+    <div class="card-hd">
+      <div><h2>日历视图 · 只读排期</h2>
+        <p class="sub">可视化周 / 月日历由 calendar_sync 官方插件提供挂载；${enabled
+          ? "插件已启用但组件暂未就绪，以下为内置只读排期。"
+          : "插件当前处于停用状态，以下为本学期内置只读排期。"}</p></div>
+      <div class="actions" style="margin-left:auto">
+        <button class="btn primary small" id="enable-calendar-plugin"
+          ${enabled ? "disabled" : ""}>${enabled ? "组件加载中" : "一键启用 calendar_sync"}</button>
+        <button class="btn ghost small" id="open-plugin-center-cal">插件中心</button>
+      </div>
+    </div>
+    <div class="cal-fallback-grid">${days}</div>
+  </div>`;
+  const enable = box.querySelector("#enable-calendar-plugin");
+  if(enable && !enabled) enable.onclick = async ()=>{
+    enable.disabled = true; enable.textContent = "启用中…";
+    try{
+      await togglePlugin("calendar_sync", enable);
+      CALENDAR_SCRIPT = null;
+      AFFAIRS_VIEW = "calendar";
+      await mountAffairsCalendar(options);
+    }catch(err){
+      toast("启用失败：" + err.message);
+      enable.disabled = false; enable.textContent = "一键启用 calendar_sync";
+    }
+  };
+  const center = box.querySelector("#open-plugin-center-cal");
+  if(center) center.onclick = ()=>openPluginCenter("installed");
+}
+async function mountAffairsCalendar(options){
+  const box = $("#calendar-mount");
+  if(!box) return;
+  const renderer = await ensureCalendarRenderer();
+  if(renderer){
+    try{ renderer(box, options || {}); return; }
+    catch(err){ toast("日历渲染失败：" + err.message); }
+  }
+  renderFallbackCalendar(box, options);
+}
+function openCalendarWeek(){
+  AFFAIRS_VIEW = "calendar";
+  try{ localStorage.setItem("folioforge.affairs.view", "calendar"); }catch(e){}
+  CALENDAR_MOUNT_OPTIONS = {mode:"week"};
+  switchTab("affairs");
+}
+function openAffairsList(){
+  AFFAIRS_VIEW = "list";
+  try{ localStorage.setItem("folioforge.affairs.view", "list"); }catch(e){}
+  switchTab("affairs");
+}
+function openCalendarSubscribe(){
+  const plugin = (PLUGIN_META.plugins||[]).find(item=>item.id === "calendar_sync");
+  if(plugin && plugin.enabled && plugin.settings){
+    openPluginSettings("calendar_sync");
+    return;
+  }
+  toast("calendar_sync 插件未启用：可在插件中心启用后再配置日历订阅");
+  openPluginCenter("installed");
+}
+
+/* ---------- 快速添加待办（日历空白日期格 / 通用） ---------- */
+function openDdlQuickAdd(prefillDate, prefillCourse){
+  if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+  const rows = (SPACES||[]).length ? SPACES
+    : ((LAST_OVERVIEW && LAST_OVERVIEW.courses) || []);
+  const options = [`<option value="">通用 / 未归属</option>`].concat(
+    rows.map(space=>`<option value="${esc(space.slug)}"
+      ${space.slug === prefillCourse ? "selected" : ""}>${esc(space.name)}</option>`)).join("");
+  const due = prefillDate ? `${prefillDate} 23:59` : "";
+  showModal("添加待办", `
+    <div class="form-grid" style="grid-template-columns:1fr">
+      <section>
+        <div class="field"><label>标题</label>
+          <input id="quick-ddl-title" placeholder="例如：提交本周作业"></div>
+        <div class="parse-row">
+          <div class="parse-field"><label>所属空间</label>
+            <select id="quick-ddl-course">${options}</select></div>
+          <div class="parse-field"><label>截止时间</label>
+            <input id="quick-ddl-due" value="${esc(due)}" placeholder="YYYY-MM-DD HH:MM"></div>
+        </div>
+        <div class="field"><label>备注（可选）</label>
+          <input id="quick-ddl-note"></div>
+        <div class="actions">
+          <button class="btn primary" id="quick-ddl-save">保存</button>
+          <button class="btn ghost" id="quick-ddl-smart">改用智能解析</button>
+        </div>
+      </section>
+    </div>`);
+  const smart = $("#quick-ddl-smart");
+  if(smart) smart.onclick = ()=>{ closeModal(); openSmartParse(); };
+  const save = $("#quick-ddl-save");
+  if(!save) return;
+  save.onclick = async ()=>{
+    const title = $("#quick-ddl-title").value.trim();
+    const dueText = $("#quick-ddl-due").value.trim();
+    if(!title || !dueText){ toast("标题与截止时间不能为空"); return; }
+    save.disabled = true; save.textContent = "保存中…";
+    try{
+      await api("/api/action", {method:"POST", body:JSON.stringify({
+        action:"ddl.add", args:{
+          course: $("#quick-ddl-course").value,
+          title, due: dueText,
+          note: $("#quick-ddl-note").value.trim(),
+          source_label: "web"}})});
+      closeModal();
+      toast("待办已添加");
+      notifyDdlChanged("host");
+      const active = document.querySelector("#tabs .tab.active");
+      if(active && active.dataset.tab === "today") loadToday();
+      if(active && active.dataset.tab === "affairs" && AFFAIRS_VIEW === "list") loadAffairs();
+    }catch(err){
+      toast(err.message);
+      save.disabled = false; save.textContent = "保存";
+    }
+  };
+}
 
 /* ---------- 周期课表 ---------- */
 let TIMETABLE = null;
@@ -2696,6 +3297,7 @@ function renderTodayTimetable(){
   const nextHint = (today.next && today.next.date !== today.date)
     ? `<div class="meta" style="margin-top:6px">下一节：${esc(ttNextText(today.next))}</div>` : "";
   box.innerHTML = (rows || `<div class="empty">今天没有课。</div>`) + nextHint;
+  renderOverviewKpis();
 }
 function renderTimetableBody(){
   const box = $("#timetable-body");
@@ -2724,6 +3326,20 @@ function renderTimetableBody(){
     : "";
   box.innerHTML = `<div class="meta">当前学期 ${esc(data.semester || "")} · 开学日期 ${esc(data.start_date || "未配置")} · 共 ${entries.length} 门固定课程</div>
     ${note}${rows}${readonly ? `<div class="meta" style="margin-top:8px">历史学期为只读视图，切回活跃学期后可编辑。</div>` : ""}`;
+  const accSummary = $("#tt-acc-summary");
+  if(accSummary){
+    const weeks = [];
+    entries.forEach(entry => (entry.weeks || []).forEach(week => {
+      const value = Number(week);
+      if(value >= 1) weeks.push(value);
+    }));
+    const range = weeks.length
+      ? ` · 第 ${Math.min.apply(null, weeks)}–${Math.max.apply(null, weeks)} 周` : "";
+    const start = data.start_date ? ` · 开学 ${data.start_date}` : "";
+    accSummary.textContent = entries.length
+      ? `已配置 ${entries.length} 节固定课${range}${start}`
+      : `还没有周期课程${start}`;
+  }
   box.querySelectorAll("[data-tt-edit]").forEach(btn=>{
     btn.onclick = ()=>{
       const entry = entries.find(row=>row.id === btn.dataset.ttEdit);
@@ -2751,6 +3367,7 @@ async function loadTimetable(){
   }
   renderTodayTimetable();
   renderTimetableBody();
+  renderOverviewKpis();
 }
 function openTimetableEditor(entry){
   if(READ_ONLY()){ toast("历史学期为只读视图：请先切回活跃学期"); return; }
@@ -2859,6 +3476,32 @@ $("#tt-import").onclick = openTimetableImport;
 const ttCard = $("#timetable-card");
 if(ttCard) ttCard.addEventListener("toggle", ()=>{ if(ttCard.open) renderTimetableBody(); });
 
+/* ---------- 概览 / 事务视图接线 ---------- */
+$$("#affairs-view-switch [data-affairs-view]").forEach(btn=>{
+  btn.onclick = ()=>setAffairsView(btn.dataset.affairsView);
+});
+const calendarSubscribeBtn = $("#calendar-subscribe");
+if(calendarSubscribeBtn) calendarSubscribeBtn.onclick = openCalendarSubscribe;
+const smartParseMenuBtn = $("#smart-parse-menu");
+if(smartParseMenuBtn) smartParseMenuBtn.onclick = ()=>{
+  closeAffairsMenu();
+  openSmartParse();
+};
+const openWeekBtn = $("#open-week-calendar");
+if(openWeekBtn) openWeekBtn.onclick = openCalendarWeek;
+const viewAllDdlsBtn = $("#view-all-ddls");
+if(viewAllDdlsBtn) viewAllDdlsBtn.onclick = openAffairsList;
+const startSprintBtn = $("#start-sprint");
+if(startSprintBtn) startSprintBtn.onclick = ()=>{
+  if(hasTab("recall")) switchTab("recall");
+  else toast("请先在插件中心启用 Study Pack，再开始今日冲刺");
+};
+const healthCard = $("#overview-health");
+if(healthCard) healthCard.onclick = event=>{
+  if(event.target.closest("button")) return;
+  switchTab("affairs");
+};
+
 /* ---------- 聊天 ---------- */
 const chatPanel = $("#chat-panel");
 $("#chat-toggle").onclick = ()=>chatPanel.classList.toggle("open");
@@ -2895,6 +3538,9 @@ window.FolioForge = {
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
   openPluginSettings, registerSettings,
+  registerCalendarView, hasTab, notifyDdlChanged,
+  openDdlQuickAdd, openCalendarWeek,
+  affairsView: ()=>AFFAIRS_VIEW,
   refreshOverview: ()=>loadToday(),
   spaces: ()=>SPACES,
   overview: ()=>LAST_OVERVIEW,
@@ -2909,10 +3555,17 @@ async function checkService(){
   catch(err){ $("#service-status").classList.add("offline"); }
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
+  AFFAIRS_VIEW = readAffairsView();
+  try{
+    const calMode = new URLSearchParams(location.search || "").get("cal");
+    if(calMode === "month" || calMode === "week"){
+      CALENDAR_MOUNT_OPTIONS = {mode: calMode};
+    }
+  }catch(e){ /* 不支持 URLSearchParams 时忽略深链参数 */ }
   try{ await loadSemesters(); }catch(err){ /* 学期注册表不可用时保持默认值 */ }
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
   checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
-  const initial = (location.hash||"").replace("#","");
+  const initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
     switchTab(initial);
   }else{

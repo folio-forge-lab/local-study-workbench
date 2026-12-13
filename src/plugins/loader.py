@@ -82,6 +82,7 @@ class PluginManifest:
     health_checks: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, Any] = field(default_factory=dict)
     shortcuts: list[dict[str, Any]] = field(default_factory=list)
+    calendar_view: dict[str, Any] = field(default_factory=dict)
     directory: Path = field(default_factory=Path)
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,6 +105,7 @@ class PluginManifest:
             "health_checks": [dict(item) for item in self.health_checks],
             "settings": dict(self.settings),
             "shortcuts": [dict(item) for item in self.shortcuts],
+            "calendar_view": dict(self.calendar_view),
         }
 
 
@@ -203,6 +205,28 @@ def _settings(raw: Any, plugin_id: str) -> dict[str, Any]:
     }
 
 
+def _calendar_view(raw: Any, plugin_id: str) -> dict[str, Any]:
+    """可选可视化日历挂载声明：``{render, label}``。
+
+    ``render`` 为相对插件目录的前端脚本，宿主在「事务与监控」页按需经
+    ``/plugin-assets/<id>/<render>`` 加载，脚本需调用
+    ``window.FolioForge.registerCalendarView(id, mountFn)`` 注册挂载函数；
+    插件停用时宿主自动降级为内置只读排期。
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PluginError(f"插件 {plugin_id} 的 calendar_view 必须是对象。")
+    render = str(raw.get("render") or "").strip()
+    if render and ".." in render.replace("\\", "/").split("/"):
+        raise PluginError(f"插件 {plugin_id} 的 calendar_view.render 不能包含 ..")
+    return {
+        "render": render,
+        "label": (str(raw.get("label") or "日历视图").strip()
+                  or "日历视图"),
+    }
+
+
 def _shortcuts(raw: Any, plugin_id: str) -> list[dict[str, Any]]:
     """宿主页面快捷入口：``{surface, label, settings?}``。"""
     if raw is None:
@@ -267,6 +291,7 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
             payload.get("health_checks"), "health_checks", plugin_id),
         settings=_settings(payload.get("settings"), plugin_id),
         shortcuts=_shortcuts(payload.get("shortcuts"), plugin_id),
+        calendar_view=_calendar_view(payload.get("calendar_view"), plugin_id),
         directory=path.parent,
     )
 

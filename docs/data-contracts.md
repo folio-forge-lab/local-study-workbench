@@ -1634,6 +1634,7 @@ registry/
 | `permissions[]` | list | 权限声明（只读元数据，如 `host.events.read` / `network.gist`），用于插件中心展示与审阅 |
 | `settings` | object | 可选配置面板 `{render,label,handler?}`；`render` 为相对插件目录的脚本，按需经 `/plugin-assets/` 加载 |
 | `shortcuts[]` | list | 宿主页面快捷入口 `{surface,label}`（当前支持 `surface: "affairs"`） |
+| `calendar_view` | object | 可选可视化日历挂载 `{render,label}`；脚本需调用 `window.FolioForge.registerCalendarView(id, mountFn)` 注册挂载函数，插件停用时宿主降级为内置只读排期 |
 
 `api_handlers[]` 额外支持两个可选项：`raw: true` 表示 handler 返回
 `{body, content_type, status?, headers?}` 并原样输出（如 `.ics`）；
@@ -1801,6 +1802,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-13 | 1.12 | 响应式双栏仪表盘：「概览」KPI 胶囊条 + 1.35fr / 1fr 驾驶舱（今日课表、紧急 DDL、冲刺与考试、健康简报），`/api/overview` 新增 `exams`；「事务与监控」固定工具栏 + 列表视图 1.6fr / 1fr（待办主区 + 吸顶监控侧栏，`/api/affairs` 新增 `completed_ddls`）与全宽日历视图；插件清单新增 `calendar_view` 挂载声明，`calendar_sync` 1.2 提供 `GET /api/plugins/calendar_sync/grid` 周 / 月聚合与 `web/calendar.js` 可视化日历（教学周翻页、课程分色、DDL / 考试分层、轻量增改与快速添加待办） |
 | 2026-12-13 | 1.11 | 周期课表模块：`timetable.json` 学期分桶、日期 / RRULE 计算、JSON / ICS 导入与 `GET/POST /api/timetable*`；「概览」今日课表卡片与「事务与监控」课表管理区；`calendar_sync` 1.1 合并输出周期课表 + 已确认 DDL + 考试（merged / split 双模式、Gist 多文件、RRULE 事件） |
 | 2026-12-13 | 1.10 | 官方插件 `calendar_sync`（RFC 5545 + VTIMEZONE / VALARM、GitHub Gist 托管、本地令牌 WebCal、单次下载、DDL 事件防抖自动同步与健康探针）；插件清单新增 `permissions` / `settings` / `shortcuts` 与 api_handlers 的 `raw` / `public`；新增宿主事件钩子 `on_host_event`；事务页新增 `POST /api/v1/affairs/events/read`（NEW 高亮 48h 自动过期）；`/status` 增加活跃学期教学周与健康聚合 |
 | 2026-12-12 | 1.9 | `quick_inbox` 灵感剪藏插件：`clips/clips.json`（文本 / 链接、标签、归档、转存历史）、后台标题抓取与离线降级、life/project 空间 Markdown 转存、`/clip` 与 `/clips` 网关指令；新增插件 API 清单 |
