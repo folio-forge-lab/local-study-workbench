@@ -631,6 +631,8 @@ class DdlItem:
     timestamp: str = ""
     quote: str = ""
     category: str = ""
+    # 学期路由：空串表示按课程绑定的学期自动映射。
+    semester: str = ""
     # 周期性琐事：daily / weekly / monthly；空串表示一次性待办。
     repeat: str = ""
     inferred_due: bool | None = None
@@ -665,6 +667,7 @@ class DdlItem:
             timestamp=_text(src.get("timestamp")),
             quote=_text(src.get("quote")),
             category=_text(src.get("category")),
+            semester=_text(src.get("semester")).strip(),
             repeat=_text(src.get("repeat")),
             inferred_due=_bool_or_none(src.get("inferred_due")),
             early_lecture=_bool_or_none(src.get("early_lecture")),
@@ -680,6 +683,9 @@ class DdlItem:
         if self.status not in DDL_STATUSES:
             raise ContractError(
                 f"DDL #{self.id} 的状态非法：{self.status!r}（可选 {DDL_STATUSES}）")
+        if self.semester and not SLUG_RE.match(self.semester):
+            raise ContractError(
+                f"DDL #{self.id} 的 semester 非法：{self.semester!r}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -706,6 +712,7 @@ class DdlItem:
             "timestamp": self.timestamp,
             "quote": self.quote,
             "category": self.category,
+            "semester": self.semester,
             "repeat": self.repeat,
             "inferred_due": self.inferred_due,
             "early_lecture": self.early_lecture,

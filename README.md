@@ -132,7 +132,7 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 | 空间与资料 | 生活 / 项目 / 工作 / 学习分类、资料手风琴、PDF / Markdown 抽屉预览、Note Studio 入口 | `src/web/` |
 | 学期与教学周 | `semesters.json` 顶层学期维度、活跃学期 / 历史学期只读切换、开学日期与 `第 X 教学周` | `src/common/semesters.py` |
 | 事务与监控 | DDL 生命周期、**周期性琐事自动顺延**、300 秒智能解析、晨间简报、网页变动监控、通知队列、外部同步摘要、`.ics` 导出 | `src/planner/`、`src/watchers/`、`src/notifier/` |
-| 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针、心跳与指标聚合 | `src/plugins/health.py` |
+| 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针 + 外部连接器 TTL 探针，心跳与指标聚合 | `src/plugins/health.py` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 自然语言确认状态机、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
@@ -219,7 +219,8 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/semesters/active` | 切换活跃学期 |
 | POST | `/api/semesters/register` | 登记新学期的名称 / 开学日期 / 别名 |
 | GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
-| GET | `/api/v1/health` | 宿主 + 已启用插件的动态健康探针聚合 |
+| GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器的动态健康探针聚合 |
+| POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（`probe_id`、`label`、`group`、`status`、`summary`、`metrics`、`ttl_seconds`） |
 | GET | `/api/notes` | 笔记栏目：课程目录、置顶、统一讲次与产物 |
 | GET | `/api/notes/search?q=` | 讲次标题、概念定理与正文片段 FTS5 检索 |
 | POST | `/api/notes/pin` | 课程 / 讲次 / 合订本 / 速查表置顶 |
@@ -269,7 +270,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    204 项离线单元测试（localhost / mock）
+├─ tests/                    211 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -282,6 +283,8 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 ├─ ddls.json  watch_rules.json  watch_events.json  notify_queue.json
 ├─ calendar.ics  briefs/  state/plugins.json  state/setup.json
 ├─ state/health_reports.json                        # 插件健康心跳
+├─ state/health_external.json                       # 外部连接器探针（TTL 续报）
+├─ state/core_engine_status.json                    # Core 引擎最近唤醒结果
 ├─ state/affairs_parse.json                         # 智能解析 300 秒核对
 ├─ state/sync_status.json                           # 可选：外部同步通用 Schema
 ├─ plugin_data/<plugin_id>/                          # 新插件私有数据（隔离）
@@ -354,6 +357,11 @@ plugins/<plugin_id>/          # 安装后的位置（git 忽略）
 轮询时调用 `host_api.report_health(check_id, status, summary, metrics)` 上报
 `healthy / degraded / stale / error` 与运行指标。宿主固定注册 2 项基础探针，
 并只聚合当前处于 `enabled` 状态的插件探针，启停插件时监控项数量自动增减。
+
+外部连接器（私有采集 / 通道脚本等）可携带 Bearer Token 调用
+`POST /api/v1/health/report` 动态注册探针并周期性续报；超过 `ttl_seconds`
+未续报的探针会自动降级为 `stale`。可选 Core 引擎未常驻时按「按需待命
+（Standby）」计入健康，只有配置路径不可达或最近任务报错才标记异常。
 
 - `host_api` 为必填字段（当前宿主 `1.6`）；主版本不同或次版本超前会被拒绝加载；
 - 启停状态保存在 `<工作区>/state/plugins.json`；初始化结果在 `state/setup.json`；
@@ -544,7 +552,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 204 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 211 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

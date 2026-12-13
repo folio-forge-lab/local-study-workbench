@@ -11,19 +11,33 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
-from ..common.studio import probe_studio, studio_url
+from ..common.studio import (
+    STUDIO_HOME_ENV,
+    find_launcher,
+    probe_studio,
+    studio_url,
+)
 
 HEALTH_FILE = Path("state") / "health_reports.json"
+EXTERNAL_FILE = Path("state") / "health_external.json"
+CORE_STATUS_FILE = Path("state") / "core_engine_status.json"
 SCHEMA_VERSION = "1.0"
 STATUSES = ("healthy", "degraded", "stale", "error")
+PROBE_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+DEFAULT_TTL_SEC = 900
+MIN_TTL_SEC = 30
+MAX_TTL_SEC = 7 * 24 * 3600
+MAX_EXTERNAL_PROBES = 100
+CORE_FAILURE_WINDOW_SEC = 24 * 3600
 
 
 def _stamp(now: datetime | None = None) -> str:
@@ -99,6 +113,141 @@ class HostApi:
             raise ValueError("report_health 需要 check_id。")
         return write_report(self.workspace_root, self.plugin_id, check,
                             status=status, summary=summary, metrics=metrics)
+
+
+# -------------------------------------------------------- 外部连接器探针 ----
+def _external_path(root: str | Path) -> Path:
+    return Path(root) / EXTERNAL_FILE
+
+
+def _external_read(root: str | Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(
+            _external_path(root).read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    probes = payload.get("probes")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "updated_at": str(payload.get("updated_at") or ""),
+        "probes": dict(probes) if isinstance(probes, Mapping) else {},
+    }
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _aware_pair(left: datetime, right: datetime) -> tuple[datetime, datetime]:
+    if (left.tzinfo is None) != (right.tzinfo is None):
+        return left.replace(tzinfo=None), right.replace(tzinfo=None)
+    return left, right
+
+
+def _ttl(value: Any) -> int:
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_TTL_SEC
+    return max(MIN_TTL_SEC, min(MAX_TTL_SEC, seconds))
+
+
+def _external_item(probe_id: str, raw: Mapping[str, Any],
+                   now: datetime) -> dict[str, Any]:
+    status = _normalize_status(raw.get("status"), "stale")
+    summary = str(raw.get("summary") or "")
+    expires = _parse_iso(raw.get("expires_at"))
+    expired = False
+    if expires is not None:
+        left, right = _aware_pair(expires, now)
+        expired = left <= right
+    if expired:
+        status = "stale"
+        ttl_seconds = raw.get("ttl_seconds") or DEFAULT_TTL_SEC
+        summary = (f"心跳超时（TTL {ttl_seconds}s，最后上报 "
+                   f"{raw.get('reported_at') or '未知'}），等待连接器续报。")
+    return {
+        "id": probe_id,
+        "scope": "external",
+        "plugin_id": "",
+        "group": str(raw.get("group") or "external"),
+        "label": str(raw.get("label") or probe_id),
+        "status": status,
+        "summary": summary[:500],
+        "metrics": dict(raw.get("metrics") or {}),
+        "last_at": str(raw.get("reported_at") or ""),
+        "expires_at": str(raw.get("expires_at") or ""),
+        "ttl_seconds": int(raw.get("ttl_seconds") or DEFAULT_TTL_SEC),
+        "live": False,
+    }
+
+
+def load_external_probes(root: str | Path, *,
+                         now: datetime | None = None) -> list[dict[str, Any]]:
+    moment = now or datetime.now()
+    payload = _external_read(root)
+    rows = [_external_item(probe_id, raw, moment)
+            for probe_id, raw in sorted(payload["probes"].items())
+            if isinstance(raw, Mapping)]
+    return rows
+
+
+def register_external_probes(root: str | Path,
+                             probes: Iterable[Mapping[str, Any]], *,
+                             now: datetime | None = None
+                             ) -> list[dict[str, Any]]:
+    """注册 / 续报外部连接器探针；同一 probe_id 覆盖并刷新 TTL。"""
+    moment = now or datetime.now()
+    stamp = _stamp(moment)
+    accepted: list[dict[str, Any]] = []
+    path = _external_path(root)
+    with FileLock(str(path) + ".lock", tag="external-health", timeout=10.0):
+        payload = _external_read(root)
+        store = payload["probes"]
+        for raw in probes:
+            if not isinstance(raw, Mapping):
+                continue
+            probe_id = str(raw.get("probe_id")
+                           or raw.get("id") or "").strip()
+            if not PROBE_ID_RE.match(probe_id):
+                raise ValueError(
+                    f"外部探针 probe_id 非法：{probe_id!r}"
+                    "（小写字母开头，可含 . _ -，长度 1-64）")
+            ttl_seconds = _ttl(raw.get("ttl_seconds"))
+            expires = moment + timedelta(seconds=ttl_seconds)
+            record = {
+                "label": str(raw.get("label") or probe_id).strip()
+                or probe_id,
+                "group": str(raw.get("group") or "external").strip()
+                or "external",
+                "status": _normalize_status(raw.get("status"), "stale"),
+                "summary": str(raw.get("summary") or "")[:500],
+                "metrics": dict(raw.get("metrics") or {})
+                if isinstance(raw.get("metrics"), Mapping) else {},
+                "reported_at": str(raw.get("reported_at") or stamp),
+                "expires_at": _stamp(expires),
+                "ttl_seconds": ttl_seconds,
+            }
+            store[probe_id] = record
+            accepted.append({"probe_id": probe_id, **record})
+        if len(store) > MAX_EXTERNAL_PROBES:
+            ordered = sorted(store.items(),
+                             key=lambda item: str(
+                                 item[1].get("reported_at") or ""),
+                             reverse=True)
+            store = dict(ordered[:MAX_EXTERNAL_PROBES])
+            payload["probes"] = store
+        atomic_write_json(path, {
+            "schema_version": SCHEMA_VERSION,
+            "updated_at": stamp,
+            "probes": store,
+        })
+    return accepted
 
 
 # ------------------------------------------------------------ 基础探针 ----
@@ -192,14 +341,76 @@ def _probe_storage(workspace, now: datetime) -> dict[str, Any]:
     }
 
 
-def _probe_core_link(now: datetime) -> dict[str, Any]:
-    payload = probe_studio(timeout=0.8)
+def record_core_status(root: str | Path, result: Mapping[str, Any], *,
+                       now: datetime | None = None) -> dict[str, Any]:
+    """记录一次 Core 引擎唤醒 / 运行结果，供待命判定读取。"""
+    moment = now or datetime.now()
+    ready = bool(result.get("ready"))
+    outcome = str(result.get("status") or "").strip().lower()
+    failed = (not ready) and outcome in (
+        "launch_failed", "launch_timeout", "start_failed", "failed", "error")
+    record = {
+        "schema_version": "1.0",
+        "status": "ok" if ready else ("error" if failed else "idle"),
+        "message": str(result.get("message") or "")[:300],
+        "engine_status": outcome,
+        "last_run_at": _stamp(moment),
+    }
+    atomic_write_json(Path(root) / CORE_STATUS_FILE, record)
+    return record
+
+
+def _recent_core_failure(workspace, now: datetime
+                         ) -> tuple[bool, dict[str, Any]]:
+    try:
+        payload = json.loads(
+            (Path(workspace.root) / CORE_STATUS_FILE).read_text(
+                encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return False, {}
+    if not isinstance(payload, dict):
+        return False, {}
+    if str(payload.get("status") or "").strip().lower() != "error":
+        return False, payload
+    last_run = _parse_iso(payload.get("last_run_at"))
+    if last_run is None:
+        return False, payload
+    left, right = _aware_pair(last_run, now)
+    if (right - left).total_seconds() > CORE_FAILURE_WINDOW_SEC:
+        return False, payload
+    return True, payload
+
+
+def _probe_core_link(workspace, now: datetime) -> dict[str, Any]:
+    payload = probe_studio(timeout=0.6)
+    configured = bool((os.environ.get(STUDIO_HOME_ENV) or "").strip())
+    launcher = find_launcher()
+    recent_failure, status_record = _recent_core_failure(workspace, now)
     if payload:
         status = "healthy"
         summary = "Core 引擎（Note Studio）已连接。"
-    else:
+        standby = False
+    elif recent_failure:
         status = "degraded"
-        summary = "Core 引擎未连接（可选组件，不影响宿主主链路）。"
+        summary = ("Core 引擎最近任务报错："
+                   + (str(status_record.get("message") or "")
+                      or str(status_record.get("engine_status") or "unknown"))
+                   + "；在下次成功唤醒前保持预警。")
+        standby = False
+    elif configured and launcher is None:
+        status = "degraded"
+        summary = ("已配置的 Core 引擎路径不可达："
+                   f"{os.environ.get(STUDIO_HOME_ENV, '')} 下未找到入口；"
+                   "请修正路径或移除该环境变量。")
+        standby = False
+    elif launcher is not None:
+        status = "healthy"
+        summary = "Core 引擎按需待命（Standby）：未常驻不视为异常，可直接唤醒。"
+        standby = True
+    else:
+        status = "healthy"
+        summary = "Core 引擎未安装（可选）：保持按需待命（Standby）。"
+        standby = True
     return {
         "id": "host.core_link",
         "scope": "host",
@@ -207,7 +418,14 @@ def _probe_core_link(now: datetime) -> dict[str, Any]:
         "label": "Core 引擎衔接",
         "status": status,
         "summary": summary,
-        "metrics": {"ready": bool(payload), "url": studio_url()},
+        "metrics": {
+            "ready": bool(payload),
+            "standby": standby,
+            "launcher": bool(launcher),
+            "configured": configured,
+            "recent_failure": recent_failure,
+            "url": studio_url(),
+        },
         "last_at": _stamp(now),
         "live": True,
     }
@@ -273,8 +491,10 @@ def collect_health(workspace, registry, *,
                    now: datetime | None = None) -> dict[str, Any]:
     moment = now or datetime.now()
     reports = load_reports(workspace.root)
-    items = [_probe_storage(workspace, moment), _probe_core_link(moment)]
+    items = [_probe_storage(workspace, moment),
+             _probe_core_link(workspace, moment)]
     items.extend(_plugin_items(workspace, registry, reports, moment))
+    items.extend(load_external_probes(workspace.root, now=moment))
     counts = {status: 0 for status in STATUSES}
     for item in items:
         counts[item["status"]] = counts.get(item["status"], 0) + 1

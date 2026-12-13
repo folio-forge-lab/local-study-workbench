@@ -216,15 +216,20 @@ class SemesterApiTests(unittest.TestCase):
         workspace.semesters = workspace.register_semester(
             "2027-spring", display_name="2027 春")
         add_ddl(self.wb / "ddls.json", course="spring-course",
-                title="春季作业", due="2027-07-01 23:59")
+                title="春季作业", due="2027-07-01 23:59",
+                semester="2027-spring")
+        add_ddl(self.wb / "ddls.json", course="calculus-1",
+                title="显式春季作业", due="2027-08-01 23:59",
+                semester="2027-spring")
         fall_view = web_data.affairs_view(Workspace.open(self.wb,
                                                          semester="2026-fall"))
         spring_view = web_data.affairs_view(Workspace.open(self.wb,
                                                            semester="2027-spring"))
         self.assertEqual(len(fall_view["ddls"]["later"]), 1)
         self.assertEqual(fall_view["ddls"]["later"][0]["title"], "秋季作业")
-        self.assertEqual(len(spring_view["ddls"]["later"]), 1)
-        self.assertEqual(spring_view["ddls"]["later"][0]["title"], "春季作业")
+        self.assertEqual(
+            {item["title"] for item in spring_view["ddls"]["later"]},
+            {"显式春季作业", "春季作业"})
 
 
 class TeachingWeekTests(unittest.TestCase):

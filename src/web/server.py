@@ -22,7 +22,11 @@ from ..contracts.models import ContractError
 from ..onboarding import clear_demo, create_course, load_demo
 from ..plugins import PluginRegistry, RegistryError
 from ..plugins import api as plugin_api
-from ..plugins.health import collect_health
+from ..plugins.health import (
+    collect_health,
+    record_core_status,
+    register_external_probes,
+)
 from ..plugins.loader import plugins_root
 from . import data
 from .page import PAGE
@@ -431,7 +435,19 @@ class WebHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/api/v1/studio/open":
-                self._json(open_studio())
+                result = open_studio()
+                try:
+                    record_core_status(self.server.data_dir, result)
+                except OSError:
+                    pass
+                self._json(result)
+                return
+            if path == "/api/v1/health/report":
+                probes = payload.get("probes")
+                probes = probes if isinstance(probes, list) else [payload]
+                registered = register_external_probes(
+                    self.server.data_dir, probes)
+                self._json({"ok": True, "registered": registered})
                 return
             base_workspace = Workspace.open(self.server.data_dir)
             if path == "/api/semesters/active":

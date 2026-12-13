@@ -343,6 +343,7 @@ def confirm_notice(workspace, token: str, *,
             place=fields.get("place") or "",
             note=fields.get("note") or "",
             repeat=fields.get("repeat") or "",
+            semester=str(getattr(workspace, "semester_id", "") or ""),
             source_label=fields.get("source_label") or "smart-parse",
             time_precision=fields.get("time_precision") or "")
         payload["pending"] = [entry for entry in payload["pending"]

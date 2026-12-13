@@ -1,4 +1,4 @@
-# 数据契约（v2.0）
+# 数据契约（v2.1）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -75,6 +75,8 @@
 │  ├─ calendar_sync.json           Gist 同步内容指纹
 │  ├─ pending_actions.json         网关自然语言待确认动作
 │  ├─ health_reports.json          插件健康心跳（host_api.report_health）
+│  ├─ health_external.json         外部连接器探针（TTL 续报）
+│  ├─ core_engine_status.json      Core 引擎最近唤醒结果（待命判定）
 │  ├─ gateway_heartbeat.json       本地网关启动心跳（健康探针读取）
 │  ├─ affairs_parse.json           智能解析 300 秒核对记录
 │  ├─ sync_status.json             可选：外部同步轮询摘要（通用 Schema）
@@ -900,6 +902,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
 | `completed_at` / `completed_by` | str | 完成时间 / `manual`、`auto-sweep` 等 |
 | `time_precision` | str | `exact` / `date_only` / `""` |
 | `repeat` | str | `daily` / `weekly` / `monthly`；空串为一次性待办 |
+| `semester` | str | 可选学期路由；空串按 `course` 绑定的学期自动映射 |
 | `source_label` / `source` | str | 来源标签（邮件、网页通知、录播…） |
 | `kind` | str | `homework` / `event` / …（自由字符串） |
 | `place` | str | 地点（考试/活动） |
@@ -1048,9 +1051,41 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
 ```
 
 - 状态只有 `healthy / degraded / stale / error`；`GET /api/v1/health` 聚合
-  2 项宿主基础探针与所有 `enabled` 插件的 `health_checks`；
+  2 项宿主基础探针、所有 `enabled` 插件的 `health_checks` 与外部连接器探针；
 - 插件通过生命周期 `ctx["host_api"].report_health(check_id, status, summary, metrics)`
   上报；宿主也会调用清单声明的 `handler` 做实时探测。
+
+**可选 Core 引擎判定**：`local-study-core`（8768）未常驻时，只要
+`FOLIOFORGE_STUDIO_HOME`（或默认同级目录）下的入口存在且
+`state/core_engine_status.json` 最近 24 小时无失败记录，即判定
+`healthy` 并标注「按需待命（Standby）」；仅当显式配置的路径不可达或最近
+任务报错时才降级。唤醒结果由 `POST /api/v1/studio/open` 自动记录。
+
+**`state/health_external.json`**（外部连接器探针，TTL 续报）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-13T16:00:00+08:00",
+  "probes": {
+    "external.im_bridge": {
+      "label": "外部通道连接器", "group": "private-connector",
+      "status": "healthy", "summary": "监听器运行中",
+      "metrics": {"listener_processes": 1},
+      "reported_at": "2026-12-13T16:00:00+08:00",
+      "expires_at": "2026-12-13T17:00:00+08:00",
+      "ttl_seconds": 3600
+    }
+  }
+}
+```
+
+- `POST /api/v1/health/report` 接受单个探针或 `{"probes": [...]}`；
+  必填 `probe_id`（小写 slug）与 `status`，其余字段可选；
+- `ttl_seconds` 默认 900，范围 30–604800；超过 `expires_at` 未续报的探针
+  在聚合结果中自动显示为 `stale`，原记录保留供排查；
+- Web（8765）与网关（8766）使用同一套 Bearer Token 鉴权；本机免密模式下
+  仅回环地址可写入。
 
 **`state/affairs_parse.json`**：智能解析的 300 秒核对记录（`token` /
 `expires_at` / 结构化字段）；`POST /api/v1/affairs/parse` 生成，
@@ -1342,7 +1377,8 @@ HTTP API（宿主）：
 | POST | `/api/semesters/active` | 切换活跃学期 `{id}` |
 | POST | `/api/semesters/register` | 登记学期 `{id, display_name?, start_date?, aliases?}` |
 | GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
-| GET | `/api/v1/health` | 宿主 + 已启用插件动态探针聚合 |
+| GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器动态探针聚合 |
+| POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（TTL 过期自动 stale） |
 | GET | `/api/affairs` | DDL 分档 + `brief` / `notify_detail` / `sync` / `parse_pending` 只读面板 |
 | POST | `/api/v1/affairs/parse` | 智能解析 `{text}` → 结构化字段 + 300 秒 token |
 | POST | `/api/v1/affairs/confirm` | 核对写入 `{token, fields?}` |

@@ -99,7 +99,8 @@ def _require_id(ddl_id: Any) -> int:
 def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             kind: str = "", place: str = "", link: str = "", note: str = "",
             source_label: str = "", time_precision: str = "",
-            repeat: str = "", now: datetime | None = None) -> dict[str, Any]:
+            repeat: str = "", semester: str = "",
+            now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
         raise PlannerError("DDL 标题不能为空。")
     parse_due(due)
@@ -121,6 +122,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             time_precision=str(time_precision or "").strip()
             or ("exact" if ":" in str(due) else "date_only"),
             repeat=repeat,
+            semester=str(semester or "").strip(),
         )
         item.validate()
         items.append(item)
@@ -132,7 +134,7 @@ def update_ddl(path: str | Path, ddl_id: Any,
                **fields: Any) -> dict[str, Any]:
     allowed = {"course", "title", "due", "status", "kind", "place", "link",
                "note", "source_label", "time_precision", "completed_at",
-               "completed_by", "repeat"}
+               "completed_by", "repeat", "semester"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")
@@ -196,6 +198,7 @@ def complete_ddl(path: str | Path, ddl_id: Any, *, by: str = "manual",
                 source_label=item.source_label or "repeat",
                 time_precision=item.time_precision,
                 repeat=repeat,
+                semester=item.semester,
             )
             upcoming.validate()
             items.append(upcoming)

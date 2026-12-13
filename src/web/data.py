@@ -96,6 +96,9 @@ def _ddl_in_semester(workspace: Workspace):
     current = workspace.semester_id
 
     def keep(row: dict[str, Any]) -> bool:
+        explicit = semester_registry.normalize_id_safe(row.get("semester"))
+        if explicit:
+            return explicit == current
         course = str(row.get("course") or "").strip()
         if course and course in mapping:
             return mapping[course] == current
@@ -684,6 +687,8 @@ def run_action(workspace: Workspace, action: str,
             place=str(args.get("place") or ""),
             note=str(args.get("note") or ""),
             repeat=str(args.get("repeat") or ""),
+            semester=str(args.get("semester")
+                         or workspace.semester_id or ""),
             source_label=str(args.get("source_label") or "web"))}
     if action == "ddl.update":
         fields = {key: args[key] for key in (

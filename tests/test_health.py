@@ -8,7 +8,9 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -18,7 +20,12 @@ sys.path.insert(0, str(ROOT))
 from _demo_support import copy_demo  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.plugins import PluginRegistry  # noqa: E402
-from src.plugins.health import collect_health, load_reports  # noqa: E402
+from src.plugins.health import (  # noqa: E402
+    collect_health,
+    load_external_probes,
+    load_reports,
+    register_external_probes,
+)
 from src.plugins.loader import discover  # noqa: E402
 from src.web.server import create_web_server  # noqa: E402
 
@@ -89,6 +96,80 @@ class HealthAggregationTests(unittest.TestCase):
         self.assertTrue(item["last_at"])
 
 
+class CoreStandbyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        self.workspace = Workspace.open(self.wb)
+        self.registry = PluginRegistry(self.wb)
+
+    def _core_item(self, launcher, configured=""):
+        with patch("src.plugins.health.probe_studio", return_value=None), \
+                patch("src.plugins.health.find_launcher",
+                      return_value=launcher), \
+                patch.dict("os.environ",
+                           {"FOLIOFORGE_STUDIO_HOME": configured},
+                           clear=False):
+            payload = collect_health(self.workspace, self.registry)
+        return next(item for item in payload["items"]
+                    if item["id"] == "host.core_link")
+
+    def test_launcher_present_is_healthy_standby(self) -> None:
+        item = self._core_item(Path("app_launcher.py"))
+        self.assertEqual(item["status"], "healthy")
+        self.assertTrue(item["metrics"]["standby"])
+        self.assertIn("Standby", item["summary"])
+
+    def test_not_installed_is_healthy_standby(self) -> None:
+        item = self._core_item(None)
+        self.assertEqual(item["status"], "healthy")
+        self.assertTrue(item["metrics"]["standby"])
+
+    def test_configured_missing_path_is_degraded(self) -> None:
+        item = self._core_item(None, configured=str(self.wb / "missing"))
+        self.assertEqual(item["status"], "degraded")
+        self.assertIn("不可达", item["summary"])
+
+    def test_recent_failure_is_degraded(self) -> None:
+        state = self.wb / "state"
+        state.mkdir(exist_ok=True)
+        (state / "core_engine_status.json").write_text(json.dumps({
+            "status": "error", "message": "启动超时",
+            "last_run_at": datetime.now().astimezone().isoformat(
+                timespec="seconds")}), encoding="utf-8")
+        item = self._core_item(Path("app_launcher.py"))
+        self.assertEqual(item["status"], "degraded")
+        self.assertIn("启动超时", item["summary"])
+
+
+class ExternalProbeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+
+    def test_register_and_ttl_stale(self) -> None:
+        now = datetime(2026, 12, 13, 10, 0)
+        register_external_probes(self.wb, [{
+            "probe_id": "external.im_bridge", "label": "外部通道连接器",
+            "group": "connector", "status": "healthy",
+            "summary": "监听器运行中", "metrics": {"queue_dropped": 0},
+            "ttl_seconds": 60}], now=now)
+        fresh = load_external_probes(self.wb, now=now + timedelta(seconds=10))
+        self.assertEqual(fresh[0]["status"], "healthy")
+        self.assertEqual(fresh[0]["group"], "connector")
+        stale = load_external_probes(self.wb,
+                                     now=now + timedelta(seconds=120))
+        self.assertEqual(stale[0]["status"], "stale")
+        self.assertIn("心跳超时", stale[0]["summary"])
+
+    def test_invalid_probe_id_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            register_external_probes(self.wb, [{
+                "probe_id": "Bad ID", "status": "healthy"}])
+
+
 class HealthHttpTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -121,6 +202,23 @@ class HealthHttpTests(unittest.TestCase):
         self._post("/api/plugins/study_pack/toggle", {})
         payload = self._get("/api/v1/health")
         self.assertEqual(payload["total"], 2)
+
+    def test_external_probe_report_and_aggregation(self) -> None:
+        body = self._post("/api/v1/health/report", {
+            "probe_id": "external.course_watcher", "label": "外部采集会话",
+            "group": "connector", "status": "healthy",
+            "summary": "登录态正常", "metrics": {"failures": 0},
+            "ttl_seconds": 900})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["registered"][0]["probe_id"],
+                         "external.course_watcher")
+        payload = self._get("/api/v1/health")
+        self.assertEqual(payload["total"], 5)
+        item = next(row for row in payload["items"]
+                    if row["id"] == "external.course_watcher")
+        self.assertEqual(item["scope"], "external")
+        self.assertEqual(item["group"], "connector")
+        self.assertEqual(item["status"], "healthy")
 
 
 if __name__ == "__main__":

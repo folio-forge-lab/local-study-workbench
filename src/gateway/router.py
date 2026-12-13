@@ -761,6 +761,7 @@ class CommandRouter:
             link=str(args.get("link") or ""),
             note=str(args.get("note") or ""),
             repeat=str(args.get("repeat") or ""),
+            semester=self.workspace.semester_id,
             source_label=str(args.get("source_label") or "gateway"))
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {item['due']}", {
             "item": item}, None

@@ -19,7 +19,7 @@ from ..common.workspace import Workspace
 from ..contracts.models import ContractError
 from ..plugins import PluginRegistry
 from ..plugins import api as plugin_api
-from ..plugins.health import collect_health
+from ..plugins.health import collect_health, register_external_probes
 from ..plugins.loader import plugins_root
 from .imports import (
     MAX_IMPORT_BYTES,
@@ -40,6 +40,7 @@ INSTALL_PATH = "/api/v1/plugins/install"
 UNINSTALL_PATH = "/api/v1/plugins/uninstall"
 SETUP_STATUS_PATH = "/api/v1/setup/status"
 SETUP_COMPLETE_PATH = "/api/v1/setup/complete"
+HEALTH_REPORT_PATH = "/api/v1/health/report"
 LOCAL_HOSTS = {"localhost", "::1"}
 TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
 
@@ -307,7 +308,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
         if path not in (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH,
-                        INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH):
+                        INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH,
+                        HEALTH_REPORT_PATH):
             self._send_json({"ok": False, "error": "Not Found"}, status=404)
             return
         if not self._authorized():
@@ -340,7 +342,35 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             status=400)
             return
         if path == STUDIO_PATH:
-            self._send_json(open_studio())
+            result = open_studio()
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is not None:
+                try:
+                    from ..plugins.health import record_core_status
+                    record_core_status(data_dir, result)
+                except OSError:
+                    pass
+            self._send_json(result)
+            return
+        if path == HEALTH_REPORT_PATH:
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "health_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            probes = payload.get("probes")
+            probes = probes if isinstance(probes, list) else [payload]
+            try:
+                registered = register_external_probes(data_dir, probes)
+            except (ValueError, OSError) as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "health_invalid",
+                                           "message": str(exc)}},
+                                status=400)
+                return
+            self._send_json({"ok": True, "registered": registered})
             return
         if path in (INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH):
             data_dir = getattr(self.server, "data_dir", None)
