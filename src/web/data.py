@@ -536,11 +536,99 @@ def overview(workspace: Workspace, registry=None, *,
     return payload
 
 
+# ------------------------------------------------------ 监控事件已读状态 ----
+EVENTS_READ_FILE = Path("state") / "watch_events_read.json"
+EVENT_NEW_TTL_SEC = 48 * 3600
+MAX_EVENTS_READ = 2000
+
+
+def events_read_path(root: str | Path) -> Path:
+    return Path(root) / EVENTS_READ_FILE
+
+
+def load_events_read(root: str | Path) -> dict[str, str]:
+    payload = _read_json(events_read_path(root), {})
+    items = payload.get("read") if isinstance(payload, dict) else {}
+    return {str(key): str(value) for key, value in (items or {}).items()} \
+        if isinstance(items, dict) else {}
+
+
+def _parse_event_stamp(value: Any) -> datetime | None:
+    text = str(value or "").strip().replace("Z", "+00:00")
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def event_is_new(row: dict[str, Any], read: dict[str, str],
+                 now: datetime) -> bool:
+    """``new`` 高亮：状态为 new、未被标记已读，且 48 小时内。"""
+    if str(row.get("status") or "") != "new":
+        return False
+    event_id = str(row.get("event_id") or "")
+    if event_id and event_id in read:
+        return False
+    detected = _parse_event_stamp(row.get("detected_at")) \
+        or _parse_event_stamp(row.get("published_at"))
+    if detected is None:
+        return False
+    moment = now
+    if (detected.tzinfo is None) != (moment.tzinfo is None):
+        detected = detected.replace(tzinfo=None)
+        moment = moment.replace(tzinfo=None)
+    return (moment - detected).total_seconds() <= EVENT_NEW_TTL_SEC
+
+
+def mark_events_read(workspace: Workspace, *, ids: list[Any] | None = None,
+                     all_events: bool = False, now: datetime | None = None
+                     ) -> dict[str, Any]:
+    """把监控事件标记为已读（只记录状态，不改写 watch_events.json）。"""
+    moment = now or datetime.now()
+    events_path = workspace.root / "watch_events.json"
+    events: list[dict[str, Any]] = []
+    if events_path.is_file():
+        try:
+            events = [event.to_dict() for event in load_watch_events(events_path)]
+        except ContractError:
+            events = []
+    known = {str(row.get("event_id") or "") for row in events}
+    wanted = {str(item) for item in (ids or []) if str(item).strip()}
+    targets = [event_id for event_id in known
+               if event_id and (all_events or event_id in wanted)]
+    path = events_read_path(workspace.root)
+    stamp = _stamp(moment)
+    with FileLock(str(path) + ".lock", tag="watch-events-read", timeout=10.0):
+        store = load_events_read(workspace.root)
+        for event_id in targets:
+            store[event_id] = stamp
+        store = {key: value for key, value in store.items() if key in known}
+        if len(store) > MAX_EVENTS_READ:
+            ordered = sorted(store.items(), key=lambda item: item[1],
+                             reverse=True)
+            store = dict(ordered[:MAX_EVENTS_READ])
+        atomic_write_json(path, {
+            "schema_version": "1.0",
+            "updated_at": stamp,
+            "read": store,
+        })
+    new_count = sum(1 for row in events
+                    if event_is_new(row, store, moment))
+    return {"ok": True, "read": len(targets), "new_count": new_count,
+            "total": len(events)}
+
+
 def affairs_view(workspace: Workspace, *, now: datetime | None = None
                  ) -> dict[str, Any]:
     now = now or datetime.now()
-    buckets = _filter_ddl_buckets(
-        workspace, bucketize(workspace.root / "ddls.json", now))
+    buckets = bucketize(workspace.root / "ddls.json", now)
+    buckets = _filter_ddl_buckets(workspace, buckets)
     material_courses = spaces_view(workspace, None)["spaces"]
     attachments = {
         row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"][:8]
@@ -574,6 +662,10 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
             events = []
     events.sort(key=lambda event: (event.get("detected_at") or "",
                                    event.get("event_id") or ""), reverse=True)
+    read_store = load_events_read(workspace.root)
+    events = [{**event, "is_new": event_is_new(event, read_store, now)}
+              for event in events]
+    events_new = sum(1 for event in events if event.get("is_new"))
     queue_items = list_queue(workspace.root)
     rules = _read_json(workspace.root / "watch_rules.json", {})
     calendar_path = workspace.root / "calendar.ics"
@@ -592,6 +684,7 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
         "sync": affairs_tools.sync_summary(workspace),
         "parse_pending": affairs_tools.pending_parse_count(workspace),
         "events": events[:20],
+        "events_new": events_new,
         "notify": {
             "items": queue_items[:10],
             "counts": {
@@ -669,6 +762,17 @@ def run_action(workspace: Workspace, action: str,
             raise WebError("缺少 course 参数。")
         return workspace.binding(slug)
 
+    def notify(event: str, item: dict[str, Any]) -> None:
+        if registry is None:
+            return
+        try:
+            registry.notify_event(event, {
+                "id": item.get("id"), "title": item.get("title"),
+                "due": item.get("due"), "course": item.get("course"),
+            })
+        except Exception:  # noqa: BLE001 - 广播失败不得回滚写入
+            pass
+
     if action == "material.status":
         binding = require_course()
         return set_material_status(
@@ -678,7 +782,7 @@ def run_action(workspace: Workspace, action: str,
             str(args.get("status") or ""),
             str(args.get("source_id") or ""))
     if action == "ddl.add":
-        return {"ok": True, "item": add_ddl(
+        item = add_ddl(
             workspace.root / "ddls.json",
             course=str(args.get("course") or ""),
             title=str(args.get("title") or ""),
@@ -689,7 +793,9 @@ def run_action(workspace: Workspace, action: str,
             repeat=str(args.get("repeat") or ""),
             semester=str(args.get("semester")
                          or workspace.semester_id or ""),
-            source_label=str(args.get("source_label") or "web"))}
+            source_label=str(args.get("source_label") or "web"))
+        notify("ddl.added", item)
+        return {"ok": True, "item": item}
     if action == "ddl.update":
         fields = {key: args[key] for key in (
             "course", "title", "due", "status", "kind", "place", "link",
@@ -697,11 +803,15 @@ def run_action(workspace: Workspace, action: str,
             if key in args and args[key] is not None}
         if not fields:
             raise WebError("没有可更新的字段。")
-        return {"ok": True, "item": update_ddl(
-            workspace.root / "ddls.json", args.get("id"), **fields)}
+        item = update_ddl(workspace.root / "ddls.json", args.get("id"),
+                          **fields)
+        notify("ddl.updated", item)
+        return {"ok": True, "item": item}
     if action == "ddl.complete":
-        return {"ok": True, "item": complete_ddl(
-            workspace.root / "ddls.json", args.get("id"), by="web")}
+        item = complete_ddl(workspace.root / "ddls.json", args.get("id"),
+                            by="web")
+        notify("ddl.completed", item)
+        return {"ok": True, "item": item}
     if action == "brief.build":
         return build_brief(workspace.root)
     if action == "watchers.run":

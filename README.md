@@ -68,7 +68,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 旧工作区如果已有知识砖、题库、掌握度或速查表等学习数据，`study_pack` 会在首次
 加载时自动启用并补齐安装，平滑迁移；全新空工作区保持干净底座。
 
-## 三款官方插件（按需下载）
+## 四款官方插件（按需下载）
 
 主仓库默认不内置插件代码：安装目录 `plugins/` 已被 `.gitignore` 忽略，克隆后为空；
 官方插件以安装包形式放在 `registry/bundles/`，目录清单见 `registry/catalog.json`。
@@ -79,10 +79,12 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **灵感剪藏 Quick Inbox** | 先收进来，再慢慢整理 | 记录一句话或粘贴链接；链接自动尝试补网页标题；支持标签、搜索、归档，并可一键转存成生活 / 项目空间的 Markdown 资料 |
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
+| **日历同步 Calendar Sync** | 把待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；待办变更后自动同步，并内置各平台绑定教程 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
-Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`。
+Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`；Calendar Sync
+则在「事务与监控」页提供「日历订阅 & 配置」快捷入口，并在插件中心提供配置面板。
 接口、数据格式与开发方式见后文和 [docs/plugin-guide.md](docs/plugin-guide.md)。
 
 ## 3 分钟快速上手
@@ -263,14 +265,14 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 ├─ plugins/                  插件安装区（git 忽略，仅保留 .gitkeep；克隆后为空）
 ├─ registry/
 │  ├─ catalog.json           插件目录清单（官方 / GitHub / ZIP 来源）
-│  └─ bundles/               官方安装包源（study_pack / habit_pulse / quick_inbox）
+│  └─ bundles/               官方安装包源（study_pack / quick_inbox / habit_pulse / calendar_sync）
 ├─ docs/data-contracts.md   工作区布局与全部文件 Schema（含插件契约 §7）
 ├─ docs/plugin-guide.md     插件清单字段、挂载面、钩子、分发与社区收录规范
 ├─ examples/
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    211 项离线单元测试（localhost / mock）
+├─ tests/                    239 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -552,7 +554,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 211 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 239 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

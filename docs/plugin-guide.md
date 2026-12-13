@@ -7,7 +7,8 @@
 - 参考实现（官方包源）：
   [`registry/bundles/study_pack/`](../registry/bundles/study_pack/)、
   [`registry/bundles/habit_pulse/`](../registry/bundles/habit_pulse/)、
-  [`registry/bundles/quick_inbox/`](../registry/bundles/quick_inbox/)
+  [`registry/bundles/quick_inbox/`](../registry/bundles/quick_inbox/)、
+  [`registry/bundles/calendar_sync/`](../registry/bundles/calendar_sync/)
 - 目录清单：[`registry/catalog.json`](../registry/catalog.json)
 - 一键脚手架：`python tools/create_plugin.py <plugin_id> --name "显示名"`
 - 数据契约总览：[`docs/data-contracts.md`](data-contracts.md) §7
@@ -55,6 +56,16 @@ tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
 | `import_hooks[]` | list | 接入 `POST /api/v1/import/bundle` 的载荷钩子 |
 | `gateway_commands[]` | list | 指令网关快捷指令（如 `/habit`） |
 | `health_checks[]` | list | 健康探针 `{id,label,handler?}`；启用后动态加入宿主健康监控 |
+| `permissions[]` | list | 权限声明（只读元数据，例如 `host.events.read` / `network.gist`），用于插件中心展示与审阅 |
+| `settings` | object | 可选配置面板 `{render,label,handler?}`；插件中心「配置」按钮与快捷入口点击时按需加载 `render` 脚本 |
+| `shortcuts[]` | list | 宿主页面快捷入口 `{surface,label}`（当前支持 `surface: "affairs"`） |
+
+`api_handlers[]` 的两项可选布尔字段：
+
+- `raw: true`：handler 返回 `{body, content_type, status?, headers?}`，
+  宿主原样输出（用于 `.ics` 等非 JSON 响应），默认按 JSON 序列化；
+- `public: true`：该路由跳过宿主 Token 校验，**必须由插件自行校验访问令牌**
+  （例如日历订阅源的 `?token=`），其余接口仍受宿主鉴权保护。
 
 `host_api` 兼容规则：主版本必须与宿主一致，次版本不得高于宿主
 （宿主 `1.6` 可加载 `1.0`–`1.6`，拒绝 `2.x` 与 `1.7+`）。不兼容的插件
@@ -189,6 +200,7 @@ on_load(ctx)            # 模块首次导入（进程内一次）
 on_enable(ctx)          # 启用时（服务启动或热切换）
 on_disable(ctx)         # 停用；禁止清删任何数据
 
+on_host_event(ctx, event, payload)       # 宿主事件广播（如 DDL 增删改完成）
 extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加字段
 overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 ```
@@ -196,7 +208,23 @@ overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 - `ctx` 至少包含 `workspace_root / plugins_dir / plugin_data_dir /
   plugin_id / registry / host_api`；
 - 生命周期钩子失败只记录错误，不影响宿主；
-- 停用只解除挂载：接口 404、导航与卡片消失，**数据必须保留**。
+- 停用只解除挂载：接口 404、导航与卡片消失，**数据必须保留**；
+- 宿主在 DDL 新增 / 修改 / 完成 / 删除后广播 `ddl.added / ddl.updated /
+  ddl.completed / ddl.deleted`；监听方应自行防抖（参考 `calendar_sync`），
+  事件处理异常不得影响发起写入的请求。
+
+### 3.1 `settings` 与 `shortcuts`
+
+```json
+"settings": {"render": "web/settings.js", "label": "日历订阅 & 配置"},
+"shortcuts": [{"surface": "affairs", "label": "日历订阅 & 配置"}]
+```
+
+- `web/settings.js` 用 `window.FolioForge.registerSettings(<plugin_id>, fn)`
+  注册打开函数；宿主在插件中心「配置」按钮或「事务与监控」快捷入口点击时
+  按需加载脚本并调用，面板内容通常放进 `openDrawer` 抽屉；
+- 配置脚本可使用 `FolioForge.api / toast / mdToHtml / mdInline /
+  renderMath / openDrawer` 等通用能力，与插件标签页共享同一套离线渲染管线。
 
 ---
 

@@ -305,6 +305,26 @@ class PluginRegistry:
             "nav_tabs": self.nav_tabs(),
         }
 
+    def notify_event(self, event: str, payload: dict[str, Any] | None = None
+                     ) -> None:
+        """向已启用插件广播宿主事件（DDL 增删改完成等）。
+
+        插件可选实现 ``on_host_event(ctx, event, payload)``；钩子异常只记录到
+        ``errors``，绝不影响发起写入的宿主请求。
+        """
+        event = str(event or "").strip()
+        if not event:
+            return
+        payload = dict(payload or {})
+        for manifest in self.enabled_manifests():
+            module = self.module(manifest.plugin_id)
+            if module is None:
+                continue
+            if not callable(getattr(module, "on_host_event", None)):
+                continue
+            self._call_hook(manifest.plugin_id, module, "on_host_event",
+                            extra=(event, payload))
+
     # ------------------------------------------------------------ 模块 ----
     def module(self, plugin_id: str):
         if plugin_id in self._modules:
@@ -324,7 +344,7 @@ class PluginRegistry:
         return module
 
     def _call_hook(self, plugin_id: str, module, name: str, *,
-                   once: bool = False) -> None:
+                   once: bool = False, extra: tuple = ()) -> None:
         hook = getattr(module, name, None)
         if not callable(hook):
             return
@@ -343,7 +363,7 @@ class PluginRegistry:
             "host_api": HostApi(self.root, plugin_id),
         }
         try:
-            hook(context)
+            hook(context, *extra)
         except Exception as exc:  # noqa: BLE001 - 钩子失败不阻断宿主
             self.errors[plugin_id] = (
                 f"{name} 钩子失败：{type(exc).__name__}: {exc}")
@@ -401,15 +421,27 @@ class PluginRegistry:
                     "method": entry["method"],
                     "path": entry["path"],
                     "handler": handler,
+                    "raw": bool(entry.get("raw")),
+                    "public": bool(entry.get("public")),
                 })
         return routes
 
-    def find_route(self, method: str, path: str):
+    def find_route_entry(self, method: str, path: str
+                         ) -> dict[str, Any] | None:
         method = method.upper()
         for route in self.api_routes():
             if route["method"] == method and route["path"] == path:
-                return route["handler"]
+                return route
         return None
+
+    def find_route(self, method: str, path: str):
+        route = self.find_route_entry(method, path)
+        return route["handler"] if route is not None else None
+
+    def public_paths(self, method: str = "GET") -> set[str]:
+        """声明了 ``public: true`` 的插件路由：由插件自行校验访问令牌。"""
+        return {route["path"] for route in self.api_routes()
+                if route["method"] == method.upper() and route["public"]}
 
     def actions(self) -> dict[str, Callable]:
         table: dict[str, Callable] = {}

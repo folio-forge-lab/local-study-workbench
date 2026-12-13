@@ -20,6 +20,7 @@ from ..bricks import (
 )
 from ..bricks.library import BricksError
 from ..bricks.mastery import normalize_rating
+from ..common import semesters as semester_registry
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
 from ..common.workspace import Workspace, WorkspaceError, write_sessions_index
@@ -41,6 +42,7 @@ from ..planner import (
     update_ddl,
 )
 from ..plugins import PluginRegistry
+from ..plugins.health import collect_health
 
 CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok"}
 CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了"}
@@ -441,6 +443,65 @@ class CommandRouter:
             return self._status_base()
         return self._status_study()
 
+    def _semester_status(self) -> tuple[str, dict[str, Any]]:
+        """活跃学期与教学周：返回 (消息行, 结构化字段)。"""
+        active = (self.workspace.active_semester
+                  or self.workspace.semester_id or "").strip()
+        week = None
+        if active:
+            try:
+                week = semester_registry.teaching_week(
+                    self.workspace.semester_start_date(active),
+                    self.now_provider())
+            except (ValueError, TypeError):
+                week = None
+        if not active:
+            return "学期：未配置", {"id": "", "active": "", "teaching_week": None}
+        if week is None:
+            line = f"学期：{active}"
+        elif week <= 0:
+            line = f"学期：{active} · 未开学"
+        else:
+            line = f"学期：{active} · 第 {week} 教学周"
+        return line, {"id": self.workspace.semester_id, "active": active,
+                      "teaching_week": week}
+
+    def _health_status(self) -> tuple[str, dict[str, Any]]:
+        """系统健康聚合：与 ``/api/v1/health`` 同一实现，列出异常探针。"""
+        try:
+            payload = collect_health(self.workspace, self.registry,
+                                     now=self.now_provider())
+        except Exception as exc:  # noqa: BLE001 - 健康探测失败不影响状态输出
+            return "健康：未知（聚合失败）", {
+                "status": "unknown", "healthy": 0, "total": 0,
+                "issues": [], "error": f"{type(exc).__name__}: {exc}"[:200]}
+        labels = {"degraded": "需关注", "error": "异常", "stale": "未上报"}
+        issues = []
+        for item in payload.get("items") or []:
+            status = str(item.get("status") or "")
+            if status in labels:
+                issues.append({
+                    "id": item.get("id") or "",
+                    "label": str(item.get("label") or item.get("id") or ""),
+                    "status": status,
+                })
+        healthy = int(payload.get("healthy") or 0)
+        total = int(payload.get("total") or 0)
+        line = f"健康：{healthy}/{total} 正常"
+        if issues:
+            names = "、".join(
+                f"{item['label']}（{labels[item['status']]}）"
+                for item in issues[:6])
+            line += f"；待关注：{names}"
+            if len(issues) > 6:
+                line += f" 等 {len(issues)} 项"
+        return line, {
+            "status": payload.get("status") or "",
+            "label": payload.get("label") or "",
+            "healthy": healthy, "total": total,
+            "issues": issues[:20],
+        }
+
     def _status_base(self) -> tuple[bool, str, dict[str, Any], None]:
         now = self.now_provider()
         buckets = bucketize(self.workspace.root / "ddls.json", now)
@@ -462,6 +523,8 @@ class CommandRouter:
             "name": binding.display_name or binding.course_slug,
             "category": binding.category or "",
         } for binding in self.workspace.courses]
+        semester_line, semester_info = self._semester_status()
+        health_line, health_info = self._health_status()
         result = {
             "spaces": spaces,
             "ddls": {
@@ -471,6 +534,8 @@ class CommandRouter:
             },
             "events": events_count,
             "notify": notify,
+            "semester": semester_info,
+            "health": health_info,
         }
         message = "\n".join([
             "FolioForge 状态",
@@ -479,6 +544,8 @@ class CommandRouter:
             f"{len(buckets['within_24h'])} / 7 天内 {len(buckets['within_7d'])}",
             f"- 通知队列：待发 {notify['queued']} / 待确认 {notify['pending']}",
             f"- 监控事件：{events_count} 条",
+            f"- {semester_line}",
+            f"- {health_line}",
         ])
         return True, message, result, None
 
@@ -513,6 +580,8 @@ class CommandRouter:
             "pending": sum(1 for item in queue if item.get("status") == "pending"),
             "sent": sum(1 for item in queue if item.get("status") == "sent"),
         }
+        semester_line, semester_info = self._semester_status()
+        health_line, health_info = self._health_status()
         result = {
             "courses": courses,
             "bricks": totals,
@@ -523,6 +592,8 @@ class CommandRouter:
             },
             "events": events_count,
             "notify": notify,
+            "semester": semester_info,
+            "health": health_info,
         }
         message = "\n".join([
             "FolioForge 状态",
@@ -533,6 +604,8 @@ class CommandRouter:
             f"{len(buckets['within_24h'])} / 7 天内 {len(buckets['within_7d'])}",
             f"- 通知队列：待发 {notify['queued']} / 待确认 {notify['pending']}",
             f"- 监控事件：{events_count} 条",
+            f"- {semester_line}",
+            f"- {health_line}",
         ])
         return True, message, result, None
 
@@ -763,6 +836,7 @@ class CommandRouter:
             repeat=str(args.get("repeat") or ""),
             semester=self.workspace.semester_id,
             source_label=str(args.get("source_label") or "gateway"))
+        self._notify("ddl.added", item)
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {item['due']}", {
             "item": item}, None
 
@@ -776,6 +850,7 @@ class CommandRouter:
         if not fields:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
         item = update_ddl(self.workspace.root / "ddls.json", ddl_id, **fields)
+        self._notify("ddl.updated", item)
         return True, f"已更新 DDL #{item['id']}", {"item": item}, None
 
     def _ddl_complete(self, args: dict[str, Any]
@@ -783,14 +858,26 @@ class CommandRouter:
         item = complete_ddl(
             self.workspace.root / "ddls.json", args.get("id"),
             by=str(args.get("by") or "gateway"), now=self.now_provider())
+        self._notify("ddl.completed", item)
         return True, (f"已完成 DDL #{item['id']}：{item['title']}"
                       f"（{item['completed_at']}）"), {"item": item}, None
 
     def _ddl_delete(self, args: dict[str, Any]
                     ) -> tuple[bool, str, dict[str, Any], None]:
         item = delete_ddl(self.workspace.root / "ddls.json", args.get("id"))
+        self._notify("ddl.deleted", item)
         return True, f"已删除 DDL #{item['id']}：{item['title']}", {
             "item": item}, None
+
+    def _notify(self, event: str, item: dict[str, Any]) -> None:
+        """向已启用插件广播 DDL 变更（日历同步等），失败不影响写入。"""
+        try:
+            self.registry.notify_event(event, {
+                "id": item.get("id"), "title": item.get("title"),
+                "due": item.get("due"), "course": item.get("course"),
+            })
+        except Exception:  # noqa: BLE001 - 广播失败不得回滚 DDL
+            pass
 
     def _queue_notify(self, args: dict[str, Any]
                       ) -> tuple[bool, str, dict[str, Any], None]:

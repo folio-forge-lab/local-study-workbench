@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from _demo_support import copy_demo, load_json  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import CommandRouter, create_server  # noqa: E402
+from src.plugins.health import register_external_probes  # noqa: E402
 from src.web import data as web_data  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))
@@ -75,6 +76,38 @@ class RouterTests(unittest.TestCase):
         today = self.handle("/today")
         self.assertTrue(today["ok"])
         self.assertEqual(len(today["result"]["courses"]), 2)
+
+    def test_status_semester_week_and_health_aggregate(self) -> None:
+        self.workspace.register_semester(
+            "2026-fall", display_name="2026 秋季学期",
+            start_date="2026-09-07")
+        self.workspace.set_active_semester("2026-fall")
+        register_external_probes(self.wb, [{
+            "probe_id": "demo.connector",
+            "label": "示例连接器",
+            "status": "degraded",
+            "summary": "演示用的降级探针",
+        }], now=self.clock.moment)
+        router = CommandRouter(Workspace.open(self.wb), llm=None,
+                               now_provider=self.clock)
+        status = router.handle({"text": "/status"})
+        self.assertTrue(status["ok"])
+        # 2026-09-07 起第 14 教学周（2026-12-11）
+        self.assertIn("学期：2026-fall · 第 14 教学周", status["message"])
+        self.assertIn("健康：", status["message"])
+        self.assertIn("示例连接器（需关注）", status["message"])
+        self.assertEqual(status["result"]["semester"]["teaching_week"], 14)
+        self.assertEqual(status["result"]["semester"]["active"], "2026-fall")
+        self.assertGreaterEqual(status["result"]["health"]["total"], 4)
+        issues = {item["id"] for item in status["result"]["health"]["issues"]}
+        self.assertIn("demo.connector", issues)
+
+    def test_status_without_start_date_only_shows_semester(self) -> None:
+        status = self.handle("/status")
+        self.assertIn("学期：2026-fall", status["message"])
+        self.assertNotIn("教学周", status["message"])
+        self.assertIsNone(status["result"]["semester"]["teaching_week"])
+        self.assertIn("健康：", status["message"])
 
     def test_brick_search_detail_and_mark(self) -> None:
         hits = self.handle("/brick 极限")

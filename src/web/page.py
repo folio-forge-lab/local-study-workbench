@@ -478,6 +478,87 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .heat-detail{max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px;
   padding:7px 9px;background:#fcfdff}
 .heat-detail.collapsed{display:none}
+
+/* ---------- 课程胶囊 / 批次加载 / 冲刺卡片 ---------- */
+.pill-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 12px}
+.pill{border:1px solid var(--line);background:#fff;color:var(--text);cursor:pointer;
+  display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:6px 12px;
+  border-radius:var(--radius-pill);font-size:12.5px;font-weight:600;
+  transition:all .15s ease;max-width:100%}
+.pill:hover{background:var(--soft);border-color:var(--line-2)}
+.pill.active{background:var(--blue);border-color:var(--blue);color:#fff}
+.pill-counts{display:inline-flex;gap:4px}
+.pill-counts i{font-style:normal;font-size:11px;line-height:1.7;padding:0 6px;
+  border-radius:var(--radius-pill);background:rgba(200,58,50,.12);color:var(--red)}
+.pill-counts i.p-amber{background:rgba(161,98,7,.14);color:var(--amber)}
+.pill.active .pill-counts i{background:rgba(255,255,255,.22);color:#fff}
+.distbar{display:flex;height:9px;border-radius:6px;overflow:hidden;background:var(--soft);margin:7px 0 4px}
+.distbar i{display:block;height:100%;min-width:0}
+.distbar i.red{background:var(--red)}.distbar i.amber{background:#d97706}
+.distbar i.green{background:var(--green)}.distbar i.gray{background:#cbd5e1}
+.sprint-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:2px 0 4px}
+.sprint-card{border:1px solid var(--line);border-radius:12px;padding:11px 12px;
+  margin:9px 0;background:#fcfdff}
+.sprint-card .sp-ttl{font-weight:650;font-size:13px}
+.sprint-card .sprint-body{max-height:6.2em;overflow:hidden;position:relative;
+  margin:6px 0 2px;transition:max-height .15s ease}
+.sprint-card .sprint-body.open{max-height:none}
+.sprint-card .sprint-body:not(.open)::after{content:"";position:absolute;left:0;right:0;
+  bottom:0;height:1.6em;background:linear-gradient(transparent,#fcfdff)}
+.course-summary .scc-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.course-summary .scc-hd .btn{margin-left:auto}
+.batch-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 2px}
+.page-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.md-inline{display:inline}
+.question-stem{margin:6px 0 2px;padding:8px 10px;background:var(--soft);border-radius:9px}
+.exam-hint{margin-top:6px}
+.exam-hint:empty{display:none}
+.exam-answer{margin-top:8px;padding:9px 11px;border:1px dashed var(--green-line);
+  border-radius:9px;background:var(--green-bg)}
+
+/* ---------- 下拉菜单（更多操作） ---------- */
+.menu{position:relative;display:inline-block}
+.menu-list{position:absolute;right:0;top:calc(100% + 6px);min-width:200px;background:#fff;
+  border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lg);
+  padding:6px;display:none;z-index:36}
+.menu.open .menu-list{display:block}
+.menu-item{display:flex;width:100%;align-items:center;gap:8px;border:0;background:transparent;
+  padding:8px 10px;border-radius:8px;font-size:12.5px;color:var(--text);cursor:pointer;
+  text-align:left;white-space:nowrap}
+.menu-item:hover{background:var(--soft);text-decoration:none}
+.menu-sep{height:1px;background:var(--line);margin:4px 6px}
+
+/* ---------- 同步状态卡片 / 监控事件 ---------- */
+.sync-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+  gap:8px;margin:8px 0}
+.sync-card{border:1px solid var(--line);border-radius:10px;background:#fcfdff;
+  padding:9px 10px;min-width:0}
+.sync-card-hd{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sync-card-sum{font-size:12px;color:var(--text);margin-top:5px;word-break:break-word}
+.sync-card .sync-high{font-size:11.5px;color:var(--muted);margin-top:3px}
+.sync-watch{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 12px;align-items:center}
+.event-new .title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.event-list-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 6px}
+.event-list-head h3{margin:0}
+
+/* ---------- Calendar Sync 配置面板 ---------- */
+.cal-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+  gap:8px;margin:4px 0}
+.cal-status-card{border:1px solid var(--line);border-radius:10px;padding:9px 10px;
+  background:#fcfdff}
+.cal-status-card b{display:block;font-size:12.5px;margin-bottom:4px}
+.cal-section{border-top:1px dashed var(--line);padding:10px 0}
+.cal-section:first-child{border-top:0}
+.cal-section b{font-size:13px}
+.cal-link-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.cal-link{flex:1;min-width:200px;font-size:11.5px;background:var(--soft);
+  border-radius:7px;padding:5px 8px;word-break:break-all}
+.cal-form{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.cal-form section{border:1px solid var(--line);border-radius:12px;padding:12px;background:#fcfdff}
+.cal-form h3{font-size:13px;margin-bottom:8px}
+.cal-steps{margin:4px 0;padding-left:20px;font-size:12.5px;line-height:1.7}
+@media(max-width:960px){.cal-form{grid-template-columns:1fr}}
+
 .space-card>summary.space-hd{list-style:none;cursor:pointer}
 .space-card>summary.space-hd::-webkit-details-marker{display:none}
 .space-card>summary.space-hd::before{content:"▸";color:var(--faint);font-size:12px;
@@ -644,11 +725,19 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
         <div><h2>事务与监控</h2>
           <p class="sub">DDL 与周期性琐事、晨间简报、通知队列与外部同步摘要都在这里。</p></div>
         <div class="actions">
-          <a class="btn ghost" href="/api/calendar.ics" download="calendar.ics">导出 .ics</a>
-          <button class="btn ghost" id="watch-run">预览监控结果</button>
-          <button class="btn ghost" id="notify-preview">预览待发通知</button>
-          <button class="btn ghost" id="brief-build">生成今日简报</button>
-          <button class="btn primary small" data-empty="ddl">添加待办</button>
+          <span id="affairs-shortcuts"></span>
+          <div class="menu" id="affairs-more">
+            <button class="btn ghost" id="affairs-more-toggle"
+              aria-haspopup="true" aria-expanded="false">更多操作 ▾</button>
+            <div class="menu-list" id="affairs-more-list" role="menu">
+              <a class="menu-item" role="menuitem" href="/api/calendar.ics"
+                download="calendar.ics">导出 .ics</a>
+              <button class="menu-item" role="menuitem" id="watch-run">预览监控结果</button>
+              <button class="menu-item" role="menuitem" id="notify-preview">预览待发通知</button>
+              <button class="menu-item" role="menuitem" id="brief-build">生成今日简报</button>
+            </div>
+          </div>
+          <button class="btn primary small" data-empty="ddl">+ 添加待办</button>
         </div>
       </div>
       <div id="affairs-body"></div>
@@ -761,6 +850,80 @@ function badge(cls,text){return `<span class="badge ${cls}">${esc(text)}</span>`
 function spaceCategoryBadge(space){
   const item = SPACE_CAT_BADGE[space.category] || ["slate", space.category_label || "通用"];
   return badge(item[0], space.category_label || item[1]);
+}
+
+/* ---------- 通用：时间戳 / 下拉菜单 / 插件设置 ---------- */
+function pad2(n){ return String(n).padStart(2,"0"); }
+function fmtWhen(value){
+  const text = String(value == null ? "" : value).trim();
+  if(!text) return "";
+  const m = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if(m) return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+  return text;
+}
+function whenHtml(value, cls){
+  const full = String(value == null ? "" : value).trim();
+  return `<span class="${cls||"meta"}" title="${esc(full)}">${esc(fmtWhen(full))}</span>`;
+}
+function closeAffairsMenu(){
+  const menu = $("#affairs-more");
+  if(!menu) return;
+  menu.classList.remove("open");
+  const toggle = $("#affairs-more-toggle");
+  if(toggle) toggle.setAttribute("aria-expanded", "false");
+}
+if($("#affairs-more-toggle")){
+  $("#affairs-more-toggle").onclick = event=>{
+    event.stopPropagation();
+    const menu = $("#affairs-more");
+    const open = menu.classList.toggle("open");
+    $("#affairs-more-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  $$("#affairs-more-list .menu-item").forEach(el=>{
+    el.addEventListener("click", closeAffairsMenu);
+  });
+  document.addEventListener("click", event=>{
+    if(!event.target.closest("#affairs-more")) closeAffairsMenu();
+  });
+}
+
+const SETTINGS_RENDERERS = {};
+const SETTINGS_SCRIPTS = {};
+function registerSettings(pluginId, render){ SETTINGS_RENDERERS[pluginId] = render; }
+async function openPluginSettings(pluginId){
+  const plugin = (PLUGIN_META.plugins || []).find(item=>item.id === pluginId);
+  const settings = plugin && plugin.settings;
+  if(!plugin || !settings || !settings.render){
+    toast("该插件没有配置面板；请先启用插件。");
+    return;
+  }
+  try{
+    if(!SETTINGS_SCRIPTS[pluginId]){
+      SETTINGS_SCRIPTS[pluginId] = loadScript(
+        "/plugin-assets/" + pluginId + "/" + settings.render);
+    }
+    await SETTINGS_SCRIPTS[pluginId];
+    const render = SETTINGS_RENDERERS[pluginId];
+    if(!render){ toast("配置面板没有注册渲染函数"); return; }
+    await render(plugin);
+  }catch(err){ toast("打开配置失败：" + err.message); }
+}
+function renderAffairsShortcuts(){
+  const box = $("#affairs-shortcuts");
+  if(!box) return;
+  const rows = [];
+  (PLUGIN_META.plugins || []).forEach(plugin=>{
+    if(!plugin.enabled) return;
+    (plugin.shortcuts || []).forEach(shortcut=>{
+      if((shortcut.surface || "affairs") !== "affairs") return;
+      rows.push({plugin, shortcut});
+    });
+  });
+  box.innerHTML = rows.map(row=>`<button class="btn ghost small"
+    data-plugin-settings="${esc(row.plugin.id)}">${esc(row.shortcut.label || "插件配置")}</button>`).join("");
+  box.querySelectorAll("[data-plugin-settings]").forEach(btn=>{
+    btn.onclick = ()=>openPluginSettings(btn.dataset.pluginSettings);
+  });
 }
 
 /* ---------- 学期切换 / 教学周 ---------- */
@@ -1230,6 +1393,7 @@ async function refreshPlugins(probe, rebuild){
   const data = await api("/api/plugins" + (probe ? "" : "?probe=0"));
   PLUGIN_META = data;
   if(rebuild) rebuildNav();
+  renderAffairsShortcuts();
   return data;
 }
 function loadScript(src){
@@ -1300,6 +1464,8 @@ function renderInstalledTab(body, data){
         ${plugin.error?`<div class="meta" style="color:var(--red)">${esc(plugin.error)}</div>`:""}
       </div>
       <div class="actions">
+        ${plugin.enabled && plugin.settings && plugin.settings.render
+          ? `<button class="btn small" data-plugin-settings="${esc(plugin.id)}">配置</button>` : ""}
         ${plugin.broken?"":`<button class="btn ${plugin.enabled?"":"primary"} small"
           data-plugin-toggle="${esc(plugin.id)}">${plugin.enabled?"停用":"启用"}</button>`}
         <button class="btn ghost small" data-plugin-uninstall="${esc(plugin.id)}">卸载</button>
@@ -1326,6 +1492,9 @@ function renderInstalledTab(body, data){
   });
   body.querySelectorAll("[data-plugin-uninstall]").forEach(btn=>{
     btn.onclick = ()=>uninstallPlugin(btn.dataset.pluginUninstall, btn);
+  });
+  body.querySelectorAll("[data-plugin-settings]").forEach(btn=>{
+    btn.onclick = ()=>openPluginSettings(btn.dataset.pluginSettings);
   });
   const studioBtn = body.querySelector("[data-studio-open]");
   if(studioBtn) studioBtn.onclick = ()=>openStudio(studioBtn);
@@ -1801,6 +1970,24 @@ function mdToHtml(src){
       const buf=[]; i++;
       while(i<lines.length && !/^\s*```/.test(lines[i])){buf.push(lines[i]); i++;}
       i++; out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue;
+    }
+    if(/^\s*\$\$/.test(line)){
+      const first = line.replace(/^\s*\$\$/, "");
+      if(first.includes("$$")){
+        out.push(`<div class="math-block">$$\n${esc(first.split("$$")[0])}\n$$</div>`);
+        i++; continue;
+      }
+      const buf = [first];
+      i++;
+      while(i < lines.length){
+        if(lines[i].includes("$$")){
+          buf.push(lines[i].split("$$")[0]);
+          i++; break;
+        }
+        buf.push(lines[i]); i++;
+      }
+      out.push(`<div class="math-block">$$\n${esc(buf.join("\n"))}\n$$</div>`);
+      continue;
     }
     if(!line.trim()){ i++; continue; }
     if(rawTag(line)){ out.push(unescapeTags(esc(line))); i++; continue; }
@@ -2318,36 +2505,55 @@ async function loadAffairs(){
                 ${item.last_error?`\n错误：${esc(item.last_error)}`:""}</div>
             </details>`).join("")||`<div class="empty">队列为空。</div>`}
           <h3>外部采集 / 同步摘要</h3>
-          <div class="meta">标准 Schema：外部脚本或插件向 <code>state/sync_status.json</code> 上报；宿主不绑定任何私有协议。</div>
-          ${(sync.entries||[]).map(entry=>`
-            <div class="sync-entry">
-              <div>${badge(entry.status==="ok"?"green":entry.status==="error"?"red":"amber", entry.source)}
-                <span class="meta">${esc(entry.last_run_at||"")}</span></div>
-              <div class="meta">${esc(entry.summary||"")}
-                ${entry.items_found?` · 新增 ${entry.items_found}`:""}</div>
-              ${(entry.highlights||[]).map(text=>`<div class="meta">· ${esc(text)}</div>`).join("")}
-            </div>`).join("")||`<div class="empty">${esc(sync.hint||"暂无外部同步摘要。")}</div>`}
-          <div class="meta">网页监控：${sync.watch.enabled?"已启用":"未启用"} ·
-            ${sync.watch.targets} 条规则 · 最近事件 ${sync.watch.recent_events} 条</div>
-          <h3>最新监控事件（${data.events.length}）</h3>
-          ${data.events.map(e=>`<div class="item"><div class="title">${esc(e.title)}</div>
-            <div class="meta">${esc(e.target)} · ${esc(e.detected_at)}
+          <div class="meta">汇总外部连接器与内置监控源的最近同步状态与通知事件。</div>
+          <div class="sync-cards">
+            ${(sync.entries||[]).map(entry=>`
+              <div class="sync-card">
+                <div class="sync-card-hd">
+                  ${badge(entry.status==="ok"?"green":entry.status==="error"?"red":"amber", entry.source)}
+                  ${whenHtml(entry.last_run_at)}
+                  ${entry.items_found?badge("blue","新增 "+entry.items_found):""}
+                </div>
+                <div class="sync-card-sum">${esc(entry.summary||"")}</div>
+                ${(entry.highlights||[]).map(text=>`<div class="sync-high">· ${esc(text)}</div>`).join("")}
+              </div>`).join("")||`<div class="empty">${esc(sync.hint||"暂无外部同步摘要。")}</div>`}
+          </div>
+          <div class="sync-watch">
+            ${badge(sync.watch.enabled?"green":"slate", sync.watch.enabled?"网页监控已启用":"网页监控未启用")}
+            <span class="meta">${sync.watch.targets} 条规则 · 最近事件 ${sync.watch.recent_events} 条</span>
+          </div>
+          <div class="event-list-head">
+            <h3>最新监控事件（${data.events.length}）</h3>
+            ${(data.events_new||0)
+              ? `<button class="btn ghost small" id="events-read">标记已读（${data.events_new}）</button>`
+              : ""}
+          </div>
+          ${data.events.map(e=>`<div class="item ${e.is_new?"event-new":""}">
+            <div class="title">${esc(e.title)} ${e.is_new?badge("red","NEW"):""}</div>
+            <div class="meta">${esc(e.target)} · ${whenHtml(e.detected_at)}
               ${e.due? " · 截止 "+esc(e.due):""} · ${badge("slate",e.status)}</div>
             ${e.url? `<div class="meta"><a href="${esc(e.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
             </div>`).join("")||`<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`}
           <h3>监控规则</h3>
           <div class="meta">${data.watch.enabled?"已启用":"未启用"} ·
             ${(data.watch.targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>
-          <h3>日历导出</h3>
-          <div class="meta">把未完成待办与考试日期导出为 .ics：<a href="${esc((data.calendar||{}).url||"/api/calendar.ics")}"
-            download="calendar.ics">下载 calendar.ics</a></div>
         </div>
       </div>`;
     markCompleteButtons(box, ()=>{ loadAffairs(); loadToday(); });
     box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
       btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
     });
+    const readBtn = box.querySelector("#events-read");
+    if(readBtn) readBtn.onclick = async ()=>{
+      try{
+        await api("/api/v1/affairs/events/read",
+          {method:"POST", body:JSON.stringify({all:true})});
+        toast("监控事件已标记已读");
+        loadAffairs();
+      }catch(err){ toast(err.message); }
+    };
     bindEmptyActions(box);
+    renderAffairsShortcuts();
   }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 $("#watch-run").onclick = async ()=>{
@@ -2399,10 +2605,11 @@ $("#chat-form").onsubmit = async (event)=>{
 
 /* ---------- 插件 JS 接口 ---------- */
 window.FolioForge = {
-  api, action, toast, esc, badge, renderMath, mdToHtml, fmtSize, fmtStatus,
-  STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
+  api, action, toast, esc, badge, renderMath, mdToHtml, mdInline, fmtWhen, fmtSize,
+  fmtStatus, STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
+  openPluginSettings, registerSettings,
   refreshOverview: ()=>loadToday(),
   spaces: ()=>SPACES,
   overview: ()=>LAST_OVERVIEW,

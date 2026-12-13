@@ -1,19 +1,22 @@
-/* Study Pack · 看板：两级知识砖热力图、检索、掌握度标记。 */
+/* Study Pack · 看板：两级知识砖热力图、课程胶囊联动、筛选与分页。 */
 (function(){
   const F = window.FolioForge;
+  const PAGE_SIZE = 24;
   let BOARD = {bricks: [], courses: [], heatmap: []};
-  let filter = {q: "", kind: ""};
+  let filter = {q: "", kind: "", status: "", lecture: ""};
   let heatCourse = "";
   let heatCollapsed = false;
+  let page = 1;
 
   function esc(value){ return F.esc(value); }
   function badge(cls, text){ return F.badge(cls, text); }
+  function mdInline(text){ return F.mdInline ? F.mdInline(text || "") : esc(text); }
 
   function skeleton(panel){
     panel.innerHTML = `
       <div class="card">
         <div class="card-hd"><h2>知识砖热力图</h2>
-          <span class="sub">默认按课程聚合；选择课程后展开讲次明细</span>
+          <span class="sub">默认按课程聚合；点击课程联动下方砖块面板</span>
           <div class="actions" style="margin-left:auto">
             <select id="sp-heat-course"><option value="">全部课程</option></select>
             <button class="btn ghost small" id="sp-heat-fold">收起明细</button>
@@ -22,9 +25,17 @@
         <div id="sp-heatmap"><div class="empty">加载中…</div></div>
       </div>
       <div class="card">
-        <div class="card-hd"><h2>砖块列表</h2></div>
-        <div class="toolbar">
+        <div class="card-hd"><h2>砖块列表</h2>
+          <span class="sub" id="sp-board-sub">默认按课程折叠；选中课程后可按状态与讲次筛选</span></div>
+        <div class="pill-row" id="sp-board-pills"><span class="hint">课程加载中…</span></div>
+        <div class="toolbar" id="sp-board-filters">
           <input type="search" id="sp-board-search" placeholder="搜索标题 / 考点 / brick_id">
+          <select id="sp-board-status">
+            <option value="">全部状态</option>
+            <option value="red">红</option><option value="yellow">黄</option>
+            <option value="green">绿</option><option value="unrated">未评</option>
+          </select>
+          <select id="sp-board-lecture"><option value="">全部讲次</option></select>
           <select id="sp-board-kind">
             <option value="">全部类型</option>
             <option value="definition">定义</option><option value="theorem">定理</option>
@@ -36,16 +47,26 @@
       </div>`;
     panel.querySelector("#sp-board-search").oninput = ()=>{
       filter.q = panel.querySelector("#sp-board-search").value.trim().toLowerCase();
+      page = 1;
       renderList(panel);
     };
     panel.querySelector("#sp-board-kind").onchange = ()=>{
       filter.kind = panel.querySelector("#sp-board-kind").value;
+      page = 1;
+      renderList(panel);
+    };
+    panel.querySelector("#sp-board-status").onchange = ()=>{
+      filter.status = panel.querySelector("#sp-board-status").value;
+      page = 1;
+      renderList(panel);
+    };
+    panel.querySelector("#sp-board-lecture").onchange = ()=>{
+      filter.lecture = panel.querySelector("#sp-board-lecture").value;
+      page = 1;
       renderList(panel);
     };
     panel.querySelector("#sp-heat-course").onchange = event=>{
-      heatCourse = event.target.value;
-      heatCollapsed = false;
-      renderHeat(panel);
+      setCourse(panel, event.target.value);
     };
     panel.querySelector("#sp-heat-fold").onclick = ()=>{
       heatCollapsed = !heatCollapsed;
@@ -82,22 +103,31 @@
       const entry = byCourse[slug];
       entry.lectures.push(row);
       ["red", "yellow", "green", "unrated"].forEach(key=>{
-        entry.counts[key] += Number((row.counts||{})[key] || 0);
+        entry.counts[key] += Number((row.counts || {})[key] || 0);
       });
     });
     Object.values(byCourse).forEach(entry=>{
-      entry.lectures.sort((a,b)=>String(a.date||"").localeCompare(String(b.date||""))
-        || String(a.lecture_stem||"").localeCompare(String(b.lecture_stem||"")));
-      entry.total = ["red","yellow","green","unrated"]
-        .reduce((sum,key)=>sum+entry.counts[key], 0);
+      entry.lectures.sort((a,b)=>String(a.date || "").localeCompare(String(b.date || ""))
+        || String(a.lecture_stem || "").localeCompare(String(b.lecture_stem || "")));
+      entry.total = ["red", "yellow", "green", "unrated"]
+        .reduce((sum,key)=>sum + entry.counts[key], 0);
     });
     return byCourse;
   }
 
   function cells(counts){
-    return ["red","yellow","green","unrated"].map(key=>`
-      <div class="heat-cell ${key==='yellow'?'amber':key}" title="${key}">
-        ${counts[key]||0}</div>`).join("");
+    return ["red", "yellow", "green", "unrated"].map(key=>`
+      <div class="heat-cell ${key === "yellow" ? "amber" : key}" title="${key}">
+        ${counts[key] || 0}</div>`).join("");
+  }
+
+  function setCourse(panel, slug){
+    heatCourse = slug || "";
+    heatCollapsed = false;
+    page = 1;
+    filter.lecture = "";
+    renderHeat(panel);
+    renderList(panel);
   }
 
   function renderHeat(panel){
@@ -106,12 +136,13 @@
     const fold = panel.querySelector("#sp-heat-fold");
     if(!(BOARD.courses || []).length){
       box.innerHTML = `<div class="empty">还没有空间。先到「空间与资料」新建空间或加载演示数据。
-        <div class="empty-actions">${F.emptyButton("spaces","去空间")}</div></div>`;
-      F.bindEmptyActions(box); return;
+        <div class="empty-actions">${F.emptyButton("spaces", "去空间")}</div></div>`;
+      F.bindEmptyActions(box);
+      return;
     }
     if(!(BOARD.heatmap || []).length){
       box.innerHTML = `<div class="empty">这些空间还没有知识砖。把讲义放进空间或打开 Note Studio 生成笔记，然后点「生成知识砖」。
-        <div class="empty-actions">${F.emptyButton("spaces","去导入资料")}</div></div>`;
+        <div class="empty-actions">${F.emptyButton("spaces", "去导入资料")}</div></div>`;
       F.bindEmptyActions(box);
       select.innerHTML = `<option value="">全部课程</option>`;
       return;
@@ -122,7 +153,7 @@
     if(!names.some(row=>row.slug === heatCourse)) heatCourse = "";
     select.innerHTML = `<option value="">全部课程</option>` +
       names.map(row=>`<option value="${esc(row.slug)}"
-        ${row.slug===heatCourse?"selected":""}>${esc(row.name)}</option>`).join("");
+        ${row.slug === heatCourse ? "selected" : ""}>${esc(row.name)}</option>`).join("");
     fold.style.display = heatCourse ? "" : "none";
     fold.textContent = heatCollapsed ? "展开明细" : "收起明细";
 
@@ -140,11 +171,7 @@
           </div>`).join("")}
       </div>`;
       box.querySelectorAll("[data-heat-course]").forEach(el=>{
-        el.onclick = ()=>{
-          heatCourse = el.dataset.heatCourse;
-          heatCollapsed = false;
-          renderHeat(panel);
-        };
+        el.onclick = ()=>setCourse(panel, el.dataset.heatCourse);
       });
       return;
     }
@@ -159,26 +186,57 @@
           绿 ${course ? course.counts.green : 0} / 未评 ${course ? course.counts.unrated : 0}</span>
         <button class="btn ghost small" id="sp-heat-back">返回课程总览</button>
       </div>
-      <div class="heat-detail ${heatCollapsed?"collapsed":""}" id="sp-heat-detail">
+      <div class="heat-detail ${heatCollapsed ? "collapsed" : ""}" id="sp-heat-detail">
         ${detail.map(row=>`
           <div class="heat-row"><div class="heat-label" title="${esc(row.title)}">
             ${esc(row.date)} · ${esc(row.title)}</div>
-            ${cells(row.counts||zeroCounts())}
+            ${cells(row.counts || zeroCounts())}
           </div>`).join("") || `<div class="empty">该课程还没有讲次级统计。</div>`}
       </div>`;
     const back = box.querySelector("#sp-heat-back");
-    if(back) back.onclick = ()=>{ heatCourse = ""; heatCollapsed = false; renderHeat(panel); };
+    if(back) back.onclick = ()=>setCourse(panel, "");
   }
 
-  function markButtons(course, brickId){
-    return `<div class="actions">
-      <button class="btn small" data-mark="red" data-course="${esc(course)}"
+  function renderPills(panel){
+    const box = panel.querySelector("#sp-board-pills");
+    if(!box) return;
+    const courses = BOARD.courses || [];
+    const rows = [{slug: "", name: "全部课程"}].concat(
+      courses.map(course=>({slug: course.slug, name: course.name})));
+    box.innerHTML = rows.map(row=>`
+      <button class="pill ${heatCourse === row.slug ? "active" : ""}"
+        data-board-pill="${esc(row.slug)}">${esc(row.name)}</button>`).join("");
+    box.querySelectorAll("[data-board-pill]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(btn.dataset.boardPill === heatCourse) return;
+        setCourse(panel, btn.dataset.boardPill);
+      };
+    });
+  }
+
+  function renderLectureOptions(panel){
+    const select = panel.querySelector("#sp-board-lecture");
+    if(!select) return;
+    const lectures = (BOARD.heatmap || [])
+      .filter(row=>row.course === heatCourse);
+    if(!heatCourse){
+      select.disabled = true;
+      select.innerHTML = `<option value="">全部讲次（选课程后可用）</option>`;
+      return;
+    }
+    select.disabled = false;
+    select.innerHTML = `<option value="">全部讲次</option>` +
+      lectures.map(row=>`<option value="${esc(row.lecture_stem)}"
+        ${filter.lecture === row.lecture_stem ? "selected" : ""}>${esc(row.date || "")} · ${esc(row.title || row.lecture_stem)}</option>`).join("");
+  }
+
+  function markButtonList(course, brickId){
+    return `<button class="btn small" data-mark="red" data-course="${esc(course)}"
         data-brick="${esc(brickId)}" style="color:var(--red)">红</button>
       <button class="btn small" data-mark="yellow" data-course="${esc(course)}"
         data-brick="${esc(brickId)}" style="color:var(--amber)">黄</button>
       <button class="btn small" data-mark="green" data-course="${esc(course)}"
-        data-brick="${esc(brickId)}" style="color:var(--green)">绿</button>
-    </div>`;
+        data-brick="${esc(brickId)}" style="color:var(--green)">绿</button>`;
   }
 
   function bindMarks(root, after){
@@ -194,30 +252,92 @@
     });
   }
 
-  function renderList(panel){
-    const box = panel.querySelector("#sp-board-list");
-    const bricks = (BOARD.bricks || []).filter(brick=>{
-      if(heatCourse && brick.course !== heatCourse) return false;
-      if(filter.kind && brick.kind !== filter.kind) return false;
-      if(!filter.q) return true;
-      return [brick.title, brick.brick_id, brick.section,
-        (brick.kp_hints||[]).join(" ")]
-        .join(" ").toLowerCase().includes(filter.q);
+  function brickMatches(brick){
+    if(heatCourse && brick.course !== heatCourse) return false;
+    if(filter.status && (brick.status || "unrated") !== filter.status) return false;
+    if(filter.lecture && String(brick.lecture_stem || "") !== filter.lecture) return false;
+    if(filter.kind && brick.kind !== filter.kind) return false;
+    if(!filter.q) return true;
+    return [brick.title, brick.brick_id, brick.section,
+      (brick.kp_hints || []).join(" ")]
+      .join(" ").toLowerCase().includes(filter.q);
+  }
+
+  function renderCourseSummaries(panel, box){
+    const courses = BOARD.courses || [];
+    const summary = aggregate();
+    box.innerHTML = courses.map(course=>{
+      const entry = summary[course.slug] || {counts: zeroCounts(), lectures: []};
+      const counts = entry.counts;
+      const total = ["red", "yellow", "green", "unrated"]
+        .reduce((sum,key)=>sum + counts[key], 0);
+      return `<div class="sprint-card course-summary">
+        <div class="scc-hd"><b>${esc(course.name)}</b>
+          <span class="meta">${total} 块 · ${entry.lectures.length} 讲 ·
+            红 ${counts.red} / 黄 ${counts.yellow} / 绿 ${counts.green} / 未评 ${counts.unrated}</span>
+          <button class="btn small" data-board-focus="${esc(course.slug)}">查看砖块</button></div>
+        <div class="distbar">${["red", "yellow", "green", "unrated"].map((key, index)=>{
+          const cls = ["red", "amber", "green", "gray"][index];
+          const width = total ? (counts[key] / total * 100).toFixed(2) : 0;
+          return `<i class="${cls}" style="width:${width}%"></i>`;
+        }).join("")}</div>
+      </div>`;
+    }).join("") || `<div class="empty">还没有知识砖。先导入资料，或点「生成知识砖」。</div>`;
+    box.querySelectorAll("[data-board-focus]").forEach(btn=>{
+      btn.onclick = ()=>setCourse(panel, btn.dataset.boardFocus);
     });
-    box.innerHTML = bricks.map((brick, index)=>{
+  }
+
+  function renderList(panel){
+    renderPills(panel);
+    renderLectureOptions(panel);
+    const box = panel.querySelector("#sp-board-list");
+    const sub = panel.querySelector("#sp-board-sub");
+    if(!(BOARD.courses || []).length){
+      box.innerHTML = `<div class="empty">还没有空间。先到「空间与资料」新建空间或加载演示数据。</div>`;
+      return;
+    }
+    const filtering = Boolean(filter.q || filter.kind || filter.status || filter.lecture);
+    if(!heatCourse && !filtering){
+      if(sub) sub.textContent = "默认按课程折叠；选中课程后可按状态与讲次筛选";
+      renderCourseSummaries(panel, box);
+      return;
+    }
+    const bricks = (BOARD.bricks || []).filter(brickMatches);
+    const totalPages = Math.max(1, Math.ceil(bricks.length / PAGE_SIZE));
+    page = Math.min(Math.max(1, page), totalPages);
+    const start = (page - 1) * PAGE_SIZE;
+    const shown = bricks.slice(start, start + PAGE_SIZE);
+    if(sub) sub.textContent = heatCourse
+      ? `当前课程 ${bricks.length} 块 · 每页 ${PAGE_SIZE} 条`
+      : `全部课程筛选结果 ${bricks.length} 块 · 每页 ${PAGE_SIZE} 条`;
+    box.innerHTML = shown.map((brick, index)=>{
       const kb = F.KIND_BADGE[brick.kind] || ["slate", brick.kind_label || "砖块"];
-      return `<div class="item"><div class="title">${esc(brick.title)}
-        ${badge(F.STATUS_CLS(brick.status), F.fmtStatus(brick.status))} ${badge(kb[0],kb[1])}</div>
+      return `<div class="item"><div class="title">${mdInline(brick.title)}
+        ${badge(F.STATUS_CLS(brick.status), F.fmtStatus(brick.status))} ${badge(kb[0], kb[1])}</div>
         <div class="meta">${esc(brick.course_name)} · ${esc(brick.lecture_stem)} ·
           ${esc(brick.section || "")} · ${esc(brick.brick_id)}</div>
         <div class="actions">
           <button class="btn small" data-open="${index}">展开</button>
           <button class="btn small" data-lecture="${esc(brick.course)}|${esc(brick.lecture_stem)}">笔记预览</button>
         </div></div>`;
-    }).join("") || `<div class="empty">${(BOARD.bricks||[]).length
+    }).join("") || `<div class="empty">${(BOARD.bricks || []).length
       ? "没有匹配砖块" : "还没有知识砖。先导入资料，或点「生成知识砖」。"}</div>`;
+    if(shown.length) F.renderMath(box);
+    const pageBar = bricks.length > PAGE_SIZE ? `<div class="page-bar">
+      <button class="btn ghost small" data-page="prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
+      <span class="meta">第 ${page} / ${totalPages} 页</span>
+      <button class="btn ghost small" data-page="next" ${page >= totalPages ? "disabled" : ""}>下一页</button>
+    </div>` : "";
+    box.insertAdjacentHTML("beforeend", pageBar);
+    box.querySelectorAll("[data-page]").forEach(btn=>{
+      btn.onclick = ()=>{
+        page += btn.dataset.page === "next" ? 1 : -1;
+        renderList(panel);
+      };
+    });
     box.querySelectorAll("button[data-open]").forEach(btn=>{
-      btn.onclick = ()=>openBrick(panel, bricks[Number(btn.dataset.open)]);
+      btn.onclick = ()=>openBrick(panel, shown[Number(btn.dataset.open)]);
     });
     box.querySelectorAll("button[data-lecture]").forEach(btn=>{
       btn.onclick = ()=>F.openLecture(btn.dataset.lecture);
@@ -229,8 +349,8 @@
     const kb = F.KIND_BADGE[brick.kind] || ["slate", brick.kind_label || "砖块"];
     F.openDrawer(brick.title, `
       <div class="meta">${esc(brick.course_name)} · ${esc(brick.lecture_stem)} ·
-        ${esc(brick.section || "")} · ${esc(brick.brick_id)} ${badge(kb[0],kb[1])}</div>
-      <div class="actions">${markButtons(brick.course, brick.brick_id)}</div>
+        ${esc(brick.section || "")} · ${esc(brick.brick_id)} ${badge(kb[0], kb[1])}</div>
+      <div class="actions">${markButtonList(brick.course, brick.brick_id)}</div>
       <div class="md" id="sp-brick-body"></div>
       <div class="actions"><button class="btn small" id="sp-brick-lecture">笔记预览</button></div>`);
     const body = document.getElementById("sp-brick-body");
@@ -246,6 +366,9 @@
   async function load(panel){
     try{
       BOARD = await F.api("/api/board");
+      if(heatCourse && !(BOARD.courses || []).some(item=>item.slug === heatCourse)){
+        heatCourse = "";
+      }
       renderHeat(panel);
       renderList(panel);
     }catch(err){

@@ -82,7 +82,8 @@ class CatalogTests(unittest.TestCase):
     def test_official_catalog_is_consistent(self) -> None:
         catalog = load_catalog()
         ids = [entry["id"] for entry in catalog["plugins"]]
-        self.assertEqual(ids, ["study_pack", "quick_inbox", "habit_pulse"])
+        self.assertEqual(ids, ["study_pack", "quick_inbox", "habit_pulse",
+                               "calendar_sync"])
         for entry in catalog["plugins"]:
             self.assertEqual(entry["source_type"], "official")
             self.assertTrue(entry["verified"])
@@ -447,7 +448,8 @@ class SetupApiTests(unittest.TestCase):
         catalog = self._get("/api/v1/plugins/catalog")
         self.assertTrue(catalog["ok"])
         ids = [entry["id"] for entry in catalog["catalog"]["plugins"]]
-        self.assertEqual(ids, ["study_pack", "quick_inbox", "habit_pulse"])
+        self.assertEqual(ids, ["study_pack", "quick_inbox", "habit_pulse",
+                               "calendar_sync"])
         self.assertFalse(any(entry["installed"]
                              for entry in catalog["catalog"]["plugins"]))
         self.assertTrue(catalog["setup"]["wizard_required"])
@@ -521,7 +523,7 @@ class GatewayPluginApiTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 401)
         payload = self._request("/api/v1/plugins/catalog", token="api-token")
         self.assertTrue(payload["ok"])
-        self.assertEqual(len(payload["catalog"]["plugins"]), 3)
+        self.assertEqual(len(payload["catalog"]["plugins"]), 4)
 
     def test_install_and_setup_complete_over_gateway(self) -> None:
         installed = self._request("/api/v1/plugins/install", token="api-token",

@@ -183,15 +183,19 @@ class WebHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ GET 路由 ----
     def do_GET(self):
         parsed = urlsplit(self.path)
-        allowed, via_query = self._authorized(parsed)
-        if not allowed:
-            self._json({"ok": False,
-                        "error": {"code": "unauthorized",
-                                  "message": "需要 Web Token（?token= 或 "
-                                             "Authorization: Bearer）"}},
-                       status=401)
-            return
         path = parsed.path
+        allowed, via_query = self._authorized(parsed)
+        public_route = None
+        if not allowed:
+            # 插件可声明 public 路由（由插件自行校验访问令牌），如日历订阅源。
+            public_route = self._registry().find_route_entry("GET", path)
+            if public_route is None or not public_route.get("public"):
+                self._json({"ok": False,
+                            "error": {"code": "unauthorized",
+                                      "message": "需要 Web Token（?token= 或 "
+                                                 "Authorization: Bearer）"}},
+                           status=401)
+                return
         headers = self._cookie_header() if via_query else None
         if path in ("/", "/index.html"):
             self._send(PAGE.encode("utf-8"),
@@ -288,11 +292,16 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True,
                             "messages": data.load_chat(workspace.root)})
             else:
-                handler = self._registry().find_route("GET", path)
-                if handler is None:
+                route = public_route or self._registry().find_route_entry(
+                    "GET", path)
+                if route is None:
                     self._json({"ok": False, "error": "Not Found"}, status=404)
                 else:
-                    self._json(handler(workspace, None, query))
+                    result = route["handler"](workspace, None, query)
+                    if route.get("raw"):
+                        self._send_raw(result)
+                    else:
+                        self._json(result)
         except (WorkspaceError, ContractError, data.WebError, RegistryError,
                 RuntimeError, ValueError, OSError) as exc:
             self._json({"ok": False,
@@ -303,6 +312,22 @@ class WebHandler(BaseHTTPRequestHandler):
                         "error": {"code": "internal_error",
                                   "message": f"{type(exc).__name__}: {exc}"}},
                        status=500)
+
+    def _send_raw(self, spec: dict[str, Any]) -> None:
+        """插件 raw 响应：``{body, content_type, status?, headers?}``。"""
+        if not isinstance(spec, dict) or "body" not in spec:
+            self._json({"ok": False,
+                        "error": {"code": "plugin_bad_response",
+                                  "message": "raw 处理器必须返回 body"}},
+                       status=500)
+            return
+        body = str(spec.get("body") or "").encode("utf-8")
+        headers = spec.get("headers")
+        self._send(body, status=int(spec.get("status") or 200),
+                   content_type=str(spec.get("content_type")
+                                    or "text/plain; charset=utf-8"),
+                   extra_headers=dict(headers)
+                   if isinstance(headers, dict) else None)
 
     def _serve_asset(self, relative: str, base_root: Path) -> None:
         base = base_root.resolve()
@@ -484,10 +509,26 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/v1/affairs/confirm":
                 overrides = payload.get("fields")
-                self._json(data.affairs_tools.confirm_notice(
+                result = data.affairs_tools.confirm_notice(
                     workspace, str(payload.get("token") or ""),
                     overrides=overrides if isinstance(overrides, dict)
-                    else None))
+                    else None)
+                try:
+                    item = result.get("item") or {}
+                    registry.notify_event("ddl.added", {
+                        "id": item.get("id"), "title": item.get("title"),
+                        "due": item.get("due"),
+                        "source": "smart-parse"})
+                except Exception:  # noqa: BLE001 - 通知失败不影响写入
+                    pass
+                self._json(result)
+                return
+            if path == "/api/v1/affairs/events/read":
+                self._json(data.mark_events_read(
+                    workspace,
+                    ids=payload.get("ids")
+                    if isinstance(payload.get("ids"), list) else None,
+                    all_events=payload.get("all") is True))
                 return
             if path == "/api/v1/plugins/install":
                 self._json(plugin_api.install_payload(

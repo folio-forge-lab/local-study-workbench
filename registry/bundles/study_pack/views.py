@@ -54,15 +54,34 @@ def _sessions_raw(workspace: Workspace, slug: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def sprint_view(workspace: Workspace, *, now: datetime | None = None
-                ) -> dict[str, Any]:
+def sprint_view(workspace: Workspace, *, now: datetime | None = None,
+                course: str | None = None, offset: int = 0,
+                limit: int | None = None) -> dict[str, Any]:
+    """今日冲刺。
+
+    * 默认（无 ``course``）保持桥接契约：每门课 5 条，不带正文；
+    * 指定 ``course`` 时按 ``offset/limit`` 分页返回冲刺队列（含正文摘要），
+      供前端「加载下一批」增量渲染，避免数千张卡片一次性塞入 DOM。
+    """
     now = now or datetime.now()
+    paged = bool(str(course or "").strip())
+    wanted = str(course or "").strip()
+    page_limit = max(1, min(int(limit or 18), 100)) if paged else 0
+    start = max(0, int(offset or 0))
     courses = []
     for binding, course_dir in _course_rows(workspace):
-        sprint = daily_sprint(course_dir, limit=5, now=now)
+        if paged and binding.course_slug != wanted:
+            continue
+        sprint = daily_sprint(
+            course_dir,
+            limit=(start + page_limit) if paged else 5,
+            now=now, with_body=paged)
+        raw_items = sprint.get("items") or []
+        if paged:
+            raw_items = raw_items[start:start + page_limit]
         items = []
-        for item in sprint.get("items") or []:
-            items.append({
+        for item in raw_items:
+            row = {
                 "brick_id": item.get("brick_id"),
                 "title": item.get("title"),
                 "kind": item.get("kind"),
@@ -70,16 +89,33 @@ def sprint_view(workspace: Workspace, *, now: datetime | None = None
                 "status": item.get("status"),
                 "status_label": item.get("status_label"),
                 "section": item.get("section"),
+                "lecture_stem": item.get("lecture_stem"),
+                "date": item.get("date"),
+                "due_at": item.get("due_at"),
+                "wrong_count": item.get("wrong_count"),
                 "reason": item.get("reason"),
-            })
-        courses.append({
+            }
+            if paged:
+                row["body_md"] = str(item.get("body_md") or "")
+            items.append(row)
+        queue_total = int(sprint.get("queue_total") or len(items))
+        entry = {
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
             "counts": sprint.get("mastery_counts") or {},
             "items": items,
             "warning": sprint.get("warning", ""),
-        })
-    return {"ok": True, "courses": courses, "generated_at": _stamp(now)}
+            "queue_total": queue_total,
+        }
+        if paged:
+            entry["offset"] = start
+            entry["has_more"] = start + len(items) < queue_total
+        courses.append(entry)
+    result = {"ok": True, "courses": courses, "generated_at": _stamp(now)}
+    if paged:
+        result["queue"] = {"course": wanted, "offset": start,
+                           "limit": page_limit}
+    return result
 
 
 def recall_view(workspace: Workspace, *, now: datetime | None = None
@@ -112,6 +148,7 @@ def recall_view(workspace: Workspace, *, now: datetime | None = None
                 "days_left": (due_dt.date() - now.date()).days if due_dt else None,
                 "ease_factor": record.ease_factor if record else None,
                 "wrong_count": record.wrong_count if record else 0,
+                "body_md": str(brick.get("body_md") or "")[:800],
             }
             if status in ("red", "yellow") or (due_dt and due_dt <= now):
                 due.append(row)

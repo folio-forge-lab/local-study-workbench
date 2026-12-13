@@ -147,9 +147,9 @@ def _brick_rows(course_dir: Path, mastery: BrickMastery) -> list[dict[str, Any]]
     return rows
 
 
-def pick_due(rows: list[dict[str, Any]], limit: int = 12,
-             now: datetime | None = None) -> list[dict[str, Any]]:
-    """按 到期红 > 到期黄 > 未复习 pitfall/theorem > 其余未复习 抽取砖块。"""
+def due_queue(rows: list[dict[str, Any]], now: datetime | None = None, *,
+              with_body: bool = False) -> list[dict[str, Any]]:
+    """按 到期红 > 到期黄 > 未复习 pitfall/theorem > 其余未复习 的全量队列。"""
     base = _now(now)
     buckets: dict[int, list[tuple]] = {0: [], 1: [], 2: [], 3: []}
     for row in rows:
@@ -174,7 +174,7 @@ def pick_due(rows: list[dict[str, Any]], limit: int = 12,
                 continue
             seen.add(row["brick_id"])
             brick = row["brick"]
-            picked.append({
+            item = {
                 "brick_id": row["brick_id"],
                 "title": str(brick.get("title") or ""),
                 "kind": str(brick.get("kind") or ""),
@@ -188,10 +188,19 @@ def pick_due(rows: list[dict[str, Any]], limit: int = 12,
                 "interval_days": row["interval_days"],
                 "wrong_count": row["wrong_count"],
                 "reason": reasons[priority],
-            })
-            if len(picked) >= max(1, int(limit)):
-                return picked
+            }
+            if with_body:
+                item["body_md"] = str(brick.get("body_md") or "")[:1500]
+            picked.append(item)
     return picked
+
+
+def pick_due(rows: list[dict[str, Any]], limit: int = 12,
+             now: datetime | None = None, *,
+             with_body: bool = False) -> list[dict[str, Any]]:
+    """抽取队列前 ``limit`` 块砖（默认不带正文，避免桥接响应膨胀）。"""
+    queue = due_queue(rows, now, with_body=with_body)
+    return queue[:max(1, int(limit))]
 
 
 def _course_exam(course_dir: Path) -> dict[str, Any]:
@@ -210,7 +219,8 @@ def _course_exam(course_dir: Path) -> dict[str, Any]:
 
 
 def daily_sprint(course_dir: str | Path, *, limit: int = 12,
-                 now: datetime | None = None) -> dict[str, Any]:
+                 now: datetime | None = None,
+                 with_body: bool = False) -> dict[str, Any]:
     course_dir = Path(course_dir)
     mastery = load_mastery(course_dir / "mastery.json")
     exam = _course_exam(course_dir)
@@ -229,9 +239,11 @@ def daily_sprint(course_dir: str | Path, *, limit: int = 12,
             "mastery_counts": {"red": 0, "yellow": 0, "green": 0, "unrated": 0},
             "items": [],
             "counts": {"selected": 0, "due": 0},
+            "queue_total": 0,
             "warning": "还没有知识砖。先在「空间与资料」导入或生成笔记，再刷新知识砖。",
         }
-    items = pick_due(rows, limit=limit, now=now)
+    queue = due_queue(rows, now, with_body=with_body)
+    items = queue[:max(1, int(limit))]
     counts = {"red": 0, "yellow": 0, "green": 0, "unrated": 0}
     for row in rows:
         counts[row["status"] if row["status"] in counts else "unrated"] += 1
@@ -249,6 +261,7 @@ def daily_sprint(course_dir: str | Path, *, limit: int = 12,
         "counts": {"selected": len(items),
                    "due": sum(1 for row in rows
                               if row["status"] in ("red", "yellow"))},
+        "queue_total": len(queue),
     }
     return payload
 

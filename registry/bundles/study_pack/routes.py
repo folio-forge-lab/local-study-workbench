@@ -30,7 +30,19 @@ def _require_course(workspace: Workspace, args: dict[str, Any] | None):
 # ------------------------------------------------------------ GET 接口 ----
 def get_sprint(workspace: Workspace, payload: dict[str, Any] | None = None,
                query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.sprint_view(workspace)
+    course = _query_value(query, "course")
+    offset_text = _query_value(query, "offset")
+    limit_text = _query_value(query, "limit")
+    try:
+        offset = max(0, int(offset_text)) if offset_text else 0
+    except ValueError:
+        offset = 0
+    try:
+        limit = max(1, min(int(limit_text), 100)) if limit_text else None
+    except ValueError:
+        limit = None
+    return views.sprint_view(workspace, course=course or None,
+                             offset=offset, limit=limit)
 
 
 def get_recall(workspace: Workspace, payload: dict[str, Any] | None = None,

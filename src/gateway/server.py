@@ -112,6 +112,28 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_raw(self, spec: dict[str, Any]) -> None:
+        """插件 raw 响应：``{body, content_type, status?, headers?}``。"""
+        if not isinstance(spec, dict) or "body" not in spec:
+            self._send_json({"ok": False,
+                             "error": {"code": "plugin_bad_response",
+                                       "message": "raw 处理器必须返回 body"}},
+                            status=500)
+            return
+        body = str(spec.get("body") or "").encode("utf-8")
+        self.send_response(int(spec.get("status") or 200))
+        self.send_header("Content-Type",
+                         str(spec.get("content_type")
+                             or "text/plain; charset=utf-8"))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        headers = spec.get("headers")
+        for key, value in (headers.items() if isinstance(headers, dict)
+                           else []):
+            self.send_header(str(key), str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _authorized(self) -> bool:
         token = getattr(self.server, "token", "")
         if not token:
@@ -284,9 +306,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if data_dir is not None:
             registry = PluginRegistry(
                 data_dir, plugins_dir=self.server.plugins_dir)
-            handler = registry.find_route("GET", path)
-            if handler is not None:
-                if not self._authorized():
+            route = registry.find_route_entry("GET", path)
+            if route is not None:
+                if not self._authorized() and not route.get("public"):
                     self._send_json({"ok": False,
                                      "error": {"code": "unauthorized",
                                                "message":
@@ -296,7 +318,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 try:
                     workspace = Workspace.open(data_dir)
                     query = parse_qs(parsed.query or "")
-                    self._send_json(handler(workspace, None, query))
+                    result = route["handler"](workspace, None, query)
+                    if route.get("raw"):
+                        self._send_raw(result)
+                    else:
+                        self._send_json(result)
                 except (ContractError, ValueError, OSError, RuntimeError) as exc:
                     self._send_json({"ok": False,
                                      "error": {"code": "request_failed",

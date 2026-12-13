@@ -1379,15 +1379,16 @@ HTTP API（宿主）：
 | GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
 | GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器动态探针聚合 |
 | POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（TTL 过期自动 stale） |
-| GET | `/api/affairs` | DDL 分档 + `brief` / `notify_detail` / `sync` / `parse_pending` 只读面板 |
+| GET | `/api/affairs` | DDL 分档 + `brief` / `notify_detail` / `sync` / `parse_pending` / 事件 NEW 标记只读面板 |
 | POST | `/api/v1/affairs/parse` | 智能解析 `{text}` → 结构化字段 + 300 秒 token |
 | POST | `/api/v1/affairs/confirm` | 核对写入 `{token, fields?}` |
+| POST | `/api/v1/affairs/events/read` | 监控事件标记已读 `{ids?: [...], all?: true}`（不改写 `watch_events.json`；NEW 高亮 48 小时自动过期） |
 
 插件专属接口（仅在启用对应插件时注册，未启用返回 404）：
 
 | 方法 | 路径 | 插件 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/sprint` | study_pack | 各空间每日冲刺清单 |
+| GET | `/api/sprint` | study_pack | 各空间每日冲刺清单；`?course=&offset=&limit=` 时按批分页返回单科队列（含正文摘要） |
 | GET | `/api/recall` | study_pack | 到期 / 未来 7 天复习砖块 |
 | GET | `/api/board` | study_pack | 砖块列表与逐讲热力图 |
 | GET | `/api/exam` | study_pack | 题库统计与最近试卷 |
@@ -1404,6 +1405,12 @@ HTTP API（宿主）：
 | POST | `/api/clips` | quick_inbox | 新建剪藏 `{content, tags?, title?}` |
 | POST | `/api/clips/archive` | quick_inbox | 归档 / 恢复 `{id, archived}` |
 | POST | `/api/clips/save-to-space` | quick_inbox | 转存为 life / project 空间的 Markdown 资料 `{id, space}` |
+| GET | `/api/plugins/calendar_sync/config` | calendar_sync | 日历同步配置（Gist Token 只返回 `token_set`，不下发原文）与订阅链接 |
+| POST | `/api/plugins/calendar_sync/config` | calendar_sync | 更新配置 `{gist?, webcal?, events?}`；`clear_gist_token` 可清除本地 Token |
+| POST | `/api/plugins/calendar_sync/sync` | calendar_sync | 立即同步：重建本地 `.ics` 并按需推送 Gist |
+| POST | `/api/plugins/calendar_sync/token/reset` | calendar_sync | 重置本地 WebCal 订阅令牌（旧链接立即失效） |
+| GET | `/api/plugins/calendar_sync/calendar.ics` | calendar_sync | 单次下载 `.ics`（raw 响应，需宿主鉴权） |
+| GET | `/api/plugins/calendar_sync/feed.ics?token=` | calendar_sync | 只读订阅源（raw + public 路由，由插件校验令牌） |
 
 `GET /api/overview` 额外返回 `demo`、`plugins` 与 `widgets` 字段：
 
@@ -1585,6 +1592,14 @@ registry/
 | `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
 | `gateway_commands[]` | list | `{name,handler,usage,summary}`；接入 `POST /api/bot/command` 的快捷指令 |
 | `health_checks[]` | list | `{id,label,handler?}`；启用时参与动态健康监控；`handler(workspace) -> {status,summary,metrics}` 可选 |
+| `permissions[]` | list | 权限声明（只读元数据，如 `host.events.read` / `network.gist`），用于插件中心展示与审阅 |
+| `settings` | object | 可选配置面板 `{render,label,handler?}`；`render` 为相对插件目录的脚本，按需经 `/plugin-assets/` 加载 |
+| `shortcuts[]` | list | 宿主页面快捷入口 `{surface,label}`（当前支持 `surface: "affairs"`） |
+
+`api_handlers[]` 额外支持两个可选项：`raw: true` 表示 handler 返回
+`{body, content_type, status?, headers?}` 并原样输出（如 `.ics`）；
+`public: true` 表示该路由跳过宿主 Token 校验，由插件自行校验访问令牌
+（如日历订阅源的 `?token=`）。
 
 ### 7.2 生命周期钩子与扩展点（均为可选）
 
@@ -1593,6 +1608,7 @@ on_load(ctx)            # 模块首次导入（进程内一次）
 on_enable(ctx)          # 启用时（服务启动或热切换）
 on_disable(ctx)         # 停用；禁止清删任何数据
 
+on_host_event(ctx, event, payload)       # 宿主事件广播（DDL 增删改完成）
 extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加学习产物
 overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 ```
@@ -1607,6 +1623,9 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
 统一登记响应 `files` 清单）、
 `gateway(workspace, argv) -> {ok, message, result}`。
+
+`on_host_event` 的 `event` 目前包括 `ddl.added` / `ddl.updated` /
+`ddl.completed` / `ddl.deleted`；监听方应自行防抖，异常不得影响写入请求。
 
 ### 7.3 笔记栏目与置顶（study_pack）
 
@@ -1743,6 +1762,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-13 | 1.10 | 官方插件 `calendar_sync`（RFC 5545 + VTIMEZONE / VALARM、GitHub Gist 托管、本地令牌 WebCal、单次下载、DDL 事件防抖自动同步与健康探针）；插件清单新增 `permissions` / `settings` / `shortcuts` 与 api_handlers 的 `raw` / `public`；新增宿主事件钩子 `on_host_event`；事务页新增 `POST /api/v1/affairs/events/read`（NEW 高亮 48h 自动过期）；`/status` 增加活跃学期教学周与健康聚合 |
 | 2026-12-12 | 1.9 | `quick_inbox` 灵感剪藏插件：`clips/clips.json`（文本 / 链接、标签、归档、转存历史）、后台标题抓取与离线降级、life/project 空间 Markdown 转存、`/clip` 与 `/clips` 网关指令；新增插件 API 清单 |
 | 2026-12-12 | 1.8 | 插件指令动态发现：网关新增只读鉴权接口 `GET /api/bot/commands`（插件 id/name/enabled + gateway_commands + 已启用指令平铺），供外部 IM/桥接器自动发现，无需为每个新插件改桥接代码 |
 | 2026-12-12 | 1.7 | 插件生态：`habit_pulse` 习惯插件（`habits/habits.json`、打卡/Streak/热力图、`/habit` 网关指令）；`plugin.json` 新增 `gateway_commands`；导入接口按空间 `category` 分流（life/project/work 轻量归档）；新增 `docs/plugin-guide.md` 与 `tools/create_plugin.py` |

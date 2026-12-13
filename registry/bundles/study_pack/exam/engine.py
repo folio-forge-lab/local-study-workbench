@@ -225,6 +225,7 @@ def create_paper(course_dir: str | Path, slug: str, *,
         "difficulty": question.difficulty,
         "points": points[index],
         "stem_md": question.stem_md,
+        "answer_md": question.answer_md,
     } for index, question in enumerate(picked)]
     paper = {
         "schema_version": SCHEMA_VERSION,

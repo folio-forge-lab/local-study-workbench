@@ -72,6 +72,7 @@ class PluginManifest:
     default_enabled: bool = False
     entry: str = "plugin.py"
     builtin: bool = True
+    permissions: list[str] = field(default_factory=list)
     nav_tabs: list[dict[str, Any]] = field(default_factory=list)
     overview_widgets: list[dict[str, Any]] = field(default_factory=list)
     api_handlers: list[dict[str, Any]] = field(default_factory=list)
@@ -79,6 +80,8 @@ class PluginManifest:
     import_hooks: list[dict[str, Any]] = field(default_factory=list)
     gateway_commands: list[dict[str, Any]] = field(default_factory=list)
     health_checks: list[dict[str, Any]] = field(default_factory=list)
+    settings: dict[str, Any] = field(default_factory=dict)
+    shortcuts: list[dict[str, Any]] = field(default_factory=list)
     directory: Path = field(default_factory=Path)
 
     def to_dict(self) -> dict[str, Any]:
@@ -91,6 +94,7 @@ class PluginManifest:
             "default_enabled": bool(self.default_enabled),
             "entry": self.entry,
             "builtin": bool(self.builtin),
+            "permissions": list(self.permissions),
             "nav_tabs": [dict(item) for item in self.nav_tabs],
             "overview_widgets": [dict(item) for item in self.overview_widgets],
             "api_handlers": [dict(item) for item in self.api_handlers],
@@ -98,6 +102,8 @@ class PluginManifest:
             "import_hooks": [dict(item) for item in self.import_hooks],
             "gateway_commands": [dict(item) for item in self.gateway_commands],
             "health_checks": [dict(item) for item in self.health_checks],
+            "settings": dict(self.settings),
+            "shortcuts": [dict(item) for item in self.shortcuts],
         }
 
 
@@ -150,6 +156,8 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
                     f"插件 {plugin_id} 的接口路径必须以 / 开头：{path!r}")
             entry["method"] = method
             entry["path"] = path
+            entry["raw"] = bool(entry.get("raw"))
+            entry["public"] = bool(entry.get("public"))
         elif kind == "actions":
             action_id = str(entry.get("id") or "").strip()
             if not action_id:
@@ -174,6 +182,48 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _settings(raw: Any, plugin_id: str) -> dict[str, Any]:
+    """可选配置面板声明：``{render, label, handler}``。
+
+    ``render`` 为相对插件目录的前端脚本，按钮点击时经
+    ``/plugin-assets/<id>/<render>`` 按需加载，脚本需调用
+    ``window.FolioForge.registerSettings(id, renderFn)`` 注册打开函数。
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PluginError(f"插件 {plugin_id} 的 settings 必须是对象。")
+    render = str(raw.get("render") or "").strip()
+    if render and ".." in render.replace("\\", "/").split("/"):
+        raise PluginError(f"插件 {plugin_id} 的 settings.render 不能包含 ..")
+    return {
+        "render": render,
+        "handler": str(raw.get("handler") or "").strip(),
+        "label": str(raw.get("label") or "插件配置").strip() or "插件配置",
+    }
+
+
+def _shortcuts(raw: Any, plugin_id: str) -> list[dict[str, Any]]:
+    """宿主页面快捷入口：``{surface, label, settings?}``。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise PluginError(f"插件 {plugin_id} 的 shortcuts 必须是数组。")
+    out: list[dict[str, Any]] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise PluginError(
+                f"插件 {plugin_id} 的 shortcuts[{index}] 必须是对象。")
+        entry = dict(item)
+        entry["surface"] = str(entry.get("surface") or "affairs").strip()
+        entry["label"] = str(entry.get("label") or "").strip()
+        if not entry["label"]:
+            raise PluginError(
+                f"插件 {plugin_id} 的 shortcuts[{index}] 缺少 label。")
+        out.append(entry)
+    return out
+
+
 def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
     payload = _read_json(path)
     if not isinstance(payload, dict):
@@ -189,6 +239,10 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
     if not ENTRY_RE.match(entry):
         raise PluginError(f"插件 {plugin_id} 的 entry 必须是单文件模块名：{entry!r}")
     name = str(payload.get("name") or plugin_id).strip() or plugin_id
+    permissions = payload.get("permissions")
+    permissions = [str(item) for item in permissions
+                   if isinstance(item, str) and item.strip()] \
+        if isinstance(permissions, list) else []
     return PluginManifest(
         plugin_id=plugin_id,
         name=name,
@@ -198,6 +252,7 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
         default_enabled=bool(payload.get("default_enabled")),
         entry=entry,
         builtin=bool(payload.get("builtin", True)),
+        permissions=permissions,
         nav_tabs=_handler_list(payload.get("nav_tabs"), "nav_tabs", plugin_id),
         overview_widgets=_handler_list(
             payload.get("overview_widgets"), "overview_widgets", plugin_id),
@@ -210,6 +265,8 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
             payload.get("gateway_commands"), "gateway_commands", plugin_id),
         health_checks=_handler_list(
             payload.get("health_checks"), "health_checks", plugin_id),
+        settings=_settings(payload.get("settings"), plugin_id),
+        shortcuts=_shortcuts(payload.get("shortcuts"), plugin_id),
         directory=path.parent,
     )
 

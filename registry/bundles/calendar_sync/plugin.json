@@ -1,0 +1,69 @@
+{
+  "id": "calendar_sync",
+  "name": "日历同步（Calendar Sync）",
+  "version": "1.0.0",
+  "host_api": "1.6",
+  "description": "把待办与考试日程生成标准 .ics 订阅：支持 GitHub Gist 托管、本地令牌 WebCal 与单次下载；DDL 变更后自动同步，内置手机 / 桌面日历绑定教程。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "permissions": [
+    "host.events.read",
+    "workspace.ddl.read",
+    "host.health.report",
+    "network.gist"
+  ],
+  "settings": {
+    "render": "web/settings.js",
+    "handler": "settings_entry",
+    "label": "日历订阅 & 配置"
+  },
+  "shortcuts": [
+    {
+      "surface": "affairs",
+      "label": "日历订阅 & 配置"
+    }
+  ],
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/plugins/calendar_sync/config",
+      "handler": "get_config"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plugins/calendar_sync/config",
+      "handler": "post_config"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plugins/calendar_sync/sync",
+      "handler": "post_sync"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plugins/calendar_sync/token/reset",
+      "handler": "post_reset_token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plugins/calendar_sync/calendar.ics",
+      "handler": "get_calendar",
+      "raw": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/plugins/calendar_sync/feed.ics",
+      "handler": "get_feed",
+      "raw": true,
+      "public": true
+    }
+  ],
+  "health_checks": [
+    {
+      "id": "calendar_sync.sync",
+      "label": "日历订阅与 Gist 同步",
+      "handler": "health_calendar_sync"
+    }
+  ]
+}
