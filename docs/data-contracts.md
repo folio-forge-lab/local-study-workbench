@@ -1,4 +1,4 @@
-# 数据契约（v1.9）
+# 数据契约（v2.0）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -59,7 +59,8 @@
 ```text
 ~/
 ├─ workspace.json                  全局工作区配置
-├─ courses.json                    课程绑定（含多上游讲义源）
+├─ semesters.json                  学期注册表（活跃学期 / 别名 / 开学日期）
+├─ courses.json                    课程绑定（含多上游讲义源与学期字段）
 ├─ ddls.json                       DDL / 日程
 ├─ notify_queue.json               消息发送队列
 ├─ watch_rules.json                网页通知监控规则
@@ -73,10 +74,14 @@
 │  ├─ notify_pending_confirm.json  待确认通知记录
 │  ├─ calendar_sync.json           Gist 同步内容指纹
 │  ├─ pending_actions.json         网关自然语言待确认动作
+│  ├─ health_reports.json          插件健康心跳（host_api.report_health）
+│  ├─ gateway_heartbeat.json       本地网关启动心跳（健康探针读取）
+│  ├─ affairs_parse.json           智能解析 300 秒核对记录
+│  ├─ sync_status.json             可选：外部同步轮询摘要（通用 Schema）
 │  ├─ web_token.txt                局域网 Web 访问 Token
 │  └─ web_chat_history.json        隔离问答历史
 └─ courses/
-   └─ <course_slug>/               每门课程一个隔离目录
+   └─ <semester>/<course_slug>/    学期分桶；旧版 courses/<course_slug>/ 继续兼容读取
       ├─ course_meta.json
       ├─ sessions_index.json
       ├─ bricks/
@@ -105,7 +110,8 @@
   可含 `.` `_` `-`，长度 1–64）。
 - 不同课程的数据**绝不混写**：任何写入只能发生在
   `~/courses/<course_slug>/` 或工作区根目录的全局文件内。
-- 跨课程引用（如统一 DDL 列表）通过 `course` 字段关联 `course_slug`。
+- 跨课程引用（如统一 DDL 列表）通过 `course` 字段关联 `course_slug`；
+  学期维度的过滤按 `semesters.json` 与课程 `semester` 自动映射。
 
 ### 1.3 只读上游（绝不回写）
 
@@ -244,9 +250,37 @@
 > `core_output` + 习题课 `flat_dir`），`sessions_index.json` 的
 > `source_id` 用于区分条目来源。
 
+### 2.3 `semesters.json`（学期注册表）
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-13T10:00:00+08:00",
+  "active": "2026-2027-fall",
+  "semesters": [
+    {"id": "2026-2027-fall", "display_name": "2026-2027 秋季学期",
+     "start_date": "2026-09-07", "aliases": ["2026-fall"],
+     "status": "active"}
+  ]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 小写 slug；物理目录 `courses/<id>/<course_slug>/` |
+| `display_name` | 顶栏展示名 |
+| `start_date` | 可选 `YYYY-MM-DD`；用于计算 `第 X 教学周` |
+| `aliases` | 兼容历史 `course.semester` 值（如 `2026-fall`） |
+| `active` | 活跃学期：冲刺 / DDL / 热力图 / 模考默认只看该学期 |
+
+- 课程条目的 `semester` 指向学期 id；迁移前的旧值写入
+  `legacy_semester` 并登记为别名，读取路径按「新分桶 → 旧路径」兜底；
+- 历史学期在界面中只读；导入包优先读取
+  `metadata.session_manifest.session.semester`，缺失时落入当前活跃学期。
+
 ---
 
-## 3. 课程隔离目录 `courses/<course_slug>/`
+## 3. 课程隔离目录 `courses/<semester>/<course_slug>/`
 
 ### 3.1 `course_meta.json`
 
@@ -994,6 +1028,52 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
   纯文本）；失败仅提示，不阻断简报；
 - HTML 预览：存在可选 `markdown` 依赖时渲染表格，否则降级为转义 `<pre>`。
 
+### 4.6 健康监控、智能解析与外部同步状态
+
+**`state/health_reports.json`**（插件心跳）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-13T10:00:00+08:00",
+  "plugins": {
+    "study_pack": {
+      "study_pack.bricks": {
+        "status": "healthy", "summary": "2 个课程、4 个讲次、13 块知识砖。",
+        "metrics": {"bricks": 13}, "reported_at": "2026-12-13T09:59:00+08:00"
+      }
+    }
+  }
+}
+```
+
+- 状态只有 `healthy / degraded / stale / error`；`GET /api/v1/health` 聚合
+  2 项宿主基础探针与所有 `enabled` 插件的 `health_checks`；
+- 插件通过生命周期 `ctx["host_api"].report_health(check_id, status, summary, metrics)`
+  上报；宿主也会调用清单声明的 `handler` 做实时探测。
+
+**`state/affairs_parse.json`**：智能解析的 300 秒核对记录（`token` /
+`expires_at` / 结构化字段）；`POST /api/v1/affairs/parse` 生成，
+`POST /api/v1/affairs/confirm` 在有效期内写入 DDL，过期需重新解析。
+
+**`state/sync_status.json`**（可选，外部脚本 / 插件上报）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-13T08:00:00+08:00",
+  "sources": [
+    {"source": "外部轮询示例", "status": "ok",
+     "last_run_at": "2026-12-13T08:00:00+08:00", "next_run_at": "",
+     "items_found": 2, "summary": "拉取 2 条公告",
+     "highlights": ["高优先：考试安排"]}
+  ]
+}
+```
+
+`status` 建议使用 `ok / degraded / error / idle`；宿主只做通用展示，不绑定
+邮箱、IM 或任何私有协议。
+
 ---
 
 ## 5. CLI 命令与输出规范
@@ -1226,7 +1306,7 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   内嵌预览、Note Studio 唤醒）、`事务与监控`（DDL 与周期性琐事、网页监控、
   通知队列、`.ics` 日历导出）；
 - **插件动态标签**：`GET /api/plugins` 返回已启用插件的 `nav_tabs`，
-  页面运行时注入（Study Pack 启用后出现 `看板` / `复习` / `考试`），
+  页面运行时注入（Study Pack 启用后出现 `看板` / `笔记` / `复习` / `考试`），
   渲染脚本从 `/plugin-assets/<plugin_id>/<path>` 加载；
 - 右上角 **插件中心**：一键启停插件、展示 Note Studio（外部插件，
   `localhost:8768`）连接状态；
@@ -1249,7 +1329,6 @@ HTTP API（宿主）：
 | GET | `/api/overview` | 空间 / 资料 / DDL / 通知 / 事件总览 + 已启用插件的概览卡片 |
 | GET | `/api/spaces` | 空间列表：分类、资料、笔记、学习插件扩展（速查表 / 合订本） |
 | GET | `/api/materials?course=` | 旧版资料视图（字段与 v1.5 一致） |
-| GET | `/api/affairs` | DDL 分档、监控事件、通知队列与日历导出入口 |
 | GET | `/api/lecture?course=&stem=` | 只读笔记 Markdown |
 | GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
 | GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
@@ -1259,6 +1338,14 @@ HTTP API（宿主）：
 | POST | `/api/v1/onboarding/demo/load` | 加载内置演示数据（`{"kind": "life"\\|"study"}`，缺省按插件状态选择） |
 | POST | `/api/v1/onboarding/demo/clear` | 清空演示空间与演示数据，保留用户后建内容 |
 | POST | `/api/v1/onboarding/course` | 创建首个空间 `{name, slug?, category?, domain?}` |
+| GET | `/api/semesters` | 学期注册表、活跃学期、教学周与课程数 |
+| POST | `/api/semesters/active` | 切换活跃学期 `{id}` |
+| POST | `/api/semesters/register` | 登记学期 `{id, display_name?, start_date?, aliases?}` |
+| GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
+| GET | `/api/v1/health` | 宿主 + 已启用插件动态探针聚合 |
+| GET | `/api/affairs` | DDL 分档 + `brief` / `notify_detail` / `sync` / `parse_pending` 只读面板 |
+| POST | `/api/v1/affairs/parse` | 智能解析 `{text}` → 结构化字段 + 300 秒 token |
+| POST | `/api/v1/affairs/confirm` | 核对写入 `{token, fields?}` |
 
 插件专属接口（仅在启用对应插件时注册，未启用返回 404）：
 
@@ -1270,6 +1357,9 @@ HTTP API（宿主）：
 | GET | `/api/exam` | study_pack | 题库统计与最近试卷 |
 | GET | `/api/workshop` | study_pack | 速查表产物、讲次与合订本清单（旧版兼容） |
 | GET | `/api/cheatsheet?course=` | study_pack | 速查表 Markdown |
+| GET | `/api/notes` | study_pack | 课程目录、置顶、统一讲次与产物 |
+| GET | `/api/notes/search?q=&course=` | study_pack | 笔记 FTS5 全文检索 |
+| POST | `/api/notes/pin` | study_pack | 课程 / 讲次 / 合订本 / 速查表置顶 |
 | POST | `/api/ingest/wrong-image` | study_pack | 图片 / 文本错题入库 |
 | GET | `/api/habits` | habit_pulse | 习惯列表、Streak、周达成率与热力图 |
 | POST | `/api/habits` | habit_pulse | 新建每日 / 每周习惯 `{name, period}` |
@@ -1458,6 +1548,7 @@ registry/
 | `actions[]` | list | `{id,handler}`；接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
 | `gateway_commands[]` | list | `{name,handler,usage,summary}`；接入 `POST /api/bot/command` 的快捷指令 |
+| `health_checks[]` | list | `{id,label,handler?}`；启用时参与动态健康监控；`handler(workspace) -> {status,summary,metrics}` 可选 |
 
 ### 7.2 生命周期钩子与扩展点（均为可选）
 
@@ -1471,14 +1562,26 @@ overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 ```
 
 `ctx` 至少包含 `workspace_root`、`plugins_dir`、`plugin_data_dir`、
-`plugin_id`、`registry`。插件私有数据统一写入
+`plugin_id`、`registry`、`host_api`。插件私有数据统一写入
 `<工作区>/plugin_data/<plugin_id>/`（`clips/`、`habits/` 等历史路径继续兼容）。
+
+`host_api.report_health(check_id, status, summary, metrics)` 用于上报插件
+心跳（见 4.6）；启用 / 停用插件时健康监控项数量自动增减。
 handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `widget(workspace)`、`import_hook(ctx)`（`ctx.write_file(relative, data)`
 统一登记响应 `files` 清单）、
 `gateway(workspace, argv) -> {ok, message, result}`。
 
-### 7.3 状态与平滑迁移
+### 7.3 笔记栏目与置顶（study_pack）
+
+- `plugin_data/study_pack/pins.json`：`{courses: {<slug>: {starred,
+  pinned_lectures[]}}, artifacts: {<slug>: {compendium, cheatsheet}}}`；
+- `bank/notes_fts.sqlite`：按课程惰性构建的笔记 FTS5 索引（讲次标题 +
+  知识砖正文 + 讲义 Markdown），来源文件变化时原子重建；
+- 统一讲次条目不区分「资料区 / 笔记区」，Markdown、compiled PDF 与知识砖
+  统计在同一个条目内呈现。
+
+### 7.4 状态与平滑迁移
 
 `state/plugins.json`：
 
@@ -1507,7 +1610,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - 启停经 `POST /api/plugins/<id>/toggle` 实时落盘，下一请求立即生效；
 - 停用绝不清删数据；重新启用后知识砖、题库与掌握度原样可用。
 
-### 7.4 兼容转发层
+### 7.5 兼容转发层
 
 `src/bricks`、`src/exam`、`src/compendium` 保留为轻量转发模块（含
 `python -m src.bricks` 等 CLI 入口），实现与路由注册完全位于
@@ -1515,7 +1618,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `src.bricks.library._collect_index`、`src.bricks.splitter.build_lecture_payload`、
 `src.bricks.llm.feynman_check`）保持不变。
 
-### 7.5 纯生活插件示例：`habit_pulse`
+### 7.6 纯生活插件示例：`habit_pulse`
 
 `habit_pulse`（习惯脉冲）演示了不含学习依赖的生活插件：
 
@@ -1543,7 +1646,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - 脚手架可生成同类插件：`python tools/create_plugin.py <plugin_id>`，
   详细规范见 `docs/plugin-guide.md`。
 
-### 7.6 个人剪藏插件：`quick_inbox`
+### 7.7 个人剪藏插件：`quick_inbox`
 
 `quick_inbox`（灵感剪藏，默认关闭）演示“本地小数据 + 后台轻量网络增强”：
 

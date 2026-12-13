@@ -54,5 +54,12 @@
       "usage": "/habit [list|new <名称> [daily|weekly]|done <名称>|stats]",
       "summary": "习惯打卡：查看 / 新建 / 完成今日打卡"
     }
+  ],
+  "health_checks": [
+    {
+      "id": "habit_pulse.store",
+      "label": "习惯存储",
+      "handler": "health_store"
+    }
   ]
 }

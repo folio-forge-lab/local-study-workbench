@@ -8,7 +8,7 @@ from typing import Any
 
 from src.common.workspace import Workspace
 from src.web.ocr import resolve_vision_hook
-from . import views
+from . import notes, views
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
 from .exam import create_paper, grade_answer, reveal_hint
@@ -60,7 +60,26 @@ def get_cheatsheet(workspace: Workspace,
     return views.cheatsheet_text(workspace, course)
 
 
+def get_notes(workspace: Workspace, payload: dict[str, Any] | None = None,
+              query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return notes.notes_view(workspace)
+
+
+def get_notes_search(workspace: Workspace,
+                     payload: dict[str, Any] | None = None,
+                     query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return notes.search_notes(
+        workspace, _query_value(query, "q"),
+        course=_query_value(query, "course"))
+
+
 # ----------------------------------------------------------- POST 接口 ----
+def post_notes_pin(workspace: Workspace,
+                   payload: dict[str, Any] | None = None,
+                   query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return notes.toggle_pin(workspace, payload or {})
+
+
 def post_ingest_wrong_image(workspace: Workspace,
                             payload: dict[str, Any] | None = None,
                             query: dict[str, Any] | None = None

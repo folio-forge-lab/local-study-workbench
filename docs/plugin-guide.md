@@ -54,6 +54,7 @@ tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
 | `actions[]` | list | 接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | 接入 `POST /api/v1/import/bundle` 的载荷钩子 |
 | `gateway_commands[]` | list | 指令网关快捷指令（如 `/habit`） |
+| `health_checks[]` | list | 健康探针 `{id,label,handler?}`；启用后动态加入宿主健康监控 |
 
 `host_api` 兼容规则：主版本必须与宿主一致，次版本不得高于宿主
 （宿主 `1.6` 可加载 `1.0`–`1.6`，拒绝 `2.x` 与 `1.7+`）。不兼容的插件
@@ -164,6 +165,21 @@ handler 签名 `handler(workspace, payload, query) -> dict`：
 - 指令名须匹配 `^[a-z][a-z0-9_-]{0,31}$`；插件未启用时返回
   `plugin_disabled`，不会误落到宿主命令。
 
+### 2.7 `health_checks` 与 `host_api.report_health`
+
+```json
+{"id": "quick_inbox.store", "label": "剪藏存储", "handler": "health_store"}
+```
+
+- 只有当前处于 `enabled` 状态的插件探针会被聚合；启停时监控项数量自动增减；
+- `handler(workspace) -> {"status": "...", "summary": "...", "metrics": {}}`
+  可选；宿主也会读取插件最近一次上报的心跳；
+- 在生命周期钩子中通过 `ctx["host_api"].report_health(
+  check_id, status, summary, metrics)` 上报，`status` 仅接受
+  `healthy / degraded / stale / error`；
+- 上报持久化到 `<工作区>/state/health_reports.json`，聚合结果由
+  `GET /api/v1/health` 返回。
+
 ---
 
 ## 3. 生命周期与扩展点（均可选）
@@ -178,7 +194,7 @@ overview_extension(workspace) -> dict    # 向 /api/overview 合并统计字段
 ```
 
 - `ctx` 至少包含 `workspace_root / plugins_dir / plugin_data_dir /
-  plugin_id / registry`；
+  plugin_id / registry / host_api`；
 - 生命周期钩子失败只记录错误，不影响宿主；
 - 停用只解除挂载：接口 404、导航与卡片消失，**数据必须保留**。
 
@@ -232,12 +248,19 @@ python tools/setup.py --data-dir ./my-workbench          # 交互向导，默认
 python tools/plugin_manager.py list
 python tools/plugin_manager.py install <id...> --data-dir ./my-workbench
 python tools/plugin_manager.py install-url <repo或zip> [--ref] [--subdir]
+python tools/plugin_manager.py install-dir ./my-local-plugin --data-dir ./my-workbench
 python tools/plugin_manager.py uninstall <id> --data-dir ./my-workbench
 ```
 
+- `install-url` 支持公开 / 私有仓库归档地址与普通 ZIP；私有仓库可把只读令牌
+  放在环境变量 `FOLIOFORGE_PLUGIN_TOKEN`（不会写入仓库或日志）；
+- `install-dir` 用于本地目录挂载（开发调试或私有插件），源目录不能已位于
+  插件安装区；
+- 两种方式都会执行与官方安装相同的 `plugin.json` 与 `host_api` 兼容校验。
+
 安装器的安全边界（第三方源同样适用）：
 
-- 仅允许 http(s) 下载，体积与 ZIP 条目数有上限；
+- 仅允许 http(s) 下载（本地目录挂载除外），体积与 ZIP 条目数有上限；
 - 解压拦截绝对路径、`..` 穿越与符号链接条目；
 - 在暂存目录完成 `plugin.json`（含 `host_api`）校验后才原子移入
   `plugins/<id>/`；

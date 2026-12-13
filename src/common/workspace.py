@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .atomic import atomic_write_json
+from . import semesters as semester_registry
 from ..contracts.models import (
     ContractError,
     CourseBinding,
@@ -92,22 +93,126 @@ def _relative_posix(path: Path, base: Path) -> str:
         return ""
 
 
+def _has_semester_buckets(root: Path) -> bool:
+    base = Path(root) / COURSES_DIRNAME
+    if not base.is_dir():
+        return False
+    for child in base.iterdir():
+        if not child.is_dir() or child.name.startswith((".", "_")):
+            continue
+        if (child / "course_meta.json").is_file() or \
+                (child / "sessions_index.json").is_file():
+            continue
+        if any((grand / "course_meta.json").is_file() or
+               (grand / "sessions_index.json").is_file() or
+               (grand / "bricks").is_dir()
+               for grand in child.iterdir() if grand.is_dir()):
+            return True
+    return False
+
+
 @dataclass
 class Workspace:
     root: Path
     workspace: dict[str, Any] = field(default_factory=dict)
+    # ``courses`` 是当前学期视图；``all_courses`` 保留跨学期全量绑定。
     courses: list[CourseBinding] = field(default_factory=list)
+    all_courses: list[CourseBinding] = field(default_factory=list)
+    semesters: dict[str, Any] = field(default_factory=dict)
+    semester_id: str = ""
+    active_semester: str = ""
+    layout_mode: str = "legacy"
 
     @classmethod
-    def open(cls, data_dir: str | Path | None = None) -> "Workspace":
+    def open(cls, data_dir: str | Path | None = None,
+             semester: str | None = None) -> "Workspace":
         root = resolve_data_dir(data_dir)
         workspace = _read_json_tolerant(root / "workspace.json") if \
             (root / "workspace.json").is_file() else {}
         courses_path = root / "courses.json"
-        courses: list[CourseBinding] = []
+        all_courses: list[CourseBinding] = []
         if courses_path.is_file():
-            courses = load_course_bindings(courses_path)
-        return cls(root=root, workspace=workspace, courses=courses)
+            all_courses = load_course_bindings(courses_path)
+        registry = semester_registry.load_registry(root, all_courses)
+        active = str(registry.get("active") or "")
+        requested = semester_registry.resolve_id(registry, semester) \
+            if str(semester or "").strip() else active
+        view = [binding for binding in all_courses
+                if (semester_registry.normalize_id_safe(binding.semester) or
+                    active) == requested]
+        layout_mode = "legacy"
+        semesters_file = semester_registry.registry_path(root).is_file()
+        if semesters_file or _has_semester_buckets(root):
+            layout_mode = "semester"
+        return cls(root=root, workspace=workspace,
+                   courses=view, all_courses=list(all_courses),
+                   semesters=registry, semester_id=requested,
+                   active_semester=active, layout_mode=layout_mode)
+
+    # ------------------------------------------------------------ 学期 ----
+    def semester_entry(self, semester_id: str | None = None
+                       ) -> dict[str, Any]:
+        entry = semester_registry.find_entry(
+            self.semesters, semester_id or self.semester_id)
+        return entry or {}
+
+    def semester_start_date(self, semester_id: str | None = None) -> str:
+        return str(self.semester_entry(semester_id).get("start_date") or "")
+
+    def teaching_week(self, semester_id: str | None = None) -> int | None:
+        return semester_registry.teaching_week(
+            self.semester_start_date(semester_id))
+
+    def semester_view(self) -> dict[str, Any]:
+        view = semester_registry.semester_view(self.semesters)
+        view["current"] = self.semester_id
+        view["layout"] = self.layout_mode
+        return view
+
+    def semester_of(self, binding_or_slug: Any) -> str:
+        binding = binding_or_slug
+        if isinstance(binding_or_slug, str):
+            binding = self.binding_any(binding_or_slug)
+        semester = semester_registry.normalize_id_safe(
+            getattr(binding, "semester", "") if binding else "")
+        return semester or self.active_semester
+
+    def courses_for(self, semester_id: str | None = None
+                    ) -> list[CourseBinding]:
+        wanted = semester_registry.resolve_id(
+            self.semesters, semester_id or self.semester_id)
+        return [binding for binding in self.all_courses
+                if self.semester_of(binding) == wanted]
+
+    def set_active_semester(self, semester_id: str) -> dict[str, Any]:
+        registry = dict(self.semesters)
+        registry["semesters"] = [dict(entry)
+                                 for entry in self.semesters.get("semesters")
+                                 or []]
+        semester_registry.set_active(registry, semester_id)
+        self.semesters = semester_registry.save_registry(self.root, registry)
+        self.active_semester = str(self.semesters.get("active") or "")
+        return self.semesters
+
+    def register_semester(self, semester_id: str, *, display_name: str = "",
+                          start_date: str = "",
+                          aliases: list[str] | None = None,
+                          ) -> dict[str, Any]:
+        registry = dict(self.semesters)
+        registry["semesters"] = [dict(entry)
+                                 for entry in self.semesters.get("semesters")
+                                 or []]
+        entry, created = semester_registry.ensure_semester(
+            registry, semester_id, display_name=display_name,
+            start_date=start_date, aliases=aliases or [])
+        if not created and (display_name or start_date):
+            semester_registry.update_semester(
+                registry, entry["id"],
+                display_name=display_name or None,
+                start_date=start_date or None,
+                aliases=aliases if aliases is not None else None)
+        self.semesters = semester_registry.save_registry(self.root, registry)
+        return self.semesters
 
     def ensure_workspace_files(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -119,7 +224,7 @@ class Workspace:
                 "schema_version": SCHEMA_VERSION,
                 "workspace_name": self.root.name or "study-workspace",
                 "timezone": "UTC",
-                "layout": "courses/<course_slug>",
+                "layout": "courses/<semester>/<course_slug>",
                 "upstream_policy": "read_only",
                 "created_at": stamp,
                 "updated_at": stamp,
@@ -131,30 +236,85 @@ class Workspace:
                 "updated_at": now_iso(),
                 "courses": [],
             })
+        self.semesters = semester_registry.load_registry(
+            self.root, self.all_courses or self.courses, create=True)
 
-    def course_dir(self, slug: str) -> Path:
-        return self.root / COURSES_DIRNAME / validate_slug(slug)
+    def course_dir(self, slug: str, semester: str | None = None) -> Path:
+        wanted = validate_slug(slug)
+        binding = self._find_binding(wanted, semester)
+        semester_id = ""
+        if binding is not None:
+            semester_id = self.semester_of(binding)
+        elif semester:
+            semester_id = semester_registry.normalize_id_safe(semester)
+        elif self.layout_mode == "semester":
+            semester_id = self.semester_id
+        base = self.root / COURSES_DIRNAME
+        if semester_id and semester_registry.normalize_id_safe(semester_id):
+            bucket = base / semester_id / wanted
+            legacy = base / wanted
+            if bucket.is_dir():
+                return bucket
+            if legacy.is_dir():
+                return legacy
+            # 显式指定历史/新学期的导入必须落进该学期分桶；旧工作区的
+            # 活跃学期继续写原路径，直到执行迁移工具。
+            explicit_new = (
+                bool(semester) and semester_registry.resolve_id(
+                    self.semesters, semester) != self.active_semester) or (
+                binding is not None and semester_id != self.active_semester)
+            return bucket if (self.layout_mode == "semester" or explicit_new) \
+                else legacy
+        return base / wanted
 
-    def paths(self, slug: str) -> dict[str, Path]:
-        return standard_course_paths(self.course_dir(slug))
 
-    def ensure_course_layout(self, slug: str) -> dict[str, Path]:
-        paths = self.paths(slug)
+    def paths(self, slug: str, semester: str | None = None) -> dict[str, Path]:
+        return standard_course_paths(self.course_dir(slug, semester))
+
+    def ensure_course_layout(self, slug: str,
+                             semester: str | None = None) -> dict[str, Path]:
+        paths = self.paths(slug, semester)
         for key in ("bricks_dir", "cheatsheets_dir", "knowledge_map_dir",
                     "bank_dir", "materials_dir", "imports_dir"):
             paths[key].mkdir(parents=True, exist_ok=True)
         return paths
 
-    def binding(self, slug: str) -> CourseBinding:
-        wanted = validate_slug(slug)
+    def _find_binding(self, slug: str,
+                      semester: str | None = None) -> CourseBinding | None:
+        if semester:
+            wanted_semester = semester_registry.resolve_id(
+                self.semesters, semester)
+            for binding in self.all_courses:
+                if binding.course_slug == slug and \
+                        self.semester_of(binding) == wanted_semester:
+                    return binding
+            return None
         for binding in self.courses:
-            if binding.course_slug == wanted:
+            if binding.course_slug == slug:
                 return binding
+        for binding in self.all_courses:
+            if binding.course_slug == slug:
+                return binding
+        return None
+
+    def binding_any(self, slug: str) -> CourseBinding | None:
+        try:
+            return self._find_binding(validate_slug(slug))
+        except ContractError:
+            return None
+
+    def binding(self, slug: str, semester: str | None = None) -> CourseBinding:
+        wanted = validate_slug(slug)
+        binding = self._find_binding(wanted, semester)
+        if binding is not None:
+            return binding
         raise WorkspaceError(
             f"空间 {wanted} 尚未注册；请先在「空间与资料」新建空间。")
 
     def save_binding(self, binding: CourseBinding) -> None:
         binding.validate()
+        if not binding.semester:
+            binding.semester = self.active_semester or self.semester_id
         courses_path = self.root / "courses.json"
         raw = _read_json_tolerant(courses_path) if courses_path.is_file() else {}
         raw.setdefault("schema_version", SCHEMA_VERSION)
@@ -162,8 +322,14 @@ class Workspace:
         entries: list[dict[str, Any]] = [
             item for item in raw.get("courses") or [] if isinstance(item, dict)]
         replaced = False
+        wanted_semester = semester_registry.normalize_id_safe(
+            binding.semester)
         for index, item in enumerate(entries):
-            if str(item.get("course_slug") or "").strip() == binding.course_slug:
+            existing_semester = semester_registry.normalize_id_safe(
+                item.get("semester"))
+            if (str(item.get("course_slug") or "").strip() ==
+                    binding.course_slug and
+                    existing_semester == wanted_semester):
                 merged = dict(item)
                 merged.update(binding.to_dict())
                 entries[index] = merged
@@ -174,12 +340,18 @@ class Workspace:
         raw["courses"] = entries
         raw["updated_at"] = now_iso()
         atomic_write_json(courses_path, raw)
-        for index, existing in enumerate(self.courses):
-            if existing.course_slug == binding.course_slug:
-                self.courses[index] = binding
-                break
-        else:
-            self.courses.append(binding)
+        for collection in (self.all_courses, self.courses):
+            if collection is self.courses and \
+                    self.semester_of(binding) != self.semester_id:
+                continue
+            for index, existing in enumerate(collection):
+                if existing.course_slug == binding.course_slug and \
+                        semester_registry.normalize_id_safe(
+                            existing.semester) == wanted_semester:
+                    collection[index] = binding
+                    break
+            else:
+                collection.append(binding)
 
 
 def resolve_source_root(source: UpstreamSource, workspace_root: Path) -> Path:

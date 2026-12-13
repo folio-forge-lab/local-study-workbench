@@ -6,10 +6,64 @@
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 from src.common.workspace import Workspace
 from . import importer, routes, views
 
 PLUGIN_ID = "study_pack"
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def health_bricks(workspace: Workspace) -> dict[str, Any]:
+    lectures = bricks = 0
+    empty: list[str] = []
+    for binding in workspace.courses:
+        index = _read_json(
+            workspace.paths(binding.course_slug)["bricks_index"], {})
+        counts = index.get("counts") if isinstance(index, dict) else {}
+        lectures += int((counts or {}).get("lectures") or 0)
+        bricks += int((counts or {}).get("bricks") or 0)
+        if not (counts or {}).get("bricks"):
+            empty.append(binding.course_slug)
+    status = "healthy" if bricks else "stale"
+    summary = (f"{len(workspace.courses)} 个课程、{lectures} 个讲次、"
+               f"{bricks} 块知识砖。" if bricks
+               else "尚未生成知识砖；导入讲义后可一键生成。")
+    return {"status": status, "summary": summary,
+            "metrics": {"courses": len(workspace.courses),
+                        "lectures": lectures, "bricks": bricks,
+                        "empty_courses": len(empty)}}
+
+
+def health_questions(workspace: Workspace) -> dict[str, Any]:
+    banks = fts = 0
+    for binding in workspace.courses:
+        paths = workspace.paths(binding.course_slug)
+        bank = _read_json(paths["question_bank"], {})
+        if (bank.get("questions") if isinstance(bank, dict) else None):
+            banks += 1
+        if paths["fts_db"].is_file():
+            fts += 1
+    if banks and fts >= banks:
+        status = "healthy"
+        summary = f"{banks} 个题库与 FTS5 索引可用。"
+    elif banks:
+        status = "degraded"
+        summary = f"{banks} 个题库中仅 {fts} 个具备 FTS5 索引。"
+    else:
+        status = "stale"
+        summary = "尚未导入题库。"
+    return {"status": status, "summary": summary,
+            "metrics": {"banks": banks, "fts": fts}}
 
 
 def on_load(context: dict) -> None:
@@ -28,6 +82,18 @@ def on_enable(context: dict) -> None:
             workspace.ensure_course_layout(binding.course_slug)
         except (OSError, ValueError):
             continue
+    host_api = context.get("host_api")
+    if host_api is not None:
+        for check_id, handler in (("study_pack.bricks", health_bricks),
+                                  ("study_pack.questions",
+                                   health_questions)):
+            try:
+                result = handler(workspace)
+                host_api.report_health(
+                    check_id, result["status"], result["summary"],
+                    result.get("metrics"))
+            except Exception:  # noqa: BLE001 - 心跳失败不阻断启用
+                continue
 
 
 def on_disable(context: dict) -> None:
@@ -37,6 +103,10 @@ def on_disable(context: dict) -> None:
 
 def tab_board(context: dict | None = None) -> dict:
     return {"id": "board"}
+
+
+def tab_notes(context: dict | None = None) -> dict:
+    return {"id": "notes"}
 
 
 def tab_recall(context: dict | None = None) -> dict:
@@ -54,6 +124,9 @@ get_board = routes.get_board
 get_exam = routes.get_exam
 get_workshop = routes.get_workshop
 get_cheatsheet = routes.get_cheatsheet
+get_notes = routes.get_notes
+get_notes_search = routes.get_notes_search
+post_notes_pin = routes.post_notes_pin
 post_ingest_wrong_image = routes.post_ingest_wrong_image
 
 action_bricks_build = routes.action_bricks_build

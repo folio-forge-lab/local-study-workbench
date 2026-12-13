@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..common.atomic import atomic_write_json
+from .health import HostApi
 from .loader import (
     DEFAULT_PLUGINS_DIR,
     PluginError,
@@ -70,6 +71,26 @@ def _has_brick_files(directory: Path) -> bool:
     return any(True for _ in directory.glob("*.bricks.json"))
 
 
+def _course_dirs(courses_root: Path) -> list[Path]:
+    """兼容 ``courses/<slug>`` 与 ``courses/<semester>/<slug>`` 两种布局。"""
+    found: list[Path] = []
+    for child in sorted(courses_root.iterdir()):
+        if not child.is_dir() or child.name.startswith((".", "_")):
+            continue
+        if (child / "course_meta.json").is_file() or \
+                (child / "sessions_index.json").is_file() or \
+                (child / "bricks").is_dir():
+            found.append(child)
+            continue
+        for grand in sorted(child.iterdir()):
+            if grand.is_dir() and (
+                    (grand / "course_meta.json").is_file() or
+                    (grand / "sessions_index.json").is_file() or
+                    (grand / "bricks").is_dir()):
+                found.append(grand)
+    return found
+
+
 def learning_data_hits(root: Path) -> list[str]:
     """返回工作区中命中“历史学习数据”的目录清单（用于一次性迁移）。"""
     hits: list[str] = []
@@ -84,10 +105,8 @@ def learning_data_hits(root: Path) -> list[str]:
             hits.append(name + "/")
     courses = root / "courses"
     if courses.is_dir():
-        for course in sorted(courses.iterdir()):
-            if not course.is_dir():
-                continue
-            prefix = f"courses/{course.name}"
+        for course in sorted(_course_dirs(courses)):
+            prefix = f"courses/{course.relative_to(courses).as_posix()}"
             if _has_brick_files(course / "bricks"):
                 hits.append(prefix + "/bricks")
             bank = course / "bank"
@@ -321,6 +340,7 @@ class PluginRegistry:
             "plugin_data_dir": str(self.root / "plugin_data" / plugin_id),
             "plugin_id": plugin_id,
             "registry": self,
+            "host_api": HostApi(self.root, plugin_id),
         }
         try:
             hook(context)

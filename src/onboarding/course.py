@@ -22,7 +22,8 @@ SPACE_CATEGORIES = {"", "life", "project", "work", "study"}
 
 
 def _next_slug(workspace: Workspace) -> str:
-    existing = {binding.course_slug for binding in workspace.courses}
+    existing = {binding.course_slug for binding in workspace.all_courses
+                or workspace.courses}
     index = 1
     while f"space-{index}" in existing:
         index += 1
@@ -45,8 +46,11 @@ def create_course(workspace: Workspace, payload: dict[str, Any]) -> dict[str, An
         raise OnboardingError(
             "空间标识只能包含小写字母、数字、点、下划线和短横线，"
             "且必须以字母或数字开头。") from exc
-    if any(binding.course_slug == slug for binding in workspace.courses):
+    if any(binding.course_slug == slug for binding in
+           (workspace.all_courses or workspace.courses)):
         raise OnboardingError("这个空间标识已经存在，请换一个。")
+    semester = str(payload.get("semester")
+                   or workspace.active_semester or "").strip()
     inbox = workspace.root / "inbox" / slug
     inbox.mkdir(parents=True, exist_ok=True)
     source = UpstreamSource(
@@ -57,13 +61,13 @@ def create_course(workspace: Workspace, payload: dict[str, Any]) -> dict[str, An
         display_name=name,
         domain=str(payload.get("domain") or "").strip(),
         prefix=str(payload.get("prefix") or "").strip(),
-        semester=str(payload.get("semester") or "").strip(),
+        semester=semester,
         category=category,
         sources=[source],
     )
     try:
         binding.validate()
-        paths = workspace.ensure_course_layout(slug)
+        paths = workspace.ensure_course_layout(slug, semester or None)
         stamp = now_iso()
         meta = binding.to_dict()
         meta["created_at"] = stamp

@@ -6,18 +6,20 @@ import json
 import os
 import secrets
 import sys
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
-from ..common.atomic import atomic_write_text
+from ..common.atomic import atomic_write_json, atomic_write_text
 from ..common.net import is_local_host
 from ..common.studio import open_studio
 from ..common.workspace import Workspace
 from ..contracts.models import ContractError
 from ..plugins import PluginRegistry
 from ..plugins import api as plugin_api
+from ..plugins.health import collect_health
 from ..plugins.loader import plugins_root
 from .imports import (
     MAX_IMPORT_BYTES,
@@ -144,6 +146,41 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "catalog": CATALOG_PATH,
                 "plugins": plugins,
             })
+            return
+        if path == "/api/v1/health":
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False, "items": []}, status=503)
+                return
+            registry = PluginRegistry(
+                data_dir, plugins_dir=self.server.plugins_dir)
+            workspace = Workspace.open(data_dir)
+            self._send_json(collect_health(workspace, registry))
+            return
+        if path == "/api/semesters":
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False, "semesters": []}, status=503)
+                return
+            workspace = Workspace.open(data_dir)
+            payload = workspace.semester_view()
+            for entry in payload.get("semesters") or []:
+                entry["course_count"] = len(
+                    workspace.courses_for(entry["id"]))
+            payload["ok"] = True
+            self._send_json(payload)
             return
         if path == "/api/v1/import/schema":
             if not self._authorized():
@@ -412,6 +449,13 @@ def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
     server = create_server(data_dir, host=host, port=port,
                            token=effective_token or None,
                            plugins_dir=plugins_dir)
+    atomic_write_json(Path(data_dir) / "state" / "gateway_heartbeat.json", {
+        "schema_version": "1.0",
+        "service": "folioforge-gateway",
+        "pid": os.getpid(),
+        "started_at": datetime.now().astimezone().isoformat(
+            timespec="seconds"),
+    })
     actual = server.server_address
     print(f"FolioForge Gateway 已启动：http://{host}:{actual[1]}/api/bot/command")
     print("Bearer Token：" + ("已启用" if effective_token else "未启用（仅本机）"))

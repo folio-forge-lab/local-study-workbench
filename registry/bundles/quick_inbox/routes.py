@@ -43,7 +43,8 @@ def post_create_clip(workspace: Workspace,
     payload = payload or {}
     clip = store.create(workspace, payload.get("content"),
                         tags=payload.get("tags"),
-                        title=payload.get("title"))
+                        title=payload.get("title"),
+                        semester=payload.get("semester") or "")
     return {"ok": True, "clip": clip, "message": "已保存剪藏。"}
 
 
@@ -61,5 +62,7 @@ def post_save_to_space(workspace: Workspace,
                        payload: dict[str, Any] | None = None,
                        query: dict[str, Any] | None = None) -> dict[str, Any]:
     payload = payload or {}
-    return store.to_space(workspace, payload.get("id"),
-                          payload.get("space") or payload.get("space_slug"))
+    return store.to_space(
+        workspace, payload.get("id"),
+        payload.get("space") or payload.get("space_slug"),
+        semester=payload.get("semester") or "")

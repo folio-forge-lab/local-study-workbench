@@ -197,12 +197,12 @@ class DoublePluginModeTests(unittest.TestCase):
 
     def test_both_plugins_coexist(self) -> None:
         health = self._get("/api/health")
-        self.assertEqual(health["tabs"], 7)
+        self.assertEqual(health["tabs"], 8)
         self.assertEqual(health["plugins"]["enabled"],
                          ["habit_pulse", "study_pack"])
         plugins = self._get("/api/plugins?probe=0")
         self.assertEqual([tab["id"] for tab in plugins["nav_tabs"]],
-                         ["habits", "board", "recall", "exam"])
+                         ["habits", "board", "notes", "recall", "exam"])
         for path in ("/api/sprint", "/api/board", "/api/habits"):
             self.assertTrue(self._get(path)["ok"], path)
         overview = self._get("/api/overview")

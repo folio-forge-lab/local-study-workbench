@@ -30,6 +30,7 @@ HOST_API_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})$")
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.py$")
 TAB_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+HEALTH_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
 
 class PluginError(RuntimeError):
@@ -77,6 +78,7 @@ class PluginManifest:
     actions: list[dict[str, Any]] = field(default_factory=list)
     import_hooks: list[dict[str, Any]] = field(default_factory=list)
     gateway_commands: list[dict[str, Any]] = field(default_factory=list)
+    health_checks: list[dict[str, Any]] = field(default_factory=list)
     directory: Path = field(default_factory=Path)
 
     def to_dict(self) -> dict[str, Any]:
@@ -95,6 +97,7 @@ class PluginManifest:
             "actions": [dict(item) for item in self.actions],
             "import_hooks": [dict(item) for item in self.import_hooks],
             "gateway_commands": [dict(item) for item in self.gateway_commands],
+            "health_checks": [dict(item) for item in self.health_checks],
         }
 
 
@@ -116,11 +119,18 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
             raise PluginError(f"插件 {plugin_id} 的 {kind}[{index}] 必须是对象。")
         entry = dict(item)
         handler = str(entry.get("handler") or "").strip()
-        if not handler:
+        if not handler and kind != "health_checks":
             raise PluginError(
                 f"插件 {plugin_id} 的 {kind}[{index}] 缺少 handler。")
         entry["handler"] = handler
-        if kind == "nav_tabs":
+        if kind == "health_checks":
+            check_id = str(entry.get("id") or "").strip()
+            if not HEALTH_ID_RE.match(check_id):
+                raise PluginError(
+                    f"插件 {plugin_id} 的健康探针 id 非法：{check_id!r}")
+            entry["id"] = check_id
+            entry["label"] = str(entry.get("label") or check_id).strip()
+        elif kind == "nav_tabs":
             tab_id = str(entry.get("id") or "").strip()
             if not TAB_ID_RE.match(tab_id):
                 raise PluginError(
@@ -198,6 +208,8 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
             payload.get("import_hooks"), "import_hooks", plugin_id),
         gateway_commands=_handler_list(
             payload.get("gateway_commands"), "gateway_commands", plugin_id),
+        health_checks=_handler_list(
+            payload.get("health_checks"), "health_checks", plugin_id),
         directory=path.parent,
     )
 

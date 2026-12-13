@@ -150,7 +150,9 @@ def import_schema() -> dict[str, Any]:
             "course": {
                 "slug": "必填；小写字母/数字开头，可含 . _ -",
                 "display_name": "可选；课程不在工作区时用于自动注册",
-                "domain / prefix / semester": "可选元数据",
+                "semester": "可选；优先于 metadata.session_manifest.session.semester，"
+                            "缺失时落入当前活跃学期",
+                "domain / prefix": "可选元数据",
                 "category": "可选；life/project/work/study。生活/项目/工作仅做轻量归档，"
                             "study（或未分类）触发学习钩子",
             },
@@ -229,12 +231,15 @@ def _normalize_bricks(raw: Any, session_id: str) -> tuple[dict[str, Any] | None,
 def _ensure_course(workspace: Workspace, *, slug: str, display_name: str,
                    domain: str, prefix: str, semester: str,
                    category: str = "") -> bool:
-    workspace.ensure_course_layout(slug)
-    try:
-        workspace.binding(slug)
+    workspace.ensure_course_layout(slug, semester or None)
+    if workspace._find_binding(slug, semester or None) is not None:
         return False
-    except Exception:  # noqa: BLE001 - 未注册，走创建分支
-        pass
+    course_dir = workspace.course_dir(slug, semester or None)
+    try:
+        root_rel = course_dir.resolve().relative_to(
+            workspace.root.resolve()).as_posix()
+    except ValueError:
+        root_rel = f"courses/{slug}"
     binding = CourseBinding(
         course_slug=slug,
         display_name=display_name or slug,
@@ -246,7 +251,7 @@ def _ensure_course(workspace: Workspace, *, slug: str, display_name: str,
             source_id=IMPORT_SOURCE_ID,
             kind="lecture",
             layout="flat_dir",
-            root=f"courses/{slug}/imports",
+            root=f"{root_rel}/imports",
             prefix="",
             file_glob="*.md",
             enabled=True,
@@ -291,7 +296,26 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
     title = str(session.get("title") or "").strip()
     domain = str(course_info.get("domain") or "").strip()
     prefix = str(course_info.get("prefix") or "").strip()
-    semester = str(course_info.get("semester") or "").strip()
+    metadata = payload.get("metadata")
+    metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+    manifest_hint = metadata.get("session_manifest")
+    manifest_hint = (dict(manifest_hint)
+                     if isinstance(manifest_hint, Mapping) else {})
+    manifest_session = manifest_hint.get("session")
+    manifest_session = (dict(manifest_session)
+                        if isinstance(manifest_session, Mapping) else {})
+    semester = str(course_info.get("semester")
+                   or manifest_session.get("semester")
+                   or session.get("semester") or "").strip()
+    semester_warnings: list[str] = []
+    if not semester:
+        semester = str(workspace.active_semester or "").strip()
+    if semester and semester not in {
+            entry.get("id") for entry in
+            workspace.semesters.get("semesters") or []}:
+        workspace.register_semester(semester)
+        semester_warnings.append(
+            f"已登记新的学期路由：{semester}；如非预期请调整导入包。")
     if not display_name:
         display_name = title or slug
 
@@ -308,7 +332,8 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         raise BundleError(f"import_id 非法：{import_id!r}")
 
     overwrite = bool(payload.get("overwrite"))
-    import_dir = workspace.paths(slug)["imports_dir"] / import_id
+    import_dir = workspace.paths(slug, semester or None)["imports_dir"] / \
+        import_id
     existing = import_dir.is_dir()
     if existing and not overwrite:
         raise BundleConflict(
@@ -340,9 +365,10 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
         write_file(f"notes/{pdf_name}", pdf_bytes)
 
     registry = registry or PluginRegistry(workspace.root)
-    try:
-        category = str(workspace.binding(slug).category or "").strip().lower()
-    except Exception:  # noqa: BLE001 - 未注册：以载荷声明为准
+    existing_binding = workspace._find_binding(slug, semester or None)
+    if existing_binding is not None:
+        category = str(existing_binding.category or "").strip().lower()
+    else:
         category = str(course_info.get("category") or "").strip().lower()
     if category not in ("", "life", "project", "work", "study"):
         category = ""
@@ -449,7 +475,7 @@ def import_bundle(workspace: Workspace, payload: Mapping[str, Any], *,
     course_created = _ensure_course(
         workspace, slug=slug, display_name=display_name, domain=domain,
         prefix=prefix, semester=semester, category=category)
-    warnings = list(hook_warnings)
+    warnings = list(semester_warnings) + list(hook_warnings)
     if not markdown and not pdf_bytes and "bricks" not in hook_summaries \
             and "questions" not in hook_summaries and not archived_payloads:
         warnings.append(

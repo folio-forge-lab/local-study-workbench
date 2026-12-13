@@ -29,6 +29,7 @@ from src.plugins.loader import discover, plugins_root  # noqa: E402
 from src.plugins.manager import (  # noqa: E402
     PluginInstallError,
     install_from_catalog,
+    install_from_local_dir,
     install_from_url,
     uninstall,
 )
@@ -157,12 +158,18 @@ def main(argv: list[str] | None = None) -> int:
                                 help="安装后保持停用")
 
     url_parser = sub.add_parser("install-url",
-                                help="从 GitHub 仓库或 ZIP 地址安装")
+                                help="从 GitHub 仓库、私有仓库或 ZIP 地址安装")
     url_parser.add_argument("url")
     url_parser.add_argument("--ref", default="")
     url_parser.add_argument("--subdir", default="")
     url_parser.add_argument("--data-dir", default=None)
     url_parser.add_argument("--no-enable", action="store_true")
+
+    dir_parser = sub.add_parser("install-dir",
+                                help="从本地目录安装（开发挂载 / 私有插件）")
+    dir_parser.add_argument("path")
+    dir_parser.add_argument("--data-dir", default=None)
+    dir_parser.add_argument("--no-enable", action="store_true")
 
     uninstall_parser = sub.add_parser("uninstall", help="卸载插件（保留用户数据）")
     uninstall_parser.add_argument("id")
@@ -180,6 +187,18 @@ def main(argv: list[str] | None = None) -> int:
             result = install_from_url(
                 args.url, plugins_dir=plugins_dir, data_dir=data_dir,
                 ref=args.ref or None, subdir=args.subdir or None,
+                enable=not args.no_enable)
+        except (CatalogError, PluginInstallError) as exc:
+            print(f"安装失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"已安装 {result['id']} v{result.get('version', '')} "
+              f"→ {result['path']}")
+        return 0
+    if args.command == "install-dir":
+        data_dir = _data_dir(args.data_dir)
+        try:
+            result = install_from_local_dir(
+                args.path, plugins_dir=plugins_dir, data_dir=data_dir,
                 enable=not args.no_enable)
         except (CatalogError, PluginInstallError) as exc:
             print(f"安装失败：{exc}", file=sys.stderr)

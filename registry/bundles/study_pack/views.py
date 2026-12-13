@@ -168,6 +168,7 @@ def board_view(workspace: Workspace) -> dict[str, Any]:
             lecture = lectures.get(stem) or {}
             heatmap.append({
                 "course": binding.course_slug,
+                "course_name": binding.display_name or binding.course_slug,
                 "lecture_stem": stem,
                 "date": lecture.get("date") or "",
                 "title": lecture.get("title") or stem,

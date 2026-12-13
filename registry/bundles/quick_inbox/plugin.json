@@ -59,5 +59,12 @@
       "usage": "/clips",
       "summary": "查看最近 5 条剪藏"
     }
+  ],
+  "health_checks": [
+    {
+      "id": "quick_inbox.store",
+      "label": "剪藏存储",
+      "handler": "health_store"
+    }
   ]
 }

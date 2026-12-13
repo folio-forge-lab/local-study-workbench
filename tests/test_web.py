@@ -88,6 +88,12 @@ class WebTests(unittest.TestCase):
         self.assertIn("插件市场", page)
         self.assertIn("通过仓库 URL 安装", page)
         self.assertIn("不保证适配性与安全性", page)
+        self.assertIn('id="semester-select"', page)
+        self.assertIn('id="teaching-week"', page)
+        self.assertIn('id="overview-health"', page)
+        self.assertIn('id="smart-parse-text"', page)
+        self.assertIn("300 秒核对确认", page)
+        self.assertIn("跨学期全局搜索", page)
         self.assertIn("/api/v1/setup/status", page)
         self.assertIn("/api/v1/plugins/catalog", page)
         self.assertNotIn("localhost:8768", page)
@@ -104,7 +110,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(study["enabled"])
         self.assertTrue(study["auto_enabled"])
         self.assertEqual([tab["id"] for tab in plugins["nav_tabs"]],
-                         ["board", "recall", "exam"])
+                         ["board", "notes", "recall", "exam"])
         self.assertEqual(plugins["studio"]["service"], "note-studio")
 
         status, asset, headers = self._get(
@@ -155,7 +161,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("due_recall", widget_ids)
         self.assertIn("exam_countdown", widget_ids)
         health = json.loads(self._get("/api/health")[1])
-        self.assertEqual(health["tabs"], 6)
+        self.assertEqual(health["tabs"], 7)
         self.assertEqual(health["plugins"]["enabled"], ["study_pack"])
 
     def test_lecture_preview_and_cheatsheet(self) -> None:
@@ -528,14 +534,14 @@ class EmptyOnboardingWebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(payload["plugin"]["enabled"])
         self.assertEqual([tab["id"] for tab in payload["nav_tabs"]],
-                         ["board", "recall", "exam"])
+                         ["board", "notes", "recall", "exam"])
         status, body, _headers = self._get("/api/sprint")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         state = load_json(self.wb / "state" / "plugins.json")
         self.assertTrue(state["plugins"]["study_pack"]["enabled"])
         health = json.loads(self._get("/api/health")[1])
-        self.assertEqual(health["tabs"], 6)
+        self.assertEqual(health["tabs"], 7)
 
         status, payload = self._post("/api/plugins/study_pack/toggle", {})
         self.assertFalse(payload["plugin"]["enabled"])

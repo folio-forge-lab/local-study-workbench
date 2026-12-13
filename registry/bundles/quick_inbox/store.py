@@ -138,6 +138,7 @@ def _load(path: Path) -> dict[str, Any]:
                      _default_title(content, url, bool(url)),
             "tags": _normalize_tags(item.get("tags")),
             "archived": bool(item.get("archived")),
+            "semester": str(item.get("semester") or ""),
             "created_at": str(item.get("created_at") or ""),
             "updated_at": str(item.get("updated_at") or ""),
             "saved_to": [],
@@ -153,6 +154,7 @@ def _load(path: Path) -> dict[str, Any]:
             payload["saved_to"].append({
                 "space": space,
                 "space_name": str(saved.get("space_name") or "").strip(),
+                "semester": str(saved.get("semester") or ""),
                 "path": rel,
                 "url": str(saved.get("url") or ""),
                 "at": str(saved.get("at") or ""),
@@ -204,7 +206,7 @@ def _sorted_clips(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def create(workspace, content: Any, tags: Any = None, title: Any = "",
-           *, now: datetime | None = None,
+           *, semester: Any = "", now: datetime | None = None,
            fetch_title: bool = True) -> dict[str, Any]:
     text = str(content or "").strip()
     if not text:
@@ -226,6 +228,8 @@ def create(workspace, content: Any, tags: Any = None, title: Any = "",
             "title": final_title,
             "tags": _normalize_tags(tags),
             "archived": False,
+            "semester": str(semester
+                            or getattr(workspace, "semester_id", "") or ""),
             "created_at": _stamp(now),
             "updated_at": _stamp(now),
             "saved_to": [],
@@ -305,24 +309,30 @@ def _markdown(clip: dict[str, Any], space_name: str,
 
 
 def to_space(workspace, clip_id: Any, space_slug: Any, *,
-             now: datetime | None = None) -> dict[str, Any]:
+             semester: Any = "", now: datetime | None = None
+             ) -> dict[str, Any]:
     """把一条剪藏写成指定生活 / 项目空间里的 Markdown 资料。"""
     slug = str(space_slug or "").strip()
     if not slug:
         raise ClipError("请选择目标空间。")
-    binding = workspace.binding(slug)
-    category = str(binding.category or "").strip().lower()
-    if category not in SPACE_CATEGORIES:
-        raise ClipError("只能转存到生活（life）或项目（project）空间。")
     path = store_path(workspace)
     with _lock(path):
         data = _load(path)
         clip = _copy_clip(_find(data, clip_id))
+    wanted_semester = str(semester or clip.get("semester") or "").strip()
+    binding = workspace._find_binding(slug, wanted_semester or None)
+    if binding is None:
+        binding = workspace.binding(slug)
+    category = str(binding.category or "").strip().lower()
+    if category not in SPACE_CATEGORIES:
+        raise ClipError("只能转存到生活（life）或项目（project）空间。")
     stamp = _stamp(now)
     space_name = binding.display_name or binding.course_slug
+    semester_id = workspace.semester_of(binding)
     year = str((now or datetime.now()).year)
     filename = _safe_filename(clip.get("title") or "", clip["id"])
-    base = (workspace.course_dir(binding.course_slug) / "materials").resolve()
+    base = (workspace.course_dir(binding.course_slug, semester_id) /
+            "materials").resolve()
     target = (base / SPACE_FOLDER / year / filename).resolve()
     try:
         target.relative_to(base)
@@ -335,6 +345,7 @@ def to_space(workspace, clip_id: Any, space_slug: Any, *,
     entry = {
         "space": binding.course_slug,
         "space_name": space_name,
+        "semester": semester_id,
         "path": relative,
         "url": file_url,
         "at": stamp,

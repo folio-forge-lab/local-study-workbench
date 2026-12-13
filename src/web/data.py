@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
+from ..common import semesters as semester_registry
 from ..common.workspace import (
     Workspace,
     resolve_source_root,
@@ -27,11 +28,13 @@ from ..onboarding import demo_status
 from ..planner import (
     add_ddl,
     bucketize,
+    build_brief,
     complete_ddl,
     list_ddls,
     update_ddl,
 )
 from ..watchers import run_watch
+from . import affairs_tools
 
 MATERIAL_STATUSES = {"todo": "未做", "doing": "在做", "done": "已完成"}
 MATERIAL_STATUS_ORDER = ("todo", "doing", "done")
@@ -68,6 +71,44 @@ def _stamp(now: datetime | None = None) -> str:
 def space_category_label(category: str) -> str:
     text = str(category or "").strip()
     return SPACE_CATEGORY_LABELS.get(text, text)
+
+
+def semester_context(workspace: Workspace) -> dict[str, Any]:
+    entry = workspace.semester_entry()
+    return {
+        "id": workspace.semester_id,
+        "display_name": str(entry.get("display_name") or workspace.semester_id),
+        "start_date": str(entry.get("start_date") or ""),
+        "teaching_week": workspace.teaching_week(),
+        "active": workspace.semester_id == workspace.active_semester,
+        "active_id": workspace.active_semester,
+        "layout": workspace.layout_mode,
+    }
+
+
+def _ddl_in_semester(workspace: Workspace):
+    active = workspace.active_semester
+    mapping = {
+        binding.course_slug: (semester_registry.normalize_id_safe(
+            binding.semester) or active)
+        for binding in workspace.all_courses
+    }
+    current = workspace.semester_id
+
+    def keep(row: dict[str, Any]) -> bool:
+        course = str(row.get("course") or "").strip()
+        if course and course in mapping:
+            return mapping[course] == current
+        return current == active
+
+    return keep
+
+
+def _filter_ddl_buckets(workspace: Workspace, buckets: dict[str, list]
+                        ) -> dict[str, list]:
+    keep = _ddl_in_semester(workspace)
+    return {key: [row for row in rows if keep(row)]
+            for key, rows in buckets.items()}
 
 
 # ------------------------------------------------------------ 空间资料 ----
@@ -322,6 +363,7 @@ def _space_row(workspace: Workspace, binding,
         "category_label": space_category_label(binding.category),
         "domain": binding.domain,
         "semester": binding.semester,
+        "semester_id": workspace.semester_of(binding),
         "exam": dict(binding.exam or {}),
         "items": items,
         "lectures": lectures,
@@ -436,7 +478,8 @@ def overview(workspace: Workspace, registry=None, *,
             "items": len(row["items"]),
             "notes": len(row["lectures"]),
         })
-    buckets = bucketize(workspace.root / "ddls.json", now)
+    buckets = _filter_ddl_buckets(
+        workspace, bucketize(workspace.root / "ddls.json", now))
     events_path = workspace.root / "watch_events.json"
     events = 0
     if events_path.is_file():
@@ -453,6 +496,7 @@ def overview(workspace: Workspace, registry=None, *,
             "name": str(workspace.workspace.get("workspace_name")
                         or workspace.root.name),
         },
+        "semester": semester_context(workspace),
         "spaces": spaces,
         "courses": [{"slug": row["slug"], "name": row["name"]}
                     for row in spaces],
@@ -492,7 +536,8 @@ def overview(workspace: Workspace, registry=None, *,
 def affairs_view(workspace: Workspace, *, now: datetime | None = None
                  ) -> dict[str, Any]:
     now = now or datetime.now()
-    buckets = bucketize(workspace.root / "ddls.json", now)
+    buckets = _filter_ddl_buckets(
+        workspace, bucketize(workspace.root / "ddls.json", now))
     material_courses = spaces_view(workspace, None)["spaces"]
     attachments = {
         row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"][:8]
@@ -529,12 +574,20 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
     queue_items = list_queue(workspace.root)
     rules = _read_json(workspace.root / "watch_rules.json", {})
     calendar_path = workspace.root / "calendar.ics"
+    pending_ddls = [attach(item) for item in
+                    list_ddls(workspace.root / "ddls.json",
+                              bucket="pending", now=now)]
+    keep = _ddl_in_semester(workspace)
+    pending_ddls = [row for row in pending_ddls if keep(row)]
     return {
         "ok": True,
+        "semester": semester_context(workspace),
         "ddls": buckets,
-        "pending_ddls": [attach(item) for item in
-                         list_ddls(workspace.root / "ddls.json",
-                                   bucket="pending", now=now)],
+        "pending_ddls": pending_ddls,
+        "brief": affairs_tools.latest_brief(workspace),
+        "notify_detail": affairs_tools.notify_detail(workspace),
+        "sync": affairs_tools.sync_summary(workspace),
+        "parse_pending": affairs_tools.pending_parse_count(workspace),
         "events": events[:20],
         "notify": {
             "items": queue_items[:10],
@@ -644,6 +697,8 @@ def run_action(workspace: Workspace, action: str,
     if action == "ddl.complete":
         return {"ok": True, "item": complete_ddl(
             workspace.root / "ddls.json", args.get("id"), by="web")}
+    if action == "brief.build":
+        return build_brief(workspace.root)
     if action == "watchers.run":
         return run_watch(
             workspace.root, targets=args.get("targets") or None,
@@ -669,6 +724,133 @@ def run_action(workspace: Workspace, action: str,
         raise WebError("该动作属于尚未启用的学习插件（Study Pack）；"
                        "请在右上角「插件中心」启用后重试。")
     raise WebError(f"不支持的控制台动作：{action}")
+
+
+# ------------------------------------------------------------ 学期与检索 ----
+def semesters_view(workspace: Workspace) -> dict[str, Any]:
+    payload = workspace.semester_view()
+    for entry in payload.get("semesters") or []:
+        entry["course_count"] = len(workspace.courses_for(entry["id"]))
+    payload["ok"] = True
+    return payload
+
+
+def _lecture_hits(workspace: Workspace, binding, query: str,
+                  limit: int) -> list[dict[str, Any]]:
+    needle = query.casefold()
+    rows: list[dict[str, Any]] = []
+    sessions = _sessions_raw(workspace, binding.course_slug)
+    for entry in sessions.get("sessions") or []:
+        if not isinstance(entry, dict) or len(rows) >= limit:
+            continue
+        title = str(entry.get("title") or entry.get("session_id") or "")
+        stem = str(entry.get("session_id") or "")
+        haystack = " ".join((title, stem, str(entry.get("section") or "")))
+        if needle not in haystack.casefold():
+            continue
+        rows.append({
+            "type": "lecture",
+            "semester_id": workspace.semester_of(binding),
+            "course": binding.course_slug,
+            "course_name": binding.display_name or binding.course_slug,
+            "title": title,
+            "stem": stem,
+            "meta": " · ".join(part for part in (
+                str(entry.get("lecture_date") or ""),
+                str(entry.get("source_kind") or ""),
+                stem) if part),
+        })
+    return rows
+
+
+def _brick_hits(workspace: Workspace, binding, query: str,
+                limit: int) -> list[dict[str, Any]]:
+    needle = query.casefold()
+    rows: list[dict[str, Any]] = []
+    index = _read_json(workspace.paths(binding.course_slug)["bricks_index"], {})
+    for lecture in index.get("lectures") or []:
+        if not isinstance(lecture, dict):
+            continue
+        for brick in lecture.get("bricks") or []:
+            if len(rows) >= limit or not isinstance(brick, dict):
+                continue
+            title = str(brick.get("title") or "")
+            if needle not in title.casefold():
+                continue
+            rows.append({
+                "type": "brick",
+                "semester_id": workspace.semester_of(binding),
+                "course": binding.course_slug,
+                "course_name": binding.display_name or binding.course_slug,
+                "title": title,
+                "stem": str(lecture.get("lecture_stem") or ""),
+                "meta": " · ".join(part for part in (
+                    str(lecture.get("date") or ""),
+                    "知识砖",
+                    str(brick.get("kind") or "")) if part),
+            })
+    return rows
+
+
+def _material_hits(workspace: Workspace, binding, query: str,
+                   limit: int) -> list[dict[str, Any]]:
+    needle = query.casefold()
+    rows: list[dict[str, Any]] = []
+    for item in _iter_space_materials(workspace, binding, {}):
+        if len(rows) >= limit:
+            break
+        haystack = " ".join((str(item.get("name") or ""),
+                             str(item.get("title") or ""),
+                             str(item.get("category") or "")))
+        if needle not in haystack.casefold():
+            continue
+        rows.append({
+            "type": "material",
+            "semester_id": workspace.semester_of(binding),
+            "course": binding.course_slug,
+            "course_name": binding.display_name or binding.course_slug,
+            "title": str(item.get("name") or item.get("title") or ""),
+            "stem": "",
+            "url": str(item.get("url") or ""),
+            "kind": str(item.get("kind") or ""),
+            "meta": " · ".join(part for part in (
+                str(item.get("category") or ""),
+                str(item.get("year") or "")) if part),
+        })
+    return rows
+
+
+def search_all(workspace: Workspace, query: str,
+               *, limit: int = 40) -> dict[str, Any]:
+    """跨学期全局搜索：讲次标题、知识砖标题与资料文件名。"""
+    text = str(query or "").strip()
+    if len(text) < 1:
+        return {"ok": True, "q": text, "total": 0, "groups": []}
+    per_semester = max(6, limit // max(1, len(
+        workspace.semesters.get("semesters") or [1])))
+    groups: list[dict[str, Any]] = []
+    total = 0
+    for entry in workspace.semesters.get("semesters") or []:
+        semester_id = entry["id"]
+        view = Workspace.open(workspace.root, semester=semester_id)
+        items: list[dict[str, Any]] = []
+        for binding in view.courses:
+            for collector in (_lecture_hits, _brick_hits, _material_hits):
+                remaining = per_semester - len(items)
+                if remaining <= 0:
+                    break
+                items.extend(collector(view, binding, text, remaining))
+        if not items:
+            continue
+        total += len(items)
+        groups.append({
+            "semester_id": semester_id,
+            "display_name": entry.get("display_name") or semester_id,
+            "active": semester_id == workspace.active_semester,
+            "items": items[:per_semester],
+        })
+    groups.sort(key=lambda group: (not group["active"], group["semester_id"]))
+    return {"ok": True, "q": text, "total": total, "groups": groups}
 
 
 # -------------------------------------------------------------- 日历导出 ----

@@ -31,6 +31,7 @@ from src.plugins.loader import HOST_API_VERSION  # noqa: E402
 from src.plugins.manager import (  # noqa: E402
     PluginInstallError,
     install_from_catalog,
+    install_from_local_dir,
     install_from_zip_bytes,
     install_from_url,
     resolve_source,
@@ -200,6 +201,41 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(
             (self.plugins / "study_pack" / "plugin.json").is_file())
         self.assertTrue(registry.enabled("study_pack"))
+
+
+class LocalDirInstallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = self.tmp / "wb"
+        self.wb.mkdir()
+        self.plugins = self.tmp / "plugins"
+        self.source = self.tmp / "dev_plugin"
+        self.source.mkdir()
+        (self.source / "plugin.json").write_text(json.dumps(
+            _manifest("dev_plugin")), encoding="utf-8")
+        (self.source / "plugin.py").write_text("\n", encoding="utf-8")
+
+    def test_local_dir_install_and_host_api_check(self) -> None:
+        result = install_from_local_dir(
+            self.source, plugins_dir=self.plugins, data_dir=self.wb)
+        self.assertEqual(result["id"], "dev_plugin")
+        self.assertTrue((self.plugins / "dev_plugin" / "plugin.json").is_file())
+        state = json.loads((self.wb / "state" / "plugins.json").read_text(
+            encoding="utf-8"))
+        self.assertTrue(state["plugins"]["dev_plugin"]["enabled"])
+        with self.assertRaises(PluginInstallError):
+            install_from_local_dir(self.source, plugins_dir=self.plugins,
+                                   data_dir=self.wb)
+
+    def test_local_dir_host_api_mismatch(self) -> None:
+        (self.source / "plugin.json").write_text(json.dumps(
+            _manifest("dev_plugin", host_api="9.9")), encoding="utf-8")
+        with self.assertRaises(PluginInstallError) as ctx:
+            install_from_local_dir(self.source, plugins_dir=self.plugins,
+                                   data_dir=self.wb)
+        self.assertIn("不兼容", str(ctx.exception))
 
 
 class ZipInstallTests(unittest.TestCase):

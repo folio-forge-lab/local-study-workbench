@@ -16,6 +16,13 @@
       "handler": "tab_board"
     },
     {
+      "id": "notes",
+      "label": "笔记",
+      "icon": "✎",
+      "render": "web/notes.js",
+      "handler": "tab_notes"
+    },
+    {
       "id": "recall",
       "label": "复习",
       "icon": "↻",
@@ -76,6 +83,21 @@
       "handler": "get_cheatsheet"
     },
     {
+      "method": "GET",
+      "path": "/api/notes",
+      "handler": "get_notes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/notes/search",
+      "handler": "get_notes_search"
+    },
+    {
+      "method": "POST",
+      "path": "/api/notes/pin",
+      "handler": "post_notes_pin"
+    },
+    {
       "method": "POST",
       "path": "/api/ingest/wrong-image",
       "handler": "post_ingest_wrong_image"
@@ -115,6 +137,18 @@
     {
       "id": "questions",
       "handler": "hook_import_questions"
+    }
+  ],
+  "health_checks": [
+    {
+      "id": "study_pack.bricks",
+      "label": "知识砖索引",
+      "handler": "health_bricks"
+    },
+    {
+      "id": "study_pack.questions",
+      "label": "题库与 FTS5",
+      "handler": "health_questions"
     }
   ]
 }

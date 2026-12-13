@@ -113,7 +113,7 @@ class RegistryStateTests(unittest.TestCase):
         self.assertTrue(registry.enabled("study_pack"))
         self.assertIn("study_pack", registry.auto_enabled)
         self.assertEqual([tab["id"] for tab in registry.nav_tabs()],
-                         ["board", "recall", "exam"])
+                         ["board", "notes", "recall", "exam"])
         state = load_json(workspace / "state" / "plugins.json")
         self.assertTrue(state["plugins"]["study_pack"]["enabled"])
         self.assertEqual(state["plugins"]["study_pack"]["source"], "auto")
@@ -611,7 +611,7 @@ class BridgeContractTests(unittest.TestCase):
         self.assertTrue(plugins["ok"])
         self.assertEqual(
             [tab["id"] for tab in plugins["nav_tabs"]],
-            ["board", "recall", "exam"])
+            ["board", "notes", "recall", "exam"])
 
     def test_gateway_disabled_mode(self) -> None:
         empty = self.tmp / "empty"

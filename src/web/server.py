@@ -22,6 +22,7 @@ from ..contracts.models import ContractError
 from ..onboarding import clear_demo, create_course, load_demo
 from ..plugins import PluginRegistry, RegistryError
 from ..plugins import api as plugin_api
+from ..plugins.health import collect_health
 from ..plugins.loader import plugins_root
 from . import data
 from .page import PAGE
@@ -128,8 +129,9 @@ class WebHandler(BaseHTTPRequestHandler):
         self._send(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                    status=status, extra_headers=extra_headers)
 
-    def _workspace(self) -> Workspace:
-        return Workspace.open(self.server.data_dir)
+    def _workspace(self, semester: str = "") -> Workspace:
+        return Workspace.open(self.server.data_dir,
+                              semester=semester or None)
 
     def _registry(self) -> PluginRegistry:
         return self.server.registry()
@@ -200,9 +202,15 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             registry = self._registry()
+            workspace = Workspace.open(self.server.data_dir)
             self._json({"ok": True, "service": "folioforge-web",
                         "require_token": self.server.require_token,
                         "tabs": 3 + len(registry.nav_tabs()),
+                        "semester": {
+                            "id": workspace.semester_id,
+                            "active": workspace.active_semester,
+                            "teaching_week": workspace.teaching_week(),
+                        },
                         "plugins": {
                             "enabled": [manifest.plugin_id
                                         for manifest in
@@ -210,6 +218,20 @@ class WebHandler(BaseHTTPRequestHandler):
                         }})
             return
         query = parse_qs(parsed.query or "")
+        if path == "/api/semesters":
+            workspace = Workspace.open(self.server.data_dir)
+            self._json(data.semesters_view(workspace))
+            return
+        if path == "/api/search":
+            workspace = Workspace.open(self.server.data_dir)
+            q = (query.get("q") or [""])[0]
+            self._json(data.search_all(workspace, q))
+            return
+        if path == "/api/v1/health":
+            workspace = self._workspace()
+            registry = self._registry()
+            self._json(collect_health(workspace, registry))
+            return
         if path == "/api/plugins":
             probe = (query.get("probe") or ["1"])[0] != "0"
             self._json(self._plugins_payload(probe=probe))
@@ -228,7 +250,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.server.data_dir, self.server.plugins_dir))
             return
         try:
-            workspace = self._workspace()
+            semester = (query.get("semester") or [""])[0].strip()
+            workspace = self._workspace(semester)
             if path == "/api/spaces":
                 slug = (query.get("space") or query.get("course") or [""])[0]
                 self._json(data.spaces_view(workspace, self._registry(), slug))
@@ -410,8 +433,46 @@ class WebHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/studio/open":
                 self._json(open_studio())
                 return
-            workspace = self._workspace()
+            base_workspace = Workspace.open(self.server.data_dir)
+            if path == "/api/semesters/active":
+                semester_id = str(payload.get("id")
+                                  or payload.get("semester") or "").strip()
+                if not semester_id:
+                    raise data.WebError("缺少学期 id。")
+                base_workspace.set_active_semester(semester_id)
+                self._json(data.semesters_view(
+                    Workspace.open(self.server.data_dir)))
+                return
+            if path in ("/api/semesters/register", "/api/semesters/update"):
+                semester_id = str(payload.get("id")
+                                  or payload.get("semester") or "").strip()
+                if not semester_id:
+                    raise data.WebError("缺少学期 id。")
+                base_workspace.register_semester(
+                    semester_id,
+                    display_name=str(payload.get("display_name") or ""),
+                    start_date=str(payload.get("start_date") or ""),
+                    aliases=payload.get("aliases")
+                    if isinstance(payload.get("aliases"), list) else None)
+                self._json(data.semesters_view(
+                    Workspace.open(self.server.data_dir)))
+                return
+            query = parse_qs(parsed.query or "")
+            semester = str(payload.get("semester")
+                           or (query.get("semester") or [""])[0] or "").strip()
+            workspace = self._workspace(semester)
             registry = self._registry()
+            if path == "/api/v1/affairs/parse":
+                self._json(data.affairs_tools.parse_notice(
+                    workspace, str(payload.get("text") or "")))
+                return
+            if path == "/api/v1/affairs/confirm":
+                overrides = payload.get("fields")
+                self._json(data.affairs_tools.confirm_notice(
+                    workspace, str(payload.get("token") or ""),
+                    overrides=overrides if isinstance(overrides, dict)
+                    else None))
+                return
             if path == "/api/v1/plugins/install":
                 self._json(plugin_api.install_payload(
                     payload, self.server.data_dir, self.server.plugins_dir))

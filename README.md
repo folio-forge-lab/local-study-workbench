@@ -53,7 +53,12 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | --- | --- |
 | 概览 | 看今天的待办、活跃空间、监控提醒；启用的插件会把自己的卡片放到这里 |
 | 空间与资料 | 新建生活 / 项目 / 工作 / 学习空间，按类型和年份收资料，内嵌预览 PDF / Markdown |
-| 事务与监控 | 管理 DDL、周期性琐事、网页变动提醒、通知队列，导出 `.ics` 日历 |
+| 事务与监控 | 智能解析待办、管理 DDL 与周期性琐事、晨间简报、网页变动提醒、通知队列，导出 `.ics` 日历 |
+
+顶栏提供**学期切换器**与教学周徽标：冲刺、DDL、热力图、模拟考默认只展示当前
+活跃学期；切到历史学期自动进入只读查阅，`搜索` 按钮支持跨学期全局检索。
+右上角健康指示器（`系统正常 · N/N`）汇总宿主与已启用插件的动态探针，点击可查看
+心跳、状态与运行指标。
 
 右上角「插件中心」分「已安装」与「插件市场」两页：启停、卸载与安装都在这里完成；
 插件代码统一安装在 git 忽略的 `plugins/` 目录，停用或卸载只解除挂载、删除代码，
@@ -73,7 +78,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | --- | --- | --- |
 | **灵感剪藏 Quick Inbox** | 先收进来，再慢慢整理 | 记录一句话或粘贴链接；链接自动尝试补网页标题；支持标签、搜索、归档，并可一键转存成生活 / 项目空间的 Markdown 资料 |
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
-| **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、间隔复习、模拟考、速查表；启用后才会出现「看板 / 复习 / 考试」标签 |
+| **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -125,7 +130,9 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 | 模块 | 能力 | 入口 |
 | --- | --- | --- |
 | 空间与资料 | 生活 / 项目 / 工作 / 学习分类、资料手风琴、PDF / Markdown 抽屉预览、Note Studio 入口 | `src/web/` |
-| 事务与监控 | DDL 生命周期、**周期性琐事自动顺延**、网页变动监控、通知队列、`.ics` 日历导出 | `src/planner/`、`src/watchers/`、`src/notifier/` |
+| 学期与教学周 | `semesters.json` 顶层学期维度、活跃学期 / 历史学期只读切换、开学日期与 `第 X 教学周` | `src/common/semesters.py` |
+| 事务与监控 | DDL 生命周期、**周期性琐事自动顺延**、300 秒智能解析、晨间简报、网页变动监控、通知队列、外部同步摘要、`.ics` 导出 | `src/planner/`、`src/watchers/`、`src/notifier/` |
+| 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针、心跳与指标聚合 | `src/plugins/health.py` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 自然语言确认状态机、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
@@ -135,7 +142,8 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
-| 知识砖看板 | 零模型依赖切砖、跨讲索引、热力图与检索 | `python -m src.bricks`（转发层） |
+| 知识砖看板 | 零模型依赖切砖、两级课程 / 讲次热力图、跨讲索引与检索 | `python -m src.bricks`（转发层） |
+| 笔记栏目 | 课程星标、置顶讲次、统一讲次列表 + Markdown/PDF 分屏阅读、FTS5 全文检索 | `/api/notes` |
 | 间隔复习 | 三色掌握度、`again/hard/good` SRS、每日冲刺 | `python -m src.bricks sprint/review` |
 | 模拟考 | 按章节 / 标签抽题、笔试 / OJ、3 级提示、错题本联动 | `python -m src.exam` |
 | 速查表 | 安全双栏、LaTeX 净化、固定文件名原子覆盖、弱项汇编 | `python -m src.compendium` |
@@ -189,8 +197,14 @@ python tools/setup.py --data-dir ./my-workbench      # 初始化向导：默认�
 python tools/plugin_manager.py list                  # 查看清单与本地安装状态
 python tools/plugin_manager.py install study_pack quick_inbox --data-dir ./my-workbench
 python tools/plugin_manager.py install-url https://github.com/<owner>/<repo> --ref main
+python tools/plugin_manager.py install-dir ./my-local-plugin --data-dir ./my-workbench
 python tools/plugin_manager.py uninstall habit_pulse --data-dir ./my-workbench
 ```
+
+`install-url` 同时接受 GitHub 公开仓库、私有仓库归档地址与普通 ZIP 地址
+（私有仓库可用环境变量 `FOLIOFORGE_PLUGIN_TOKEN` 提供只读令牌）；
+`install-dir` 用于本地开发目录挂载。两者都会先校验 `plugin.json`、拦截路径穿越，
+并执行 `host_api` 主 / 次版本兼容检查，通过后才原子移入 `plugins/<id>/`。
 
 Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用）：
 
@@ -201,6 +215,16 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/v1/plugins/uninstall` | 卸载插件代码（保留全部用户数据） |
 | GET | `/api/v1/setup/status` | 初始化状态与是否需要首启向导 |
 | POST | `/api/v1/setup/complete` | 记录“已安装所选”或“仅纯净底座” |
+| GET | `/api/semesters` | 学期注册表、活跃学期与教学周 |
+| POST | `/api/semesters/active` | 切换活跃学期 |
+| POST | `/api/semesters/register` | 登记新学期的名称 / 开学日期 / 别名 |
+| GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
+| GET | `/api/v1/health` | 宿主 + 已启用插件的动态健康探针聚合 |
+| GET | `/api/notes` | 笔记栏目：课程目录、置顶、统一讲次与产物 |
+| GET | `/api/notes/search?q=` | 讲次标题、概念定理与正文片段 FTS5 检索 |
+| POST | `/api/notes/pin` | 课程 / 讲次 / 合订本 / 速查表置顶 |
+| POST | `/api/v1/affairs/parse` | 整段通知 / 口语指令智能解析（300 秒有效） |
+| POST | `/api/v1/affairs/confirm` | 核对通过后写入 DDL |
 
 安全与隔离边界：
 
@@ -244,8 +268,8 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 ├─ examples/
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
-├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py
-├─ tests/                    183 项离线单元测试（localhost / mock）
+├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
+├─ tests/                    204 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -254,15 +278,20 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 
 ```text
 <data_dir>/
-├─ workspace.json  courses.json  ddls.json          # 空间 / 待办（含 repeat）
-├─ watch_rules.json  watch_events.json  notify_queue.json
+├─ workspace.json  courses.json  semesters.json     # 工作区 / 空间 / 学期注册表
+├─ ddls.json  watch_rules.json  watch_events.json  notify_queue.json
 ├─ calendar.ics  briefs/  state/plugins.json  state/setup.json
+├─ state/health_reports.json                        # 插件健康心跳
+├─ state/affairs_parse.json                         # 智能解析 300 秒核对
+├─ state/sync_status.json                           # 可选：外部同步通用 Schema
 ├─ plugin_data/<plugin_id>/                          # 新插件私有数据（隔离）
-└─ courses/<space_slug>/
+│  └─ study_pack/pins.json                          # 课程 / 讲次置顶
+└─ courses/<semester>/<space_slug>/                 # 学期分桶；旧路径仍可兼容读取
    ├─ course_meta.json  sessions_index.json          # category: life/project/work/study
    ├─ materials/<类型>/<年份>/...                     # 空间资料（PDF / 图片 / Markdown）
    ├─ imports/<import_id>/                           # 外部笔记包
-   └─ bricks/  mastery.json  cheatsheets/  bank/      # Study Pack 启用后使用
+   ├─ bricks/  mastery.json  cheatsheets/  bank/      # Study Pack 启用后使用
+   └─ bank/notes_fts.sqlite                          # 笔记全文检索（运行期产物）
 ```
 
 ## 进阶：命令行与开发者自检
@@ -316,10 +345,15 @@ python -m src.web --data-dir /tmp/my-workbench --print-token   # 查看 Token
 plugins/<plugin_id>/          # 安装后的位置（git 忽略）
 ├─ plugin.json    # id / name / version / host_api / default_enabled /
 │                 # nav_tabs / overview_widgets / api_handlers / actions /
-│                 # import_hooks / gateway_commands
+│                 # import_hooks / gateway_commands / health_checks
 ├─ plugin.py      # on_load / on_enable / on_disable + handler 函数
 └─ web/*.js       # window.FolioForge.registerTab(id, render) 前端入口
 ```
+
+生命周期钩子还会收到 `host_api` 句柄；插件可声明 `health_checks` 并在启用 /
+轮询时调用 `host_api.report_health(check_id, status, summary, metrics)` 上报
+`healthy / degraded / stale / error` 与运行指标。宿主固定注册 2 项基础探针，
+并只聚合当前处于 `enabled` 状态的插件探针，启停插件时监控项数量自动增减。
 
 - `host_api` 为必填字段（当前宿主 `1.6`）；主版本不同或次版本超前会被拒绝加载；
 - 启停状态保存在 `<工作区>/state/plugins.json`；初始化结果在 `state/setup.json`；
@@ -461,31 +495,30 @@ Note Studio 侧的安装与环境要求见其仓库 README；本仓库只约定�
 | 8766 | 本仓库 HTTP 网关 | 指令接口 + `/api/v1/import/bundle` |
 | 8768 | `local-study-core` Note Studio | 拖拽式笔记生成，可回链本仓库 |
 
-## 设计边界：开源通用内核 vs 私有外部适配器
+## 架构边界与插件扩展
 
-| 层 | 开源通用内核（本仓库） | 私有外部适配器（不进入本仓库） |
+宿主内核按职责分层，官方基础插件与用户 / 第三方插件共用同一套契约：
+
+| 层 | 职责 | 入口 |
 | --- | --- | --- |
-| 数据与契约 | 工作区布局、全部 Schema、原子写与文件锁 | 个人 `data_dir`、真实空间与学习数据 |
-| 资料入库 | 只读扫描 `core_output` / `flat_dir`、题库导入与 FTS5 | 各校教学网/网盘抓取、下载器与 Cookie 登录 |
-| 学习插件 | 切砖、SRS、速查表、模拟考、错题本（Study Pack） | 个人题库、笔记与考试资料内容 |
-| 公开监控 | `rss` / `github_release` / `html_selector` 通用适配器 | 需要登录的私有页面采集脚本 |
-| 日程 | DDL（含周期顺延）、ICS、晨间简报、外部路径/Gist 同步钩子 | 个人日历账号、Gist ID 与真实令牌 |
-| 通知 | bark / webhook / telegram / smtp 四通道与队列 | 私有 IM 转发进程、桌面客户端自动化、具体收件人 |
-| 指令接入 | 本地 HTTP 网关、Bearer Token、确认状态机 | 外部 IM 机器人托管服务与公网部署 |
-| Web | 三基础标签、插件中心、离线 KaTeX、隔离问答 | 反向代理、域名、公网访问控制策略 |
-| 增强能力 | 标准 LLM / 视觉 / OCR / 天气回调接口 | 具体模型供应商 SDK、API Key、OCR 安装包 |
+| 数据与契约 | 工作区布局、学期维度、全部 Schema、原子写与文件锁 | `src/contracts/`、`src/common/` |
+| 资料与检索 | 只读扫描上游、资料归档、题库与笔记 FTS5 检索 | `src/ingest/`、`src/web/data.py` |
+| 插件沙箱 | 清单发现、`host_api` 版本校验、启停热切换、异常熔断、分发安装 | `src/plugins/` |
+| 公共订阅 | `rss` / `github_release` / `html_selector` 等通用监控适配器 | `src/watchers/` |
+| 日程与通知 | DDL 生命周期、ICS、晨间简报、多通道通知队列 | `src/planner/`、`src/notifier/` |
+| 本地网关与界面 | 三基础标签、动态插件标签、学期切换、健康监控、局部 Token | `src/web/`、`src/gateway/` |
+| 扩展回调接口 | 导航 / 概览卡片 / API / 动作 / 导入钩子 / 网关指令 / 健康探针 | `plugin.json` + `plugin.py` |
 
-### 包含 / 不包含
+### 自定义与第三方插件声明
 
-| 本仓库包含 | 本仓库**不**包含 |
-| --- | --- |
-| 本地文件组织、契约、检索与 FTS5 | 任何网课平台 / 教务系统爬虫、登录、Cookie 或账号凭据 |
-| 通用空间 / 事务底座与微内核插件框架 | 任何真实高校名、校内域名、真实课程号、教师姓名 |
-| 确定性切砖、SRS、速查表、模拟考（插件） | 任何真实学习数据、私有账号与云端上传 |
-| 公开数据源监控与事件幂等归并 | 需要登录的私有站点抓取 |
-| 多通道分级通知（HTTP/SMTP）与本地网关 | 桌面聊天客户端 UI 自动化、窗口操控 |
-| 三基础标签 Web 控制台、插件中心与隔离问答 | 真实学习数据、私有账号与云端上传 |
-| 可选 LLM / 视觉 / OCR / 天气回调（默认关闭） | 任何内置模型或供应商 SDK |
+用户与开发者可以依据插件规范与 `host_api` 自行构建、修改并挂载新插件，
+包括自定义数据源同步、外部工具桥接或私有工作流扩展；本地目录挂载与私有仓库
+URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检查）。
+
+本仓库仅维护主干宿主框架与官方内置基础插件（`quick_inbox`、`study_pack`、
+`habit_pulse`），对用户自建或第三方插件的安全性、合规性与稳定性不作担保，
+亦不承担责任。安装前请自行审阅代码、备份工作区数据，并确认插件声明的
+`host_api` 与当前宿主匹配。
 
 ## 安全与隐私
 
@@ -502,8 +535,8 @@ Note Studio 侧的安装与环境要求见其仓库 README；本仓库只约定�
 ## 数据契约与文档
 
 - [docs/data-contracts.md](docs/data-contracts.md)：工作区布局与全部文件
-  Schema（v1.9，含微内核插件契约、空间分类、周期待办、导入分流与
-  habits/、clips/）；
+  Schema（v2.0，含学期分层、微内核插件契约、健康探针、空间分类、周期待办、
+  导入分流与 habits/、clips/）；
 - [docs/plugin-guide.md](docs/plugin-guide.md)：插件清单字段、挂载面、
   生命周期 / 网关指令 / 导入钩子与脚手架规范；
 - [AGENT_BOOTSTRAP.md](AGENT_BOOTSTRAP.md)：本地 AI Agent 的接线、红线与验收命令。
@@ -511,13 +544,15 @@ Note Studio 侧的安装与环境要求见其仓库 README；本仓库只约定�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 183 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 204 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
-覆盖微内核插件加载、host_api 兼容校验、官方 / GitHub / ZIP 安装、路径穿越拦截、
-故障插件熔断隔离、卸载保数据、首启向导 API、升级自动补齐、热切换、
-双模式（纯净底座 / 学习模式）、导入钩子与桥接契约；CI 在 ubuntu / windows 上
+覆盖学期注册表与迁移、导入学期路由、动态健康探针、智能解析 300 秒确认、
+笔记 FTS5 检索、两级热力图、微内核插件加载、host_api 兼容校验、官方 /
+GitHub / ZIP / 本地目录安装、路径穿越拦截、故障插件熔断隔离、卸载保数据、
+首启向导 API、升级自动补齐、热切换、双模式（纯净底座 / 学习模式）、
+导入钩子与桥接契约；CI 在 ubuntu / windows 上
 分别运行隐私门禁与单元测试（Python 3.11 / 3.12）；所有网络相关测试使用
 `localhost` 本地服务或 `unittest.mock`，不访问外网。
 

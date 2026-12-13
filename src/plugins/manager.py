@@ -159,9 +159,12 @@ def _clean_subdir(value: str) -> str:
 
 
 def _download(url: str, dest: Path) -> None:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "FolioForge-PluginManager/1.0",
-                      "Accept": "application/zip, application/octet-stream"})
+    headers = {"User-Agent": "FolioForge-PluginManager/1.0",
+               "Accept": "application/zip, application/octet-stream"}
+    token = os.environ.get("FOLIOFORGE_PLUGIN_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request,
                                     timeout=DOWNLOAD_TIMEOUT_SEC) as response:
@@ -345,6 +348,29 @@ def install_from_url(url: str, *, plugins_dir: str | Path | None = None,
         if data_dir is not None:
             ensure_state_entry(data_dir, result["id"], enable)
         return result
+
+
+def install_from_local_dir(source_dir: str | Path, *,
+                           plugins_dir: str | Path | None = None,
+                           data_dir: str | Path | None = None,
+                           enable: bool = True) -> dict[str, Any]:
+    """从本地目录安装（开发挂载 / 私有插件）；仍执行同一套 host_api 校验。"""
+    source = Path(source_dir).expanduser().resolve()
+    if not source.is_dir():
+        raise PluginInstallError(f"本地插件目录不存在：{source}")
+    if not (source / "plugin.json").is_file():
+        raise PluginInstallError("本地目录缺少 plugin.json。")
+    target_root = _resolve_plugins_dir(plugins_dir)
+    try:
+        source.relative_to(target_root)
+    except ValueError:
+        pass
+    else:
+        raise PluginInstallError("源目录已位于插件安装区；如需重装请先卸载。")
+    result = _stage_and_install(source, target_root)
+    if data_dir is not None:
+        ensure_state_entry(data_dir, result["id"], enable)
+    return result
 
 
 def install_from_catalog(plugin_id: str, *,
