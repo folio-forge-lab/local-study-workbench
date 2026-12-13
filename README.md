@@ -112,6 +112,9 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
 4. **唤醒 Note Studio（可选）**：在空间卡片或「插件中心」点 Note Studio。
    首次使用需另行安装 `local-study-core`；服务默认在本机 8768 端口启动，
    生成完成后可以把讲义推回当前空间。没安装时界面会给出安装提示，不影响主工作台。
+5. **生成桌面快捷方式（可选）**：`python -m src.common.desktop_shortcut --data-dir ./my-workbench`
+   会在当前用户桌面生成跨平台快捷方式（Windows 用 `pythonw.exe` 启动，不会闪出黑色
+   命令行窗口）；之后双击图标即可自动探活、按需拉起 Web / Gateway 并打开工作台。
 
 只想先看看界面也可以：演示数据和「添加待办」足以走完第一圈。按 `Ctrl+C` 停止 Web
 服务。开发者跑测试与隐私门禁见文末「测试与 CI」。
@@ -149,6 +152,10 @@ python -m src.web --data-dir ./my-workbench --port 8765
 # 终端 B：指令 / 导入网关（8766；需要时再启动）
 python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 ```
+
+也可以先生成桌面快捷方式：`python -m src.common.desktop_shortcut --data-dir ./my-workbench`
+（支持 `--name` / `--web-port` / `--gateway-port`）。双击快捷方式时，启动器会先探测
+本机 Web 与网关；只有未在线时才在后台无窗口拉起缺失进程，已在运行的服务不会被重复启动。
 
 ### 桌面端连接器提示（进阶）
 
@@ -314,7 +321,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    248 项离线单元测试（localhost / mock）
+├─ tests/                    262 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -596,7 +603,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 248 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 262 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

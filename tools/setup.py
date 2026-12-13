@@ -11,6 +11,10 @@
     python tools/setup.py --data-dir ./my-workbench --ids study_pack,quick_inbox
     python tools/setup.py --data-dir ./my-workbench --skip   # 仅纯净底座
 
+交互模式最后会询问「是否在桌面创建工作台快捷方式？[Y/n]」；
+非交互模式用 ``--desktop-shortcut`` / ``--no-desktop-shortcut`` 控制，
+``--shortcut-name`` / ``--web-port`` / ``--gateway-port`` 可自定义快捷方式。
+
 完成后写入 ``<工作区>/state/setup.json``；社区插件不保证适配性与安全性。
 """
 from __future__ import annotations
@@ -30,6 +34,13 @@ from src.plugins.loader import plugins_root  # noqa: E402
 from src.plugins.manager import (  # noqa: E402
     PluginInstallError,
     install_from_catalog,
+)
+from src.common.desktop_shortcut import (  # noqa: E402
+    DEFAULT_GATEWAY_PORT,
+    DEFAULT_NAME as DEFAULT_SHORTCUT_NAME,
+    DEFAULT_WEB_PORT,
+    DesktopShortcutError,
+    create_desktop_shortcut,
 )
 
 CATEGORY_LABELS = {"study": "学习", "life": "生活", "capture": "灵感收集"}
@@ -96,6 +107,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="非交互：逗号分隔的插件 id；留空配合 --skip")
     parser.add_argument("--skip", action="store_true",
                         help="非交互：仅纯净底座，不安装任何模块")
+    parser.add_argument("--desktop-shortcut", action="store_true",
+                        help="初始化完成后在桌面创建工作台快捷方式（非交互模式）")
+    parser.add_argument("--no-desktop-shortcut", action="store_true",
+                        help="不创建桌面快捷方式（交互模式下跳过询问）")
+    parser.add_argument("--shortcut-name", default=DEFAULT_SHORTCUT_NAME,
+                        help="桌面快捷方式名称")
+    parser.add_argument("--web-port", type=int, default=DEFAULT_WEB_PORT)
+    parser.add_argument("--gateway-port", type=int, default=DEFAULT_GATEWAY_PORT)
+    parser.add_argument("--desktop", default="",
+                        help="覆盖桌面目录（默认自动获取当前用户桌面）")
     args = parser.parse_args(argv)
 
     data_dir = _resolve_data_dir(args.data_dir)
@@ -107,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     entries = catalog["plugins"]
     selection: list[int] = []
+    interactive = False
 
     if args.ids:
         wanted = [item.strip() for item in args.ids.split(",") if item.strip()]
@@ -123,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         if not sys.stdin or not sys.stdin.isatty():
             print("非交互环境请使用 --ids 或 --skip。", file=sys.stderr)
             return 2
+        interactive = True
         _render(entries)
         try:
             raw = input("请输入要安装的编号（如 1,3；直接回车 = 纯净底座）：")
@@ -157,6 +180,28 @@ def main(argv: list[str] | None = None) -> int:
     print(f"初始化完成：{setup_state.setup_path(data_dir)}")
     if result.get("already"):
         print("提示：该工作区此前已完成初始化，本次设置未覆盖。")
+
+    create_shortcut = bool(args.desktop_shortcut)
+    if not create_shortcut and not args.no_desktop_shortcut and interactive:
+        try:
+            answer = input("是否在桌面创建工作台快捷方式？[Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"
+            print()
+        create_shortcut = answer in ("", "y", "yes", "是")
+    if create_shortcut:
+        try:
+            shortcut = create_desktop_shortcut(
+                data_dir, name=args.shortcut_name,
+                web_port=args.web_port, gateway_port=args.gateway_port,
+                desktop_dir=args.desktop or None)
+        except DesktopShortcutError as exc:
+            print(f"快捷方式创建失败：{exc}", file=sys.stderr)
+            return 1 if args.desktop_shortcut else 0
+        if shortcut.get("skipped"):
+            print(f"已跳过桌面快捷方式：{shortcut.get('reason', '')}")
+        else:
+            print(f"桌面快捷方式已创建：{shortcut['path']}")
     return 0
 
 
