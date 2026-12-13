@@ -230,6 +230,19 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 网关指令 | `/clip <内容或链接>`、`/clips` | `POST /api/bot/command` |
 | 独立存储 | `<工作区>/clips/clips.json`，停用不删数据 | `clips/` |
 
+### Calendar Sync 插件（官方包源 `registry/bundles/calendar_sync/`）
+
+跨平台日历订阅与可视化日历：把周期课表、待办与考试日程同步到手机和电脑，
+并在「事务与监控」内嵌分色周 / 月视图（默认关闭，插件中心一键开启）：
+
+| 能力 | 说明 | 入口 |
+| --- | --- | --- |
+| 多模式订阅 | GitHub Secret Gist 托管、本地令牌 WebCal（支持重置令牌）与单次 `.ics` 下载；合并单源或课表 / 待办分源订阅，DDL 变更后自动重建订阅文件 | `GET /api/plugins/calendar_sync/feed.ics`、`GET/POST /api/plugins/calendar_sync/config`、`POST /api/plugins/calendar_sync/sync`、`POST /api/plugins/calendar_sync/token/reset`、`GET /api/plugins/calendar_sync/calendar.ics` |
+| 可视化日历 | 「事务与监控 → 日历视图」：教学周翻页、实时时间线与非本周置灰预览的分色周视图，以及按自然月展示课程 / 待办 / 考试的月视图；点击浮层完成或恢复 DDL、修改截止日期，空白日期格快速添加待办 | `GET /api/plugins/calendar_sync/grid`、`web/calendar.js` |
+| 事件驱动同步 | 监听宿主 `ddl.added` / `ddl.updated` / `ddl.completed` / `ddl.deleted` 事件，防抖重建 `.ics`，并推送已启用的 Gist 目标 | `plugin.on_host_event`（宿主事件广播） |
+| 跨平台教程 | 配置面板内嵌 iPhone / iPad、Mac、Google 日历与 Outlook / 通用客户端绑定步骤 | 「日历订阅」→「绑定教程」 |
+| 独立存储 | `<工作区>/plugin_data/calendar_sync/`：`config.json`、`state.json` 与生成的 `schedule.ics` / `timetable.ics`；停用只停同步，不删配置 | `plugin_data/calendar_sync/` |
+
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
 
