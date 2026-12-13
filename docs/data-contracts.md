@@ -1838,6 +1838,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 - `quick_links[].type`：`calendar_widget`（前端内置学期起始日 / 当前周数弹窗）
   或 `link`（外链）；示例仅提供通用的「日程 / 周期视图」入口；
+- `POST /api/info_feed/catalog` 整体更新目录时保留仍有效的订阅；若旧信源
+  全部失效，则按新目录的 `default_subscribed` 自动回填；
 - 接口：`GET /api/info_feed?filter=subscribed|all&q=`、`POST /api/info_feed/subscriptions`
   （`source_ids` 或 `toggles`）、`POST /api/info_feed/add-ddl`（去重写入待办）、
   `POST /api/info_feed/sync`（`items` 按 id 合并，`replace` 可整体替换）、

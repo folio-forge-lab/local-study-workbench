@@ -221,14 +221,25 @@ def load_catalog(workspace: Workspace) -> dict[str, Any]:
 
 
 def save_catalog(workspace: Workspace, raw: Any) -> dict[str, Any]:
-    """整体写入目录（分组 / 信源 / quick_links），并按新目录清理失效订阅。"""
+    """整体写入目录；保留有效订阅，旧信源全部失效时按默认信源回填。"""
+    ensure_state(workspace)
     catalog = normalize_catalog(raw)
     if not catalog["groups"]:
         raise FeedError("目录至少需要一个分组。")
+    subs_path = state_path(workspace, SUBS_FILE.name)
+    previous_payload = _read_json(subs_path, {})
+    previous = [str(item) for item in
+                (previous_payload.get("source_ids")
+                 if isinstance(previous_payload, dict) else []) or []]
     catalog["updated_at"] = _stamp()
     _write_json(workspace, state_path(workspace, CATALOG_FILE.name), catalog)
-    load_subscriptions(workspace)
-    save_subscriptions(workspace, load_subscriptions(workspace))
+    known = set(_source_index(catalog))
+    valid = [source_id for source_id in previous if source_id in known]
+    if previous and not valid:
+        valid = [source["id"] for group in catalog["groups"]
+                 for source in group["sources"]
+                 if source["default_subscribed"]]
+    save_subscriptions(workspace, valid)
     return catalog
 
 

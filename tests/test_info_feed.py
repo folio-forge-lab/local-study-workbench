@@ -142,6 +142,26 @@ class FeedStoreTests(unittest.TestCase):
             len([row for row in store.load_items(self.workspace)
                  if row["id"] == item["id"]]), 1)
 
+    def test_catalog_replacement_seeds_default_subscriptions(self) -> None:
+        replacement = {
+            "groups": [{
+                "id": "fresh", "name": "新分组",
+                "sources": [
+                    {"id": "fresh_main", "name": "主信源",
+                     "type": "web", "default_subscribed": True},
+                    {"id": "fresh_push", "name": "本地推送",
+                     "type": "local_push", "default_subscribed": False},
+                ],
+            }],
+            "quick_links": [{"id": "calendar", "label": "校历",
+                             "type": "calendar_widget", "url": ""}],
+        }
+        result = routes.post_catalog(self.workspace, replacement)
+        status = {source["id"]: source["subscribed"]
+                  for group in result["groups"] for source in group["sources"]}
+        self.assertEqual(status, {"fresh_main": True, "fresh_push": False})
+        self.assertEqual(result["counts"]["subscribed_sources"], 1)
+
     def test_host_api_add_ddl_and_dedupe(self) -> None:
         registry = FakeRegistry()
         store.bind_host_api(self.wb, HostApi(self.wb, "info_feed",
