@@ -423,6 +423,7 @@ class PluginRegistry:
                     "handler": handler,
                     "raw": bool(entry.get("raw")),
                     "public": bool(entry.get("public")),
+                    "binary": bool(entry.get("binary")),
                 })
         return routes
 

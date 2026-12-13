@@ -5,10 +5,10 @@
     {
       "id": "study_pack",
       "name": "学习与考试（Study Pack）",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "host_api": "1.6",
       "category": "study",
-      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。",
+      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；笔记栏内置合订本与资料汇编专区：多份 PDF 一键装订（自动目录书签）、知识砖精选考前汇编与本地 PDF 上传登记。",
       "source_type": "official",
       "bundle_path": "registry/bundles/study_pack",
       "verified": true

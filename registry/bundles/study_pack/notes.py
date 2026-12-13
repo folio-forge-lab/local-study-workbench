@@ -12,7 +12,7 @@ from typing import Any
 from src.common.atomic import atomic_write_json
 from src.common.locking import FileLock
 from src.common.workspace import Workspace, resolve_source_root
-from . import views
+from . import compendiums, views
 
 PINS_SCHEMA = "1.0"
 NOTES_FTS_TABLE = "notes_fts"
@@ -195,6 +195,8 @@ def notes_view(workspace: Workspace) -> dict[str, Any]:
             "recitations": recitations,
             "artifacts": artifacts,
             "compendium": compendium,
+            "compendiums": compendiums.list_entries(
+                workspace, binding.course_slug),
             "artifact_pins": pins["artifacts"].get(binding.course_slug, {}),
         })
     courses.sort(key=lambda row: (not row["starred"], row["name"]))

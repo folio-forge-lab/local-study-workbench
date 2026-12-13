@@ -469,7 +469,88 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .nt-pin-btn{min-height:26px;padding:2px 7px}
 .notes-reader{min-height:520px}
 .nt-reader-body{max-height:72vh;overflow:auto}
-.nt-pdf{height:64vh}
+.nt-pdf{height:64vh;width:100%;border:0;border-radius:10px;background:var(--soft)}
+
+/* ---------- 笔记：合订本与资料汇编 ---------- */
+.nt-compendiums{background:linear-gradient(135deg,rgba(37,99,235,.05),rgba(13,148,136,.05)),#fff;
+  border-color:rgba(37,99,235,.16)}
+.nt-comp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+  gap:10px;margin-top:2px}
+.nt-comp-card{position:relative;border:1px solid var(--line);border-left:4px solid var(--line-2);
+  border-radius:11px;padding:9px 11px 10px;background:#fff;cursor:pointer;min-width:0;
+  transition:box-shadow .15s ease,border-color .15s ease,transform .15s ease}
+.nt-comp-card:hover{box-shadow:var(--shadow);transform:translateY(-1px)}
+.nt-comp-card.active{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue-ring)}
+.nt-kind-comp{border-left-color:#4f46e5;background:linear-gradient(180deg,#f7f7ff,#fff)}
+.nt-kind-sheet{border-left-color:#d97706;background:linear-gradient(180deg,#fffbf0,#fff)}
+.nt-kind-compil{border-left-color:#0d9488;background:linear-gradient(180deg,#f2fdfa,#fff)}
+.nt-comp-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-right:16px}
+.nt-comp-kind{font-size:10.5px;font-weight:700;border-radius:999px;padding:1px 8px;
+  line-height:1.6;white-space:nowrap}
+.nt-kind-comp .nt-comp-kind{background:#e0e7ff;color:#3730a3}
+.nt-kind-sheet .nt-comp-kind{background:#fef3c7;color:#92400e}
+.nt-kind-compil .nt-comp-kind{background:#ccfbf1;color:#115e59}
+.nt-comp-src{font-size:10px;color:#6d28d9;background:#f5f3ff;border:1px solid #ddd6fe;
+  border-radius:999px;padding:0 7px;line-height:1.6;white-space:nowrap}
+.nt-comp-title{font-weight:650;font-size:12.5px;line-height:1.45;margin-top:6px;
+  color:var(--ink);word-break:break-word}
+.nt-comp-meta{font-size:11px;color:var(--muted);margin-top:4px}
+.nt-comp-del{position:absolute;top:6px;right:6px;width:20px;height:20px;border:0;
+  border-radius:6px;background:transparent;color:var(--faint);font-size:14px;line-height:1;
+  cursor:pointer;padding:0}
+.nt-comp-del:hover{background:var(--red-bg);color:var(--red)}
+.nt-pin-title{font-size:11.5px;font-weight:700;color:var(--muted);margin:4px 0}
+.nt-lecture-fold{margin-top:8px;border-top:1px dashed var(--line)}
+.nt-lecture-fold>summary{list-style:none;display:flex;align-items:center;gap:8px;
+  cursor:pointer;padding:8px 2px;font-size:12.5px;font-weight:650;min-height:34px}
+.nt-lecture-fold>summary::-webkit-details-marker{display:none}
+.nt-lecture-fold>summary::before{content:"▸";color:var(--faint);font-size:11px;
+  transition:transform .15s}
+.nt-lecture-fold[open]>summary::before{transform:rotate(90deg)}
+.nt-lecture-fold .hint{margin-left:auto;font-weight:400}
+.nt-pin-title + .nt-pin-item{margin-top:4px}
+.nt-page-jump{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;
+  color:var(--muted)}
+.nt-page-jump input{height:28px;width:62px;padding:0 6px;font-size:12px}
+
+/* ---------- 笔记：合订 / 上传弹窗 ---------- */
+.nt-modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.46);z-index:80;
+  display:flex;align-items:center;justify-content:center;padding:16px}
+.nt-modal{background:#fff;border-radius:16px;border:1px solid var(--line);
+  box-shadow:var(--shadow-lg);width:min(780px,calc(100vw - 24px));max-height:88vh;
+  display:flex;flex-direction:column}
+.nt-modal>header{display:flex;align-items:center;gap:8px;padding:11px 14px;
+  border-bottom:1px solid var(--line)}
+.nt-modal-body{padding:12px 14px 16px;overflow:auto}
+.nt-modal-tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.nt-modal-tabs button{border:1px solid var(--line);background:var(--soft);color:var(--muted);
+  border-radius:999px;padding:5px 13px;font-size:12.5px;font-weight:600;cursor:pointer}
+.nt-modal-tabs button.active{background:var(--blue);border-color:var(--blue);color:#fff}
+.nt-src-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+.nt-sub-title{font-size:12px;font-weight:700;color:var(--ink);margin-bottom:5px}
+.nt-src-list{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;
+  padding:5px;background:#fcfdff}
+.nt-src-row{display:flex;align-items:flex-start;gap:7px;padding:5px 6px;border-radius:7px;
+  font-size:12px;color:var(--text);cursor:pointer}
+.nt-src-row:hover{background:var(--soft)}
+.nt-src-row input{margin-top:2px;flex:none}
+.nt-src-row span{min-width:0;word-break:break-word}
+.nt-picked{max-height:260px;overflow:auto;border:1px dashed var(--line-2);border-radius:10px;
+  padding:5px;min-height:120px;background:#fff}
+.nt-picked-row{display:flex;align-items:center;gap:7px;padding:5px 4px;
+  border-top:1px dashed var(--line);font-size:12px}
+.nt-picked-row:first-child{border-top:0}
+.nt-picked-order{width:20px;height:20px;border-radius:50%;background:var(--blue-soft);
+  color:var(--blue);font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;
+  justify-content:center;flex:none}
+.nt-picked-label{min-width:0;flex:1;word-break:break-word}
+.nt-picked-btns{display:inline-flex;gap:3px;flex:none}
+.nt-picked-btns .btn{min-height:24px;padding:1px 6px;font-size:11px}
+.nt-status-list{display:flex;gap:14px;flex-wrap:wrap;padding:8px 2px}
+@media(max-width:720px){
+  .nt-src-grid{grid-template-columns:1fr}
+  .nt-comp-grid{grid-template-columns:1fr}
+}
 .heat-summary{margin-top:4px}
 .heat-row.heat-head .heat-cell.head{background:var(--soft);color:var(--muted);font-size:11px;font-weight:600}
 .heat-course-row{cursor:pointer;border-radius:8px;padding:2px 4px}
@@ -3540,6 +3621,7 @@ window.FolioForge = {
   openPluginSettings, registerSettings,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
+  withSemester: semesterized, readOnly: READ_ONLY,
   affairsView: ()=>AFFAIRS_VIEW,
   refreshOverview: ()=>loadToday(),
   spaces: ()=>SPACES,

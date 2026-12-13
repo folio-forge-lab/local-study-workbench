@@ -126,8 +126,13 @@ get_workshop = routes.get_workshop
 get_cheatsheet = routes.get_cheatsheet
 get_notes = routes.get_notes
 get_notes_search = routes.get_notes_search
+get_compendiums = routes.get_compendiums
 post_notes_pin = routes.post_notes_pin
 post_ingest_wrong_image = routes.post_ingest_wrong_image
+post_compendium_upload = routes.post_compendium_upload
+post_compendium_bind = routes.post_compendium_bind
+post_compendium_build = routes.post_compendium_build
+post_compendium_delete = routes.post_compendium_delete
 
 action_bricks_build = routes.action_bricks_build
 action_bricks_review = routes.action_bricks_review

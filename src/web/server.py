@@ -41,6 +41,8 @@ from . import data
 from .page import PAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+# 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
+MAX_BINARY_BYTES = 64 * 1024 * 1024
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
 ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
@@ -456,10 +458,37 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "Content-Length 无效"},
                        status=400)
             return
-        if size <= 0 or size > MAX_BODY_BYTES:
+        content_type = (self.headers.get("Content-Type")
+                        or "").split(";", 1)[0].strip().lower()
+        binary_route = None
+        if content_type == "application/pdf":
+            route = self._registry().find_route_entry("POST", parsed.path)
+            if route is not None and route.get("binary"):
+                binary_route = route
+        limit = MAX_BINARY_BYTES if binary_route is not None else MAX_BODY_BYTES
+        if size <= 0 or size > limit:
             self._json({"ok": False, "error": "请求体为空或过大"}, status=400)
             return
         raw = self.rfile.read(size)
+        if binary_route is not None:
+            try:
+                query = parse_qs(parsed.query or "")
+                semester = (query.get("semester") or [""])[0].strip()
+                workspace = self._workspace(semester)
+                self._json(binary_route["handler"](
+                    workspace, {"body": raw, "content_type": content_type},
+                    query))
+            except (WorkspaceError, ContractError, data.WebError,
+                    RegistryError, RuntimeError, ValueError, OSError) as exc:
+                self._json({"ok": False,
+                            "error": {"code": "request_failed",
+                                      "message": str(exc)}}, status=400)
+            except Exception as exc:  # noqa: BLE001 - 上传失败不拖垮服务
+                self._json({"ok": False,
+                            "error": {"code": "internal_error",
+                                      "message": f"{type(exc).__name__}: {exc}"}},
+                           status=500)
+            return
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):

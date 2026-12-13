@@ -92,6 +92,8 @@ Habit Pulse 提供 `/habit`，Study Pack 提供 `/brick`、`/mock`；Calendar Sy
 ## 3 分钟快速上手
 
 要求：Python 3.11+；不需要数据库、Node 或前端构建，主链路零第三方运行时依赖。
+如需「合订本与资料汇编」的 PDF 合并 / 生成能力，额外安装可选依赖：
+`python -m pip install -r requirements.txt`（pypdf + reportlab，零 LaTeX）。
 如果 `python` 指向系统应用商店的占位程序，改用 `py -3.11` 或真实解释器绝对路径。
 
 ```bash
@@ -200,6 +202,9 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 间隔复习 | 三色掌握度、`again/hard/good` SRS、每日冲刺 | `python -m src.bricks sprint/review` |
 | 模拟考 | 按章节 / 标签抽题、笔试 / OJ、3 级提示、错题本联动 | `python -m src.exam` |
 | 速查表 | 安全双栏、LaTeX 净化、固定文件名原子覆盖、弱项汇编 | `python -m src.compendium` |
+| 合订本与资料汇编 | 「笔记」栏置顶专区：完整合订本（靛蓝）/ 精简速查表（琥珀）/ 背诵讲义汇编（青绿）语义分色卡片，展示页数、大小与更新时间，支持分屏 PDF 预览、页码跳转、新标签页与删除自建条目 | 「笔记」标签页 |
+| 一键合订 | 勾选并排序当前课程的单讲 PDF 或已上传资料，合并为单一 PDF 并自动写入可点击目录书签；或按讲次范围与红 / 黄掌握状态精选知识砖生成考前汇编（pypdf + reportlab，零 LaTeX） | `POST /api/compendiums/bind`、`POST /api/compendiums/build` |
+| 本地上传 | 网页端直接上传 `.pdf`（≤ 64 MB），自动读取页数并登记到顶部专区 | `POST /api/compendiums/upload` |
 | 导入钩子 | `bricks` 只存档；`questions` 合并题库并重建 FTS | `POST /api/v1/import/bundle` |
 
 > `src/bricks` / `src/exam` / `src/compendium` 只是兼容转发层，
@@ -336,7 +341,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    271 项离线单元测试（localhost / mock）
+├─ tests/                    279 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -618,7 +623,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 271 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 279 项，全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 
@@ -637,6 +642,7 @@ GitHub / ZIP / 本地目录安装、路径穿越拦截、故障插件熔断隔�
 | 能力 | 依赖 | 降级行为 |
 | --- | --- | --- |
 | PDF 速查表 | XeLaTeX（`xelatex`） | 保留旧 PDF，输出 Markdown/TeX |
+| 合订本 / 精选汇编 | `pypdf`、`reportlab`（`python -m pip install -r requirements.txt`） | 上传 / 装订 / 智能汇编入口提示安装依赖，阅读与其余功能不受影响 |
 | 简报 HTML 富文本 | `markdown` | 输出转义 `<pre>` 预览 |
 | 图片错题 OCR | `rapidocr_onnxruntime` | 提示手动输入题干 |
 | 自然语言指令 / 费曼批改 | 任意标准输入输出 CLI（`workspace.json.llm`） | 返回斜杠指令引导 / 本地规则自检 |

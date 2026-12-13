@@ -747,6 +747,37 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
   `reason` 取值 `red_due` / `yellow_due` / `new_key_brick` / `new_brick`；
 - 输出的 `days_left` 来自 `course_meta.json` 的 `exam.date`。
 
+### 3.11 `compendiums/`：合订本与资料汇编
+
+Study Pack 1.1 起，每门课程空间可维护汇总型 PDF 资料：
+
+```text
+courses/<semester>/<course_slug>/compendiums/*.pdf   # 文件本体
+plugin_data/study_pack/compendiums.json             # 索引（唯一事实来源）
+```
+
+索引条目字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | `cp-` 前缀的稳定标识 |
+| `space_id` | 课程空间 slug |
+| `title` | 展示标题 |
+| `kind` | `compendium`（完整合订本）/ `cheatsheet`（精简速查表）/ `compilation`（背诵 / 讲义汇编） |
+| `source` | `uploaded`（本地上传）/ `bound`（用户装订）/ `generated`（智能汇编）/ `synced`（外部同步） |
+| `file_path` | 工作区相对路径，必须位于该课程 `compendiums/` 内 |
+| `page_count` / `size_bytes` | 页数与字节数 |
+| `updated_at` | ISO 8601 时间 |
+| `original_name` | 上传时的原始文件名（可选） |
+
+写入要点：
+
+- 上传走二进制 `POST /api/compendiums/upload`（`Content-Type: application/pdf`，
+  ≤ 64 MB），校验 `%PDF-` 文件头并用 `pypdf` 读取页数；
+- 装订 / 智能汇编分别写入可点击的 PDF 目录书签（分册标题 / 讲次标题）；
+- 读取统一经 `/api/file?root=compendiums`，宿主校验根目录白名单与路径越界；
+- 删除仅允许 `uploaded` / `bound` / `generated`，`synced` 由同步流程维护。
+
 ---
 
 ## 4. 监控与消息
@@ -1636,10 +1667,12 @@ registry/
 | `shortcuts[]` | list | 宿主页面快捷入口 `{surface,label}`（当前支持 `surface: "affairs"`） |
 | `calendar_view` | object | 可选可视化日历挂载 `{render,label}`；脚本需调用 `window.FolioForge.registerCalendarView(id, mountFn)` 注册挂载函数，插件停用时宿主降级为内置只读排期 |
 
-`api_handlers[]` 额外支持两个可选项：`raw: true` 表示 handler 返回
+`api_handlers[]` 额外支持三个可选项：`raw: true` 表示 handler 返回
 `{body, content_type, status?, headers?}` 并原样输出（如 `.ics`）；
 `public: true` 表示该路由跳过宿主 Token 校验，由插件自行校验访问令牌
-（如日历订阅源的 `?token=`）。
+（如日历订阅源的 `?token=`）；`binary: true` 表示该 POST 路由接受
+`Content-Type: application/pdf` 的原始二进制体（上限 64 MB），handler
+收到 `{"body": bytes, "content_type": str}`（如本地 PDF 上传）。
 
 ### 7.2 生命周期钩子与扩展点（均为可选）
 
@@ -1802,6 +1835,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-13 | 1.13 | Study Pack 1.1「合订本与资料汇编」：`compendiums.json` 索引与课程 `compendiums/` 目录（§3.11）；`/api/compendiums` 列表、二进制上传、pypdf 装订（目录书签）与 reportlab 知识砖精选汇编、安全删除；宿主 `api_handlers` 新增 `binary` 标记（64 MB 上限），`/api/file` 新增 `compendiums` 根；笔记栏置顶分区、语义分色卡片与分屏 PDF 预览 |
 | 2026-12-13 | 1.12 | 响应式双栏仪表盘：「概览」KPI 胶囊条 + 1.35fr / 1fr 驾驶舱（今日课表、紧急 DDL、冲刺与考试、健康简报），`/api/overview` 新增 `exams`；「事务与监控」固定工具栏 + 列表视图 1.6fr / 1fr（待办主区 + 吸顶监控侧栏，`/api/affairs` 新增 `completed_ddls`）与全宽日历视图；插件清单新增 `calendar_view` 挂载声明，`calendar_sync` 1.2 提供 `GET /api/plugins/calendar_sync/grid` 周 / 月聚合与 `web/calendar.js` 可视化日历（教学周翻页、课程分色、DDL / 考试分层、轻量增改与快速添加待办） |
 | 2026-12-13 | 1.11 | 周期课表模块：`timetable.json` 学期分桶、日期 / RRULE 计算、JSON / ICS 导入与 `GET/POST /api/timetable*`；「概览」今日课表卡片与「事务与监控」课表管理区；`calendar_sync` 1.1 合并输出周期课表 + 已确认 DDL + 考试（merged / split 双模式、Gist 多文件、RRULE 事件） |
 | 2026-12-13 | 1.10 | 官方插件 `calendar_sync`（RFC 5545 + VTIMEZONE / VALARM、GitHub Gist 托管、本地令牌 WebCal、单次下载、DDL 事件防抖自动同步与健康探针）；插件清单新增 `permissions` / `settings` / `shortcuts` 与 api_handlers 的 `raw` / `public`；新增宿主事件钩子 `on_host_event`；事务页新增 `POST /api/v1/affairs/events/read`（NEW 高亮 48h 自动过期）；`/status` 增加活跃学期教学周与健康聚合 |

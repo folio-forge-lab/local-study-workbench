@@ -8,7 +8,7 @@ from typing import Any
 
 from src.common.workspace import Workspace
 from src.web.ocr import resolve_vision_hook
-from . import notes, views
+from . import compendiums, notes, views
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
 from .exam import create_paper, grade_answer, reveal_hint
@@ -85,6 +85,14 @@ def get_notes_search(workspace: Workspace,
         course=_query_value(query, "course"))
 
 
+def get_compendiums(workspace: Workspace,
+                    payload: dict[str, Any] | None = None,
+                    query: dict[str, Any] | None = None) -> dict[str, Any]:
+    course = _query_value(query, "course")
+    return {"ok": True, "course": course,
+            "entries": compendiums.list_entries(workspace, course)}
+
+
 # ----------------------------------------------------------- POST 接口 ----
 def post_notes_pin(workspace: Workspace,
                    payload: dict[str, Any] | None = None,
@@ -111,6 +119,57 @@ def post_ingest_wrong_image(workspace: Workspace,
         question_id=str(payload.get("question_id") or ""),
         brick_ids=[str(item) for item in payload.get("brick_ids") or []],
         vision_hook=resolve_vision_hook(workspace))
+
+
+def post_compendium_upload(workspace: Workspace,
+                           payload: dict[str, Any] | None = None,
+                           query: dict[str, Any] | None = None
+                           ) -> dict[str, Any]:
+    payload = payload or {}
+    body = payload.get("body")
+    if not isinstance(body, (bytes, bytearray)) or not body:
+        raise ValueError("上传请求必须是 PDF 二进制流。")
+    return {"ok": True, "entry": compendiums.upload_pdf(
+        workspace, _query_value(query, "course"),
+        filename=_query_value(query, "filename"),
+        title=_query_value(query, "title"),
+        kind=_query_value(query, "kind"),
+        data=bytes(body))}
+
+
+def post_compendium_bind(workspace: Workspace,
+                         payload: dict[str, Any] | None = None,
+                         query: dict[str, Any] | None = None
+                         ) -> dict[str, Any]:
+    payload = payload or {}
+    return compendiums.bind_pdfs(
+        workspace, str(payload.get("course") or ""),
+        title=str(payload.get("title") or ""),
+        kind=str(payload.get("kind") or "compendium"),
+        sources=payload.get("sources") or [])
+
+
+def post_compendium_build(workspace: Workspace,
+                          payload: dict[str, Any] | None = None,
+                          query: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    payload = payload or {}
+    return compendiums.build_compilation(
+        workspace, str(payload.get("course") or ""),
+        title=str(payload.get("title") or ""),
+        lecture_stems=payload.get("lecture_stems") or [],
+        statuses=payload.get("statuses") or [],
+        kinds=payload.get("kinds") or [])
+
+
+def post_compendium_delete(workspace: Workspace,
+                           payload: dict[str, Any] | None = None,
+                           query: dict[str, Any] | None = None
+                           ) -> dict[str, Any]:
+    payload = payload or {}
+    return compendiums.delete_entry(
+        workspace, str(payload.get("course") or ""),
+        str(payload.get("id") or ""))
 
 
 # -------------------------------------------------------------- 动作 ----

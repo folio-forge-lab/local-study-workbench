@@ -38,7 +38,8 @@ from . import affairs_tools
 
 MATERIAL_STATUSES = {"todo": "未做", "doing": "在做", "done": "已完成"}
 MATERIAL_STATUS_ORDER = ("todo", "doing", "done")
-MATERIAL_ROOTS = ("materials", "cheatsheets", "imports", "upstream")
+MATERIAL_ROOTS = ("materials", "cheatsheets", "imports", "compendiums",
+                  "upstream")
 MATERIAL_CATEGORIES = ("真题", "讲义", "复习资料", "导入笔记", "其他")
 SPACE_CATEGORY_LABELS = {
     "": "通用", "life": "生活", "project": "项目",
@@ -412,7 +413,7 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
     if not rel or "\x00" in rel or rel.startswith("/") or \
             ".." in rel.split("/"):
         raise WebError("资料路径非法。")
-    if root in ("materials", "cheatsheets", "imports"):
+    if root in ("materials", "cheatsheets", "imports", "compendiums"):
         base = (course_dir / root).resolve()
         target = (base / rel).resolve()
     elif root == "upstream":
