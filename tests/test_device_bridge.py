@@ -131,6 +131,19 @@ class DeviceBridgeUnitTests(unittest.TestCase):
             def __init__(self):
                 self.url = url
                 self.status = status
+                self.started = 0
+                self.stopped = 0
+
+            def start(self):
+                self.started += 1
+                self.status = "starting"
+                return {"ok": True, "started": True}
+
+            def stop(self):
+                self.stopped += 1
+                self.status = "stopped"
+                self.url = ""
+                return {"ok": True, "status": "stopped"}
 
             def status_payload(self, token=""):
                 pairing = self.url + "/" if self.url else ""
@@ -155,6 +168,12 @@ class DeviceBridgeUnitTests(unittest.TestCase):
         self.assertEqual(endpoints[2]["url"], "https://named.example")
         priorities = [item["priority"] for item in endpoints]
         self.assertEqual(priorities, sorted(priorities))
+        named_ep = [item for item in endpoints
+                    if item["kind"] == "tunnel_named"][0]
+        quick_ep = [item for item in endpoints
+                    if item["kind"] == "tunnel_quick"][0]
+        self.assertEqual(named_ep["priority"], 3)
+        self.assertGreater(quick_ep["priority"], named_ep["priority"])
         self.assertEqual(endpoints[-1]["url"],
                          "https://first.trycloudflare.example")
         fake.url = "https://second.trycloudflare.example"
@@ -223,6 +242,146 @@ class DeviceBridgeUnitTests(unittest.TestCase):
         self.assertIn("event: heartbeat", frame)
         self.assertIn("heartbeat_sec", frame)
         gen.close()
+
+    def _clean_named_env(self):
+        patch.dict(os.environ, {}, clear=False).start()
+        self.addCleanup(patch.stopall)
+        for key in ("WORKBENCH_TUNNEL_NAMED", "STUDY_TUNNEL_NAMED_URL"):
+            os.environ.pop(key, None)
+
+    def test_named_tunnel_reads_env_dotenv_and_state_config(self):
+        self._clean_named_env()
+        old_discover = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {"lan": [TEST_LAN],
+                                             "tailscale": []}
+        self.addCleanup(setattr, bridge, "discover_addresses", old_discover)
+        self.assertEqual(bridge._named_tunnel_url(self.root), "")
+        # 1) 本地 state 配置文件
+        (self.root / "state" / "device_bridge").mkdir(parents=True,
+                                                      exist_ok=True)
+        save_json(self.root / "state" / "device_bridge" / "config.json",
+                  {"named_tunnel_url": "https://state-config.example"})
+        self.assertEqual(bridge._named_tunnel_url(self.root),
+                         "https://state-config.example")
+        self.assertTrue(bridge.quick_tunnel_suppressed(self.root))
+        # 2) 本地 .env（未入库）优先于 state 配置
+        (self.root / ".env").write_text(
+            "# local only\nWORKBENCH_TUNNEL_NAMED=\"https://dotenv-named.example/\"\n",
+            encoding="utf-8")
+        self.assertEqual(bridge._named_tunnel_url(self.root),
+                         "https://dotenv-named.example")
+        self.assertTrue(bridge.quick_tunnel_suppressed(self.root))
+        # 3) 进程环境变量优先于 .env
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "https://process-env.example"
+        self.assertEqual(bridge._named_tunnel_url(self.root),
+                         "https://process-env.example")
+        # 4) state/device_bridge/named_tunnel.json 也可配置
+        os.environ.pop("WORKBENCH_TUNNEL_NAMED", None)
+        (self.root / ".env").unlink()
+        (self.root / "state" / "device_bridge" / "config.json").unlink()
+        save_json(self.root / "state" / "device_bridge" / "named_tunnel.json",
+                  {"url": "https://state-file.example"})
+        self.assertEqual(bridge._named_tunnel_url(self.root),
+                         "https://state-file.example")
+        # 非 https / 非法字符串不触发临时隧道抑制
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "http://plain-http.example"
+        self.assertFalse(bridge.quick_tunnel_suppressed(self.root))
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "https://bad url"
+        self.assertEqual(bridge._named_tunnel_url(self.root),
+                         "https://state-file.example")
+        os.environ.pop("WORKBENCH_TUNNEL_NAMED", None)
+        endpoints = bridge.build_endpoints(self.root, 8765,
+                                           tunnel_manager=self._fake_tunnel())
+        named = [item for item in endpoints
+                 if item["kind"] == "tunnel_named"][0]
+        quick = [item for item in endpoints
+                 if item["kind"] == "tunnel_quick"][0]
+        self.assertEqual(named["priority"], 3)
+        self.assertGreater(quick["priority"], 3)
+        self.assertEqual(named["url"], "https://state-file.example")
+
+    def test_post_tunnel_start_skips_quick_tunnel_when_named_configured(self):
+        self._clean_named_env()
+        old_discover = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {"lan": [TEST_LAN],
+                                             "tailscale": []}
+        self.addCleanup(setattr, bridge, "discover_addresses", old_discover)
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "https://fixed-tunnel.example"
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        (self.root / "state" / "web_token.txt").write_text(
+            "tok-tray\n", encoding="utf-8")
+        fake = self._fake_tunnel(status="stopped")
+        old_tunnel = bridge._tunnel_for
+        bridge._tunnel_for = lambda workspace, query=None: fake
+        self.addCleanup(setattr, bridge, "_tunnel_for", old_tunnel)
+        payload = bridge.post_tunnel_start(Workspace.open(self.root), {})
+        self.assertEqual(fake.started, 0, "固定域名隧道已配置时不得拉起 quick tunnel")
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["skipped"])
+        self.assertEqual(payload["reason"], "named_tunnel_configured")
+        self.assertTrue(payload["quick_suppressed"])
+        self.assertEqual(payload["named_tunnel_url"],
+                         "https://fixed-tunnel.example")
+        self.assertIn("fixed-tunnel.example", payload["named_pairing_url"])
+        self.assertIn("token=tok-tray", payload["named_pairing_url"])
+        self.assertIn("bridge=", payload["named_pairing_url"])
+        kinds = [item["kind"] for item in payload["endpoints"]]
+        self.assertIn("tunnel_named", kinds)
+        named = [item for item in payload["endpoints"]
+                 if item["kind"] == "tunnel_named"][0]
+        self.assertEqual(named["priority"], 3)
+        # 未配置固定域名（或只配了非 https）时才允许手动拉起 quick tunnel
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "http://not-https.example"
+        fake2 = self._fake_tunnel(status="stopped")
+        bridge._tunnel_for = lambda workspace, query=None: fake2
+        bridge.post_tunnel_start(Workspace.open(self.root), {})
+        self.assertEqual(fake2.started, 1)
+        os.environ.pop("WORKBENCH_TUNNEL_NAMED", None)
+        fake3 = self._fake_tunnel(status="stopped")
+        bridge._tunnel_for = lambda workspace, query=None: fake3
+        bridge.post_tunnel_start(Workspace.open(self.root), {})
+        self.assertEqual(fake3.started, 1)
+        # 若此前有运行中的 quick tunnel，配置固定域名后 start 会将其停掉
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "https://fixed-tunnel.example"
+        fake4 = self._fake_tunnel(url="https://old-quick.trycloudflare.example",
+                                  status="running")
+        bridge._tunnel_for = lambda workspace, query=None: fake4
+        result = bridge._tunnel_payload(Workspace.open(self.root))
+        self.assertTrue(result["quick_suppressed"])
+        self.assertIn("named_pairing_url", result)
+        self.assertIn("named_qr_svg", result)
+        bridge.post_tunnel_start(Workspace.open(self.root), {})
+        self.assertEqual(fake4.stopped, 1)
+
+    def test_network_payload_and_ping_expose_named_tunnel_priority(self):
+        self._clean_named_env()
+        old_discover = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {"lan": [TEST_LAN],
+                                             "tailscale": []}
+        self.addCleanup(setattr, bridge, "discover_addresses", old_discover)
+        os.environ["WORKBENCH_TUNNEL_NAMED"] = "https://fixed-tunnel.example"
+        fake = self._fake_tunnel(status="stopped")
+        old_tunnel = bridge._tunnel_for
+        bridge._tunnel_for = lambda workspace, query=None: fake
+        self.addCleanup(setattr, bridge, "_tunnel_for", old_tunnel)
+        payload = bridge.network_payload(Workspace.open(self.root),
+                                         {"port": ["8765"]})
+        self.assertEqual(payload["named_tunnel_url"],
+                         "https://fixed-tunnel.example")
+        self.assertTrue(payload["quick_tunnel_suppressed"])
+        kinds = [item["kind"] for item in payload["endpoints"]]
+        self.assertEqual(kinds, ["lan", "tunnel_named"])
+        named = payload["endpoints"][1]
+        self.assertEqual(named["priority"], 3)
+        query = parse_qs(urlsplit(payload["pairing_url"]).query)
+        decoded = bridge.decode_bridge_param(query["bridge"][0])
+        self.assertEqual([row["kind"] for row in decoded],
+                         ["lan", "tunnel_named"])
+        ping = bridge.get_bridge_ping(Workspace.open(self.root), None,
+                                      {"port": ["8765"]})
+        self.assertTrue(ping["quick_tunnel_suppressed"])
+        self.assertEqual(ping["endpoints"][1]["kind"], "tunnel_named")
+        self.assertEqual(ping["endpoints"][1]["priority"], 3)
 
 
 class _FakeTunnelProc:
@@ -794,6 +953,94 @@ class DeviceBridgeWebTests(unittest.TestCase):
                        "22000", "visibilitychange", "outboxEligible",
                        "deviceEventWatchdog", "scheduleDevicePoll"):
             self.assertIn(marker, html)
+
+    def test_pairing_entry_button_and_modal_markup(self):
+        status, _headers, body = self._get("/")
+        html = body.decode("utf-8")
+        self.assertIn('id="pairing-toggle"', html)
+        self.assertIn("手机访问 / 配对码", html)
+        self.assertIn('id="service-status"', html)
+        self.assertLess(html.index('id="service-status"'),
+                        html.index('id="pairing-toggle"'),
+                        "配对码按钮应紧邻系统健康状态指示器")
+        # 顶部入口在窄屏（layout-mobile）下不被折叠隐藏
+        self.assertIn(".layout-mobile .top-actions>#pairing-toggle{display:inline-flex",
+                      html)
+        self.assertIn(".pairing-short", html)
+        # 独立配对模态框（与「系统健康监控」抽屉区分）
+        for marker in ("openPairingModal", 'showModal("手机访问 / 配对码"',
+                       "data-pairing-copy-main", "一键复制链接",
+                       "各链路状态", "data-pairing-copy-endpoint",
+                       "data-pairing-status", "/api/bridge/ping",
+                       "固定域名隧道优先", "data-pairing-bind-code",
+                       'showModal("手机访问 / 配对码"'):
+            self.assertIn(marker, html)
+        self.assertNotIn('openDrawer("手机访问', html)
+        # 设置面板内也完整渲染二维码与生成通道绑定码按钮
+        for marker in ("settingsPairingHtml", "多端伴侣 · 手机访问 / 配对码",
+                       "多链路配对二维码", "settings-copy-pairing",
+                       "settings-open-pairing", "settings-bind-code",
+                       "生成通道绑定码", "settings-push-enable"):
+            self.assertIn(marker, html)
+
+    def test_device_bridge_settings_panel_renders_qr_and_bind_code(self):
+        plugin_source = (ROOT / "plugins" / "device_bridge" / "web"
+                         / "settings.js").read_text(encoding="utf-8")
+        bundle_source = (ROOT / "registry" / "bundles" / "device_bridge"
+                         / "web" / "settings.js").read_text(encoding="utf-8")
+        self.assertEqual(plugin_source, bundle_source)
+        for marker in ("qrBox(", "data-db-bind-code", "生成通道绑定码",
+                       "/api/bridge/bind-code", "data-db-bind-result",
+                       "固定域名隧道已配置", "WORKBENCH_TUNNEL_NAMED",
+                       "named_pairing_url", "quick_suppressed",
+                       "data-db-named-copy"):
+            self.assertIn(marker, plugin_source)
+
+    def test_ping_and_tunnel_start_with_named_tunnel_env(self):
+        fake = SimpleNamespace(port=8765, status="stopped", url="",
+                               started=0)
+        fake.status_payload = lambda token="": {
+            "ok": True, "status": fake.status, "url": fake.url,
+            "pairing_url": "", "qr_svg": "", "error": "",
+            "error_detail": "", "pid": 0, "idle_timeout_sec": 1800,
+        }
+        fake.start = lambda: (setattr(fake, "started", fake.started + 1),
+                              setattr(fake, "status", "starting"),
+                              {"ok": True})[-1]
+        fake.stop = lambda: {"ok": True, "status": "stopped"}
+        env = patch.dict(os.environ, {
+            "WORKBENCH_TUNNEL_NAMED": "https://fixed-tunnel.example"})
+        env.start()
+        self.addCleanup(env.stop)
+        with patch.object(bridge, "_tunnel_for",
+                          lambda workspace, query=None: fake):
+            status, _headers, body = self._get("/api/bridge/ping?port=8765")
+            ping = json.loads(body)
+            self.assertEqual(status, 200)
+            self.assertTrue(ping["quick_tunnel_suppressed"])
+            named = [row for row in ping["endpoints"]
+                     if row["kind"] == "tunnel_named"]
+            self.assertEqual(len(named), 1)
+            self.assertEqual(named[0]["priority"], 3)
+            self.assertEqual(named[0]["url"], "https://fixed-tunnel.example")
+            status, payload = self._post(
+                "/api/device-bridge/tunnel/start?port=8765", {})
+            self.assertTrue(payload["skipped"])
+            self.assertEqual(payload["reason"], "named_tunnel_configured")
+            self.assertEqual(fake.started, 0)
+            self.assertEqual(payload["named_tunnel_url"],
+                             "https://fixed-tunnel.example")
+            self.assertIn("fixed-tunnel.example", payload["named_pairing_url"])
+            kinds = [row["kind"] for row in payload["endpoints"]]
+            self.assertIn("tunnel_named", kinds)
+            status, _headers, body = self._get(
+                "/api/device_bridge/network?port=8765")
+            network = json.loads(body)
+            self.assertTrue(network["quick_tunnel_suppressed"])
+            self.assertEqual(network["named_tunnel_url"],
+                             "https://fixed-tunnel.example")
+            self.assertTrue(any(row["kind"] == "tunnel_named"
+                                for row in network["endpoints"]))
 
 
 class SessionIsolationTests(unittest.TestCase):

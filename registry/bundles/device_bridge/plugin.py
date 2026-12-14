@@ -58,12 +58,14 @@ ENDPOINT_LABELS = {
     "tunnel_quick": "临时公网隧道",
 }
 ENDPOINT_BASE_PRIORITY = {
-    "lan": 10,
-    "mesh": 30,
-    "tunnel_named": 40,
-    "tunnel_quick": 50,
+    "lan": 1,
+    "mesh": 2,
+    "tunnel_named": 3,
+    "tunnel_quick": 4,
 }
-NAMED_TUNNEL_ENV = "STUDY_TUNNEL_NAMED_URL"
+NAMED_TUNNEL_ENV = "WORKBENCH_TUNNEL_NAMED"
+LEGACY_NAMED_TUNNEL_ENVS = ("STUDY_TUNNEL_NAMED_URL",)
+NAMED_TUNNEL_PRIORITY = ENDPOINT_BASE_PRIORITY["tunnel_named"]
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -263,23 +265,111 @@ def discover_addresses(rows: list[tuple[str, str]] | None = None,
 # ------------------------------------------------------------ 多链路清单 ----
 def _normalize_tunnel_url(value: Any) -> str:
     text = str(value or "").strip()
-    if not text:
+    if not text or re.search(r"\s", text):
         return ""
     if "://" not in text:
         text = "https://" + text
     parsed = urllib.parse.urlsplit(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.netloc \
+            or not parsed.hostname:
         return ""
     return ("%s://%s%s" % (parsed.scheme, parsed.netloc,
                            parsed.path.rstrip("/"))).rstrip("/")
 
 
+def _dotenv_value(root: Path, key: str) -> str:
+    """从本地未入库的 .env 文件读取单个键（不打印、不缓存敏感值）。"""
+    root = Path(root)
+    candidates = [
+        root / ".env",
+        root.parent / ".env",
+        Path(__file__).resolve().parents[2] / ".env",
+        Path.cwd() / ".env",
+    ]
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            resolved = str(candidate.resolve())
+        except OSError:
+            resolved = str(candidate)
+        if resolved in seen or not candidate.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            lines = candidate.read_text(
+                encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.lower().startswith("export "):
+                line = line[7:].lstrip()
+            name, sep, value = line.partition("=")
+            if not sep or name.strip() != key:
+                continue
+            text = value.strip()
+            if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+                text = text[1:-1]
+            else:
+                text = re.split(r"\s+#", text, maxsplit=1)[0].strip()
+            if text:
+                return text
+    return ""
+
+
+def _state_named_url(root: Path) -> str:
+    for rel in ("state/device_bridge/config.json",
+                "state/device_bridge/named_tunnel.json"):
+        state = _read_json(Path(root) / rel, {})
+        if not isinstance(state, dict):
+            continue
+        nested = state.get("device_bridge")
+        named_obj = state.get("named_tunnel")
+        sources: list[dict[str, Any]] = [state]
+        if isinstance(nested, dict):
+            sources.append(nested)
+        if isinstance(named_obj, dict):
+            sources.append(named_obj)
+        elif named_obj:
+            value = _normalize_tunnel_url(named_obj)
+            if value:
+                return value
+        for source in sources:
+            for key in ("named_tunnel_url", "tunnel_url", "url",
+                        NAMED_TUNNEL_ENV):
+                value = _normalize_tunnel_url(source.get(key))
+                if value:
+                    return value
+    return ""
+
+
+def _is_https_url(url: str) -> bool:
+    if not url or re.search(r"\s", url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.netloc) and bool(parsed.hostname)
+
+
 def _named_tunnel_url(root: Path) -> str:
-    """固定域名隧道 URL：环境变量 > workspace.json > 插件状态目录配置。"""
-    env_value = _normalize_tunnel_url(os.environ.get(NAMED_TUNNEL_ENV))
-    if env_value:
-        return env_value
-    workspace = _read_json(Path(root) / "workspace.json", {})
+    """固定域名隧道：进程环境 > 本地 .env > state 配置 > workspace.json。"""
+    root = Path(root)
+    for env_name in (NAMED_TUNNEL_ENV,) + LEGACY_NAMED_TUNNEL_ENVS:
+        value = _normalize_tunnel_url(os.environ.get(env_name))
+        if value:
+            return value
+    for env_name in (NAMED_TUNNEL_ENV,) + LEGACY_NAMED_TUNNEL_ENVS:
+        value = _normalize_tunnel_url(_dotenv_value(root, env_name))
+        if value:
+            return value
+    value = _state_named_url(root)
+    if value:
+        return value
+    workspace = _read_json(root / "workspace.json", {})
     if isinstance(workspace, dict):
         bridge = workspace.get("device_bridge")
         if isinstance(bridge, dict):
@@ -289,13 +379,18 @@ def _named_tunnel_url(root: Path) -> str:
         value = _normalize_tunnel_url(workspace.get("named_tunnel_url"))
         if value:
             return value
-    state = _read_json(Path(root) / "state" / "device_bridge" / "config.json",
-                       {})
-    if isinstance(state, dict):
-        value = _normalize_tunnel_url(state.get("named_tunnel_url"))
-        if value:
-            return value
     return ""
+
+
+def named_tunnel_https(root: str | Path) -> str:
+    """仅在配置了有效 HTTPS 固定域名隧道时返回该 URL。"""
+    value = _named_tunnel_url(Path(root))
+    return value if _is_https_url(value) else ""
+
+
+def quick_tunnel_suppressed(root: str | Path) -> bool:
+    """固定域名隧道（有效 HTTPS）已配置时，默认跳过 trycloudflare 临时隧道。"""
+    return bool(named_tunnel_https(root))
 
 
 def build_endpoints(root: str | Path, port: int = DEFAULT_PORT, *,
@@ -325,18 +420,15 @@ def build_endpoints(root: str | Path, port: int = DEFAULT_PORT, *,
             candidates.append(("tunnel_quick", url))
     endpoints: list[dict[str, Any]] = []
     seen: set[str] = set()
-    counters: dict[str, int] = {}
     for kind, url in candidates:
         if not url or url in seen:
             continue
         seen.add(url)
-        offset = counters.get(kind, 0)
-        counters[kind] = offset + 1
         endpoints.append({
             "kind": kind,
             "label": ENDPOINT_LABELS.get(kind, kind),
             "url": url,
-            "priority": ENDPOINT_BASE_PRIORITY.get(kind, 90) + offset,
+            "priority": int(ENDPOINT_BASE_PRIORITY.get(kind, 90)),
         })
     endpoints.sort(key=lambda item: item["priority"])
     return endpoints
@@ -481,6 +573,16 @@ def _tunnel_for(workspace, query: dict[str, Any] | None = None
         return manager
 
 
+def _cached_qr_svg(text: str) -> str:
+    if not text:
+        return ""
+    if text not in _QR_CACHE:
+        _QR_CACHE[text] = _qr_svg(text)
+        while len(_QR_CACHE) > 8:
+            _QR_CACHE.pop(next(iter(_QR_CACHE)))
+    return _QR_CACHE[text]
+
+
 def _tunnel_payload(workspace, query: dict[str, Any] | None = None
                     ) -> dict[str, Any]:
     manager = _tunnel_for(workspace, query)
@@ -489,16 +591,19 @@ def _tunnel_payload(workspace, query: dict[str, Any] | None = None
     payload = manager.status_payload(token=token)
     endpoints = build_endpoints(root, getattr(manager, "port", DEFAULT_PORT),
                                 tunnel_manager=manager)
+    named = _named_tunnel_url(root)
+    named_https = _is_https_url(named)
     payload["endpoints"] = endpoints
+    payload["named_tunnel_url"] = named
+    payload["quick_suppressed"] = bool(named_https)
     if payload.get("url"):
         payload["pairing_url"] = _pairing_url(payload["url"], token, endpoints)
     if payload.get("pairing_url"):
-        qr_key = payload["pairing_url"]
-        if qr_key not in _QR_CACHE:
-            _QR_CACHE[qr_key] = _qr_svg(qr_key)
-            while len(_QR_CACHE) > 8:
-                _QR_CACHE.pop(next(iter(_QR_CACHE)))
-        payload["qr_svg"] = _QR_CACHE[qr_key]
+        payload["qr_svg"] = _cached_qr_svg(payload["pairing_url"])
+    if named_https:
+        named_pairing = _pairing_url(named, token, endpoints)
+        payload["named_pairing_url"] = named_pairing
+        payload["named_qr_svg"] = _cached_qr_svg(named_pairing)
     return payload
 
 
@@ -507,6 +612,23 @@ def get_tunnel_status(workspace, payload=None, query=None) -> dict[str, Any]:
 
 
 def post_tunnel_start(workspace, payload=None, query=None) -> dict[str, Any]:
+    root = Path(workspace.root)
+    named = named_tunnel_https(root)
+    if named:
+        # 已配置固定域名隧道：跳过 trycloudflare 临时隧道自动拉起，避免 429 与后台进程占用
+        manager = _tunnel_for(workspace, query)
+        if getattr(manager, "status", "") == "running":
+            stop = getattr(manager, "stop", None)
+            if callable(stop):
+                stop()
+        result = _tunnel_payload(workspace, query)
+        result["ok"] = True
+        result["skipped"] = True
+        result["reason"] = "named_tunnel_configured"
+        result["detail"] = ("已配置固定域名隧道（%s），跳过临时隧道自动拉起"
+                            % NAMED_TUNNEL_ENV)
+        result["quick_suppressed"] = True
+        return result
     manager = _tunnel_for(workspace, query)
     manager.start()
     return _tunnel_payload(workspace, query)
@@ -563,8 +685,17 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
     chosen = requested if requested in all_ips else (
         discovered["lan"][0] if discovered["lan"] else (
             discovered["tailscale"][0] if discovered["tailscale"] else ""))
-    selected_url = "http://%s:%d" % (chosen, port) if chosen else ""
+    if chosen:
+        selected_url = "http://%s:%d" % (chosen, port)
+    else:
+        # 无局域网/组网地址时退回固定域名隧道或已运行的临时隧道作为二维码主地址
+        selected_url = named_tunnel_https(root)
+        if not selected_url:
+            fallback = [row["url"] for row in endpoints
+                        if row.get("kind") == "tunnel_quick"]
+            selected_url = fallback[0] if fallback else ""
     pairing_url = _pairing_url(selected_url, token, endpoints)
+    named = _named_tunnel_url(root)
     return {
         "ok": True,
         "lan_enabled": os.environ.get("STUDY_WEB_LAN") == "1",
@@ -575,10 +706,11 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
         "primary_url": primary_url,
         "selected_url": selected_url,
         "endpoints": endpoints,
-        "named_tunnel_url": _named_tunnel_url(root),
+        "named_tunnel_url": named,
+        "quick_tunnel_suppressed": bool(_is_https_url(named)),
         "token": token,
         "pairing_url": pairing_url,
-        "qr_svg": _qr_svg(pairing_url) if pairing_url else "",
+        "qr_svg": _cached_qr_svg(pairing_url) if pairing_url else "",
         "generated_at": datetime.now().astimezone().isoformat(
             timespec="seconds"),
     }
@@ -603,6 +735,7 @@ def get_bridge_ping(workspace, payload=None, query=None) -> dict[str, Any]:
         "server_time": datetime.now().astimezone().isoformat(
             timespec="seconds"),
         "heartbeat_sec": int(HEARTBEAT_SEC),
+        "quick_tunnel_suppressed": quick_tunnel_suppressed(root),
         "endpoints": endpoints,
     }
 

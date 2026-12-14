@@ -62,15 +62,18 @@
   }
   function wifiView(){
     const ip = DATA && (DATA.lan_ips || [])[0];
-    if(!ip){
+    if(!ip && !(DATA && DATA.pairing_url)){
       return `<div class="empty">没有检测到可用的局域网地址。请确认 Wi-Fi 已连接，或改用「外出 5G / 跨网访问」。</div>`;
     }
-    return `<p class="db-copy">手机与电脑连同一个 Wi-Fi，用系统相机扫码即用（支持手机开启代理）。</p>
+    const lead = ip
+      ? `<p class="db-copy">手机与电脑连同一个 Wi-Fi，用系统相机扫码即用（支持手机开启代理）。</p>`
+      : `<p class="db-copy">未检测到局域网地址，已展示当前可用的公网 / 组网配对二维码。</p>`;
+    return `${lead}
       <div class="db-pair">
         ${qrBox(DATA.qr_svg)}
         <div class="db-pair-main">
           <div class="meta">连接地址</div>
-          <code class="db-url">${esc(DATA.pairing_url)}</code>
+          <code class="db-url">${esc(DATA.pairing_url || "")}</code>
           <div class="actions">
             <button class="btn primary small" data-db-copy>复制配对链接</button>
             <button class="btn small" data-db-rotate>轮换 Token</button>
@@ -108,6 +111,12 @@
   function remoteView(){
     const running = TUNNEL && TUNNEL.status === "running" && TUNNEL.pairing_url;
     const busy = TUNNEL && ["downloading","starting"].includes(TUNNEL.status);
+    const namedUrl = (DATA && DATA.named_tunnel_url) || (TUNNEL && TUNNEL.named_tunnel_url) || "";
+    const namedPairing = (TUNNEL && TUNNEL.named_pairing_url) || "";
+    const namedQr = (TUNNEL && TUNNEL.named_qr_svg) || "";
+    const quickSuppressed = Boolean((DATA && DATA.quick_tunnel_suppressed)
+      || (TUNNEL && TUNNEL.quick_suppressed)
+      || /^https:\/\//i.test(String(namedUrl)));
     const toggle = `<label class="db-switch" title="开启后生成临时公网链接">
         <input type="checkbox" class="db-switch-input" data-db-tunnel-toggle ${running?"checked":""} ${busy?"disabled":""}>
         <span class="db-switch-track" aria-hidden="true"></span>
@@ -132,6 +141,20 @@
              ${tunnelProgress()}
            </div>
          </div>`;
+    const namedBlock = namedUrl
+      ? `<div class="db-pair">
+           ${qrBox(namedQr || (DATA && DATA.qr_svg))}
+           <div class="db-pair-main">
+             <div class="row">${badge("green","固定域名隧道已配置")}</div>
+             <code class="db-url">${esc(namedPairing || namedUrl)}</code>
+             <div class="actions">
+               <button class="btn primary small" data-db-named-copy>复制固定域名链接</button>
+             </div>
+             <div class="meta">已配置固定域名隧道（WORKBENCH_TUNNEL_NAMED / 本地 state），临时 trycloudflare 隧道已自动跳过，避免 429 限流与后台进程占用。</div>
+             ${endpointList()}
+           </div>
+         </div>`
+      : "";
     const tail = (DATA && (DATA.tailscale_ips || []).length)
       ? `<details class="db-advanced">
            <summary>进阶：Tailscale 虚拟局域网直连</summary>
@@ -145,13 +168,29 @@
            </div>
          </details>`
       : "";
-    return `<p class="db-copy">外出 5G 或跨网络时，用临时公网链接扫码；无需路由器端口映射或域名。</p>
-      ${toggle}${top}${tail}
+    const body = namedUrl
+      ? `${namedBlock}${quickSuppressed ? `<div class="db-hint">已检测到有效 HTTPS 固定域名隧道：临时隧道自动拉起已跳过，仅在未配置固定域名时才会手动拉起 quick tunnel。</div>` : ""}`
+      : `${toggle}${top}`;
+    return `<p class="db-copy">外出 5G 或跨网络时，用固定域名 / 临时公网链接扫码；无需路由器端口映射或域名。</p>
+      ${body}${tail}
       <div class="db-hint">若手机开启了代理软件导致页面转圈，请临时关闭代理或使用上方临时公网链接。</div>`;
+  }
+  function bindCodeView(){
+    return `<details class="db-advanced" open>
+        <summary>通道绑定码（6 位，5 分钟有效）</summary>
+        <div class="db-pair-main" style="margin-top:8px">
+          <div class="meta">在飞书 / Telegram / 邮件 / 微信任意通道发送 <code>/bind 码</code> 即可绑定该发送人。</div>
+          <div class="actions">
+            <button class="btn small" data-db-bind-code>生成通道绑定码</button>
+            <span class="meta" data-db-bind-result></span>
+          </div>
+        </div>
+      </details>`;
   }
   function shell(){
     return `${statusLine()}${tabBar()}
       <div class="db-view">${TAB === "wifi" ? wifiView() : remoteView()}</div>
+      ${bindCodeView()}
       <div class="actions" style="margin-top:12px">
         <button class="btn ghost small" data-db-refresh>刷新状态</button>
       </div>`;
@@ -172,8 +211,30 @@
     if(tc) tc.onclick = ()=>copy(TUNNEL && TUNNEL.pairing_url, "临时公网链接");
     const tail = root.querySelector("[data-db-tail-copy]");
     if(tail) tail.onclick = ()=>copy(TAILSCALE && TAILSCALE.pairing_url, "Tailscale 链接");
+    const namedCopy = root.querySelector("[data-db-named-copy]");
+    if(namedCopy) namedCopy.onclick = ()=>copy(
+      (TUNNEL && TUNNEL.named_pairing_url) || (DATA && DATA.named_tunnel_url) || "",
+      "固定域名链接");
+    const bindBtn = root.querySelector("[data-db-bind-code]");
+    if(bindBtn) bindBtn.onclick = ()=>generateBindCode(root, bindBtn);
     const refresh = root.querySelector("[data-db-refresh]");
     if(refresh) refresh.onclick = ()=>load(true);
+  }
+  async function generateBindCode(root, btn){
+    const resultEl = root.querySelector("[data-db-bind-result]");
+    if(btn) btn.disabled = true;
+    try{
+      const data = await apiPost("/api/bridge/bind-code", {});
+      if(resultEl){
+        resultEl.innerHTML = `${badge("blue","绑定码 " + data.code)} 5 分钟内有效（至 ${esc(data.expires_at_text)}）；在任意通道发送 <code>/bind ${esc(data.code)}</code>`;
+      }
+      F.toast("已生成通道绑定码（5 分钟有效）");
+    }catch(err){
+      if(resultEl) resultEl.textContent = err.message;
+      F.toast(err.message);
+    }finally{
+      if(btn) btn.disabled = false;
+    }
   }
   function paint(){
     const root = document.getElementById("drawer-body");

@@ -283,13 +283,15 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
-| 双场景配对 | 设置面板分「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」两个标签；默认只展示活跃物理网卡的局域网地址；检测到 `100.64.0.0/10` 时额外提供 Tailscale 进阶直连 | 「插件中心 → 多端伴侣 → 配置」 |
+| 双场景配对 | 设置面板分「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」两个标签；默认只展示活跃物理网卡的局域网地址；检测到 `100.64.0.0/10` 时额外提供 Tailscale 进阶直连；固定域名隧道配置后自动展示固定域名入口并跳过临时隧道 | 「插件中心 → 多端伴侣 → 配置」 |
+| 顶栏配对入口 | 顶部导航栏紧邻系统健康状态指示器固定显示「手机访问 / 配对码」按钮（桌面宽屏显示完整文案，窄屏/移动端折叠为「配对码」图标按钮，均不隐藏）；点击弹出独立的「手机访问 / 配对码」模态框，展示多链路二维码、各链路实时状态（在线 / 429 限流 / 需配对 / 不可达）、一键复制链接与通道绑定码，不依赖也不混淆「系统健康监控」抽屉 | 顶栏 `#pairing-toggle` → `openPairingModal()` |
 | 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale 地址，过滤 loopback / APIPA / Docker / WSL / Hyper-V / VMware 等虚拟网卡，优先默认出口地址；`?address=` 可指定要生成二维码的地址 | `GET /api/device_bridge/network`（仅本机） |
-| 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...&bridge=<多链路清单>`；仍兼容旧版单 URL 配对码（无 `bridge` 参数时仅使用当前地址），配对页写入安全 Cookie 并自动清除地址栏 Token/清单参数 | 同上 |
-| 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（局域网 IP:8765）→ `mesh`（`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（可选固定域名隧道）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
+| 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...&bridge=<多链路清单>`；仍兼容旧版单 URL 配对码（无 `bridge` 参数时仅使用当前地址），配对页写入安全 Cookie 并自动清除地址栏 Token/清单参数；设置面板同步完整渲染二维码与「生成通道绑定码」按钮 | 同上 |
+| 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（priority 1，局域网 IP:8765）→ `mesh`（priority 2，`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（priority 3，固定域名隧道，读取 `WORKBENCH_TUNNEL_NAMED` 进程环境变量 / 本地未入库 `.env` / `state/device_bridge/config.json` 或 `named_tunnel.json` / `workspace.json`，高于 `tunnel_quick` 的 priority 4）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
+| 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
-| 临时公网隧道 | 一键启动 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
+| 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
 | Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
 | PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
@@ -643,10 +645,27 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
 - 平板用 `?layout=tablet` 进入双栏：左侧 PDF 合订本 / 讲义，右侧到期闪卡与
   知识砖；`?layout=desktop` 可临时回电脑布局。
 - **多链路扫码与无感重连**：配对二维码 payload 在主地址后附加 `bridge=<base64url(JSON)>`
-  多链路清单（`lan` → `mesh` → `tunnel_named` → `tunnel_quick`）；旧版单 URL 配对码
-  仍可正常打开。固定域名隧道可选配置：环境变量 `STUDY_TUNNEL_NAMED_URL` 或
-  `workspace.json` 的 `device_bridge.named_tunnel_url`（也兼容
-  `state/device_bridge/config.json`）。前端 `BridgeRouter`（`/assets/bridge-router.js`）
+  多链路清单（`lan` 1 → `mesh` 2 → `tunnel_named` 3 → `tunnel_quick` 4）；旧版单 URL 配对码
+  仍可正常打开。固定域名隧道统一从本地未入库配置读取：进程环境变量
+  `WORKBENCH_TUNNEL_NAMED` 优先，其次本地 `.env`（工作区 / 仓库根目录，已在
+  `.gitignore` 排除，**绝不写入源码或默认模板**）、`state/device_bridge/config.json`
+  或 `state/device_bridge/named_tunnel.json` 的 `named_tunnel_url` / `url`，最后兼容
+  `workspace.json` 的 `device_bridge.named_tunnel_url` 与旧变量 `STUDY_TUNNEL_NAMED_URL`。
+  `tunnel_named` 端点 priority 固定为 `3`（高于 `tunnel_quick` 的 `4`）。当配置为有效
+  HTTPS 地址时，`post_tunnel_start` 返回 `skipped: true / reason: named_tunnel_configured`
+  且不启动 cloudflared（已运行的临时隧道会被停止），`quick_tunnel_suppressed` 在
+  `/api/bridge/ping`、`/api/device_bridge/network` 与隧道状态中暴露；仅未配置有效 HTTPS
+  固定域名且手动开启时才拉起 quick tunnel。
+- **顶栏配对入口与设置面板**：顶栏系统健康状态指示器旁固定「手机访问 / 配对码」按钮
+  （`#pairing-toggle`），桌面显示完整文案、窄屏/移动端（`.layout-mobile`）显示「配对码」
+  且始终 `display:inline-flex` 不被 `.top-actions>*` 折叠规则隐藏；点击打开独立
+  `showModal("手机访问 / 配对码")`，展示新版多链路二维码、逐条链路状态探测
+  （`/api/bridge/ping` → 在线 / 429 限流 / 可达·需配对 / 不可达）、一键复制配对链接与
+  单条链路复制、通道绑定码按钮及固定域名优先提示；健康监控仍走原「系统健康监控」抽屉。
+  「设置」弹窗新增「多端伴侣 · 手机访问 / 配对码」区域，渲染二维码、复制链接与
+  「生成通道绑定码」按钮；插件配置抽屉（`settings.js`）同步完整渲染二维码（无局域网的
+  场景退回公网/组网二维码）、固定域名隧道卡片与「生成通道绑定码」按钮。
+  前端 `BridgeRouter`（`/assets/bridge-router.js`）
   把清单持久化到 `localStorage`，任意链路成功访问 `/api/bridge/ping` 时静默刷新；
   探测按优先级每 180ms 交错发起并用 `Promise.any` 抢占首个健康节点。
   429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并切换次优链路；

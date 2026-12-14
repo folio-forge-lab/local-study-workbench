@@ -123,6 +123,10 @@ button{font:inherit}
   padding:4px 10px;white-space:nowrap}
 .svc i{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}
 .svc.offline i{background:var(--red)}
+.pairing-entry{display:inline-flex;align-items:center;gap:5px;flex:none;white-space:nowrap}
+.pairing-entry .pairing-ico{font-size:12px;line-height:1}
+.pairing-short{display:none}
+@media(max-width:1100px){.pairing-long{display:none}.pairing-short{display:inline}}
 
 /* ---------- 基础控件 ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
@@ -1059,6 +1063,10 @@ body.nt-fs-open{overflow:hidden}
 .layout-mobile .tabs{display:none}
 .layout-mobile .top-actions{flex:1;min-width:0;justify-content:flex-end;gap:6px}
 .layout-mobile .top-actions>*{display:none}
+.layout-mobile .top-actions>#pairing-toggle{display:inline-flex;flex:none;height:44px;
+  min-height:44px;padding:0 9px;font-size:12px;border-radius:11px;white-space:nowrap}
+.layout-mobile .pairing-long{display:none}
+.layout-mobile .pairing-short{display:inline}
 .layout-mobile .top-actions>.semester-select{display:inline-block;max-width:124px;
   min-width:0;height:44px;font-size:12px;padding:0 28px 0 9px}
 .layout-mobile .top-actions>#teaching-week{display:inline-flex;max-width:76px;
@@ -1309,6 +1317,12 @@ body.nt-fs-open{overflow:hidden}
     <span class="badge blue week-badge" id="teaching-week" style="display:none"></span>
     <button class="btn ghost small" id="semester-config" title="配置开学日期 / 活跃学期">学期</button>
     <button class="svc" id="service-status" title="点击查看系统健康监控"><i></i><span id="service-status-text">本地</span></button>
+    <button class="btn primary small pairing-entry" id="pairing-toggle" type="button"
+      title="手机访问 / 配对码" aria-label="手机访问 / 配对码">
+      <span class="pairing-ico" aria-hidden="true">▣</span>
+      <span class="pairing-long">手机访问 / 配对码</span>
+      <span class="pairing-short">配对码</span>
+    </button>
     <button class="btn ghost small" id="global-search">搜索</button>
     <button class="btn ghost small" id="plugin-center">插件中心</button>
     <button class="btn ghost small" id="settings-toggle">设置</button>
@@ -1968,6 +1982,169 @@ async function loadHealth(){
 }
 $("#service-status").onclick = openHealthDrawer;
 setInterval(()=>{ loadHealth(); }, 60000);
+
+/* ---------- 手机访问 / 配对码（多链路配对弹窗，固定顶栏入口） ---------- */
+const PAIRING_KIND_LABELS = {lan:"局域网直连", mesh:"Tailscale 组网", tunnel_named:"固定域名隧道", tunnel_quick:"临时公网隧道", current:"当前地址"};
+function pairingPort(){ return String(location.port || "").trim() || "8765"; }
+function pairingKindLabel(kind){ return PAIRING_KIND_LABELS[kind] || kind || "链路"; }
+function copyPlainText(text, label){
+  const value = String(text || "").trim();
+  if(!value){ toast("暂无可复制的链接"); return; }
+  const done = ()=>toast("已复制" + (label ? "：" + label : ""));
+  const fallback = ()=>{
+    try{
+      const area = document.createElement("textarea");
+      area.value = value; area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select(); document.execCommand("copy");
+      area.remove(); done();
+    }catch(err){ toast("复制失败，请手动复制"); }
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(value).then(done).catch(fallback);
+  }else fallback();
+}
+function pairingEndpointCopy(ep, data){
+  const base = String((ep && ep.url) || "").replace(/\/+$/, "");
+  if(!base) return "";
+  const token = String((data && data.token) || "");
+  return token ? (base + "/?token=" + encodeURIComponent(token)) : base;
+}
+function pairingQrBlock(data, size){
+  const width = size || 176;
+  if(!data || !data.qr_svg)
+    return `<div class="empty" style="font-size:12px;width:${width}px">二维码暂不可用，请复制链接</div>`;
+  return `<div class="db-qr" style="width:${width}px;flex:none;background:#fff;border:1px solid var(--line);border-radius:12px;padding:7px">${data.qr_svg}</div>`;
+}
+function pairingEndpointRows(data){
+  const rows = (data && data.endpoints) || [];
+  if(!rows.length) return `<div class="empty" style="font-size:12px">暂无可用链路地址</div>`;
+  return rows.map((ep, idx)=>`<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border:1px solid var(--line);border-radius:10px;margin-top:6px;background:#fbfcff">
+      <span class="meta" style="font-weight:650;min-width:92px">${esc(pairingKindLabel(ep.kind))}</span>
+      <code style="flex:1;min-width:140px;font-size:11.5px;word-break:break-all">${esc(ep.url||"")}</code>
+      <span class="badge slate" data-pairing-status="${idx}">检测中…</span>
+      <button class="btn ghost small" type="button" data-pairing-copy-endpoint="${idx}">复制</button>
+    </div>`).join("");
+}
+async function probePairingEndpoint(ep, token){
+  const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  let timer = null;
+  try{
+    const target = String((ep && ep.url) || "").replace(/\/+$/, "") + "/api/bridge/ping";
+    const headers = token ? {Authorization: "Bearer " + token} : {};
+    const timeout = new Promise((_, rej)=>{ timer = setTimeout(()=>{ if(ctrl){ try{ctrl.abort();}catch(e){} } rej(new Error("timeout")); }, 3500); });
+    const res = await Promise.race([
+      fetch(target, {method:"GET", cache:"no-store", mode:"cors", headers, signal: ctrl ? ctrl.signal : undefined}),
+      timeout
+    ]);
+    if(res.status === 429) return {label:"429 限流", cls:"amber"};
+    if(res.status === 401 || res.status === 403) return {label:"可达 · 需配对", cls:"blue"};
+    if(res.ok) return {label:"在线", cls:"green"};
+    return {label:"HTTP " + res.status, cls:"red"};
+  }catch(err){
+    return {label:"不可达", cls:"red"};
+  }finally{
+    if(timer) clearTimeout(timer);
+  }
+}
+async function runPairingProbes(root, data){
+  const rows = (data && data.endpoints) || [];
+  await Promise.all(rows.map(async (ep, idx)=>{
+    const result = await probePairingEndpoint(ep, data && data.token ? data.token : "");
+    const el = root && root.querySelector(`[data-pairing-status="${idx}"]`);
+    if(el){ el.className = "badge " + result.cls; el.textContent = result.label; }
+  }));
+}
+async function loadPairingNetwork(){
+  const data = await api("/api/device_bridge/network?port=" + encodeURIComponent(pairingPort()));
+  if(data && !Array.isArray(data.endpoints)) data.endpoints = [];
+  return data;
+}
+function applyPairingLinks(root, data){
+  if(!root) return;
+  const copyMain = root.querySelector("[data-pairing-copy-main]");
+  if(copyMain) copyMain.onclick = ()=>copyPlainText((data && (data.pairing_url || data.named_pairing_url)) || "", "配对链接");
+  root.querySelectorAll("[data-pairing-copy-endpoint]").forEach(btn=>{
+    btn.onclick = ()=>{
+      const idx = Number(btn.dataset.pairingCopyEndpoint);
+      const ep = ((data && data.endpoints) || [])[idx];
+      copyPlainText(pairingEndpointCopy(ep, data), pairingKindLabel(ep && ep.kind));
+    };
+  });
+  const refresh = root.querySelector("[data-pairing-refresh]");
+  if(refresh) refresh.onclick = ()=>openPairingModal();
+  const bindBtn = root.querySelector("[data-pairing-bind-code]");
+  if(bindBtn) bindBtn.onclick = ()=>requestChannelBindCode(root);
+}
+async function requestChannelBindCode(root, btn){
+  const box = root && root.querySelector("[data-pairing-bind-result], #settings-bind-result");
+  if(btn) btn.disabled = true;
+  try{
+    const result = await api("/api/bridge/bind-code", {method:"POST", body:"{}"});
+    if(box){
+      box.innerHTML = `${badge("blue","通道绑定码 " + result.code)} <span class="meta">5 分钟内有效（至 ${esc(result.expires_at_text)}）· 在任意通道发送 <code>/bind ${esc(result.code)}</code></span>`;
+    }
+    toast("已生成通道绑定码（5 分钟有效）");
+  }catch(err){
+    if(box) box.textContent = err.message;
+    toast(err.message);
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+async function openPairingModal(){
+  showModal("手机访问 / 配对码", `<div id="pairing-modal-body"><div class="empty">正在读取配对信息…</div></div>`);
+  const root = $("#pairing-modal-body");
+  let data = null;
+  let remoteFallback = false;
+  try{
+    data = await loadPairingNetwork();
+  }catch(err){
+    remoteFallback = true;
+    const stored = (BRIDGE && BRIDGE.endpoints) ? BRIDGE.endpoints : [];
+    const token = (BRIDGE && BRIDGE.getToken) ? BRIDGE.getToken() : "";
+    data = {
+      ok: true,
+      endpoints: stored.map((ep, idx)=>({kind: ep.kind || "current", url: ep.url, priority: idx})),
+      pairing_url: String(location.origin || "").replace(/\/+$/, "") + "/?token=" + encodeURIComponent(token || ""),
+      qr_svg: "",
+      token: token || "",
+      _remote: true, _error: err.message
+    };
+  }
+  if(!root || !document.body.contains(root)) return;
+  const endpoints = data.endpoints || [];
+  const hasNamed = endpoints.some(ep=>ep.kind === "tunnel_named") || Boolean(data.named_tunnel_url);
+  const hasQuick = endpoints.some(ep=>ep.kind === "tunnel_quick");
+  root.innerHTML = `
+    <div class="db-pair" style="align-items:flex-start">
+      ${pairingQrBlock(data)}
+      <div class="db-pair-main">
+        <div class="row" style="display:flex;gap:6px;flex-wrap:wrap">
+          ${badge("green","多链路配对")}
+          ${data.quick_tunnel_suppressed ? badge("blue","固定域名隧道优先") : ""}
+          ${hasNamed ? badge("violet","固定域名隧道") : ""}
+          ${hasQuick ? badge("amber","临时公网隧道") : ""}
+        </div>
+        <div class="meta">配对链接（含多链路清单与 Token）</div>
+        <code class="db-url" id="pairing-modal-url">${esc(data.pairing_url || data.named_pairing_url || "")}</code>
+        <div class="actions">
+          <button class="btn primary small" type="button" data-pairing-copy-main>一键复制链接</button>
+          <button class="btn small" type="button" data-pairing-refresh>刷新状态</button>
+          <button class="btn small" type="button" data-pairing-bind-code>生成通道绑定码</button>
+        </div>
+        <div class="meta" data-pairing-bind-result></div>
+        <div class="meta">${remoteFallback ? "当前设备已配对，展示已保存的链路清单（二维码仅电脑本机生成）。" : (data.quick_tunnel_suppressed ? "已配置固定域名隧道，自动跳过 trycloudflare 临时隧道，避免 429 限流。" : "扫码后自动保存多链路清单，任一链路可用时自动切换。")}</div>
+      </div>
+    </div>
+    <div style="margin-top:12px">
+      <div class="meta" style="font-weight:650">各链路状态（按优先级：局域网 → Tailscale 组网 → 固定域名隧道 → 临时公网隧道）</div>
+      <div data-pairing-endpoints>${pairingEndpointRows(data)}</div>
+    </div>
+    <div class="db-hint" style="margin-top:10px">若手机代理把 <code>100.64.0.0/10</code> 走代理，Tailscale 组网会显示不可达；请在代理规则中设为直连。</div>`;
+  applyPairingLinks(root, data);
+  runPairingProbes(root, data);
+}
+$("#pairing-toggle").onclick = ()=>openPairingModal();
 
 /* ---------- 跨学期全局搜索 ---------- */
 function openGlobalSearch(){
@@ -2712,28 +2889,52 @@ async function saveLlmForm(prefix){
   if(!cfg) return null;
   return api("/api/llm/config",{method:"POST",body:JSON.stringify({llm:cfg})});
 }
-function channelSettingsHtml(){
+function settingsPairingHtml(network){
+  if(!network) return `<div class="meta">未能读取多端配对信息（仅运行工作台的电脑本机可查看二维码）。</div>`;
+  const endpoints = network.endpoints || [];
+  const qr = network.qr_svg
+    ? `<div class="db-qr" style="width:160px;flex:none;background:#fff;border:1px solid var(--line);border-radius:12px;padding:7px">${network.qr_svg}</div>`
+    : `<div class="empty" style="font-size:12px;width:160px">二维码暂不可用，请复制链接</div>`;
+  return `<div class="db-pair" style="align-items:flex-start;margin-top:8px">
+      ${qr}
+      <div class="db-pair-main">
+        <div class="row" style="display:flex;gap:6px;flex-wrap:wrap">${badge("green","多链路配对二维码")}${network.quick_tunnel_suppressed ? badge("blue","固定域名隧道优先") : ""}</div>
+        <code class="db-url" id="settings-pairing-url">${esc(network.pairing_url || "")}</code>
+        <div class="actions"><button class="btn small" id="settings-copy-pairing" type="button">复制配对链接</button></div>
+        <div class="meta">共 ${endpoints.length} 条链路（局域网 → Tailscale → 固定域名 → 临时隧道），扫码自动切换。</div>
+      </div>
+    </div>`;
+}
+function channelSettingsHtml(network){
   return `<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+    <h3 style="font-size:14px;margin-bottom:6px">多端伴侣 · 手机访问 / 配对码</h3>
+    ${settingsPairingHtml(network)}
+    <div class="actions" style="margin-top:8px">
+      <button class="btn small" id="settings-bind-code" type="button">生成通道绑定码</button>
+      <button class="btn small" id="settings-open-pairing" type="button">打开完整配对面板</button>
+    </div>
+    <div id="settings-bind-result" class="meta" style="margin-top:8px"></div>
+  </div>
+  <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
     <h3 style="font-size:14px;margin-bottom:6px">消息通道</h3>
     <p class="sub">6 位通道绑定码 5 分钟内有效：在飞书 / Telegram / 邮件 / 微信任意通道发送 <code>/bind 码</code> 即把该发送人写入白名单。手机锁屏通知需在 .env 配置 VAPID 密钥并开启 PWA。</p>
     <div class="actions" style="margin-top:8px">
-      <button class="btn small" id="settings-bind-code" type="button">生成通道绑定码</button>
       <button class="btn small" id="settings-push-enable" type="button">开启手机锁屏通知</button>
     </div>
-    <div id="settings-bind-result" class="meta" style="margin-top:8px"></div>
     <div id="settings-push-status" class="meta" style="margin-top:4px"></div>
   </div>`;
 }
 function bindChannelSettings(){
   const bindBtn = $("#settings-bind-code");
-  if(bindBtn) bindBtn.onclick = async ()=>{
-    const box = $("#settings-bind-result");
-    try{
-      const data = await api("/api/bridge/bind-code", {method:"POST", body:"{}"});
-      box.innerHTML = `${badge("blue", "绑定码 " + data.code)} <span class="meta">5 分钟内有效（至 ${esc(data.expires_at_text)}）· 在任意通道发送 <code>/bind ${esc(data.code)}</code></span>`;
-      toast("已生成通道绑定码（5 分钟有效）");
-    }catch(err){ box.textContent = err.message; toast(err.message); }
+  if(bindBtn) bindBtn.onclick = ()=>requestChannelBindCode(
+    document.querySelector("#modal-body") || document, bindBtn);
+  const copyPairing = $("#settings-copy-pairing");
+  if(copyPairing) copyPairing.onclick = ()=>{
+    const node = $("#settings-pairing-url");
+    copyPlainText(node ? node.textContent : "", "配对链接");
   };
+  const openPairing = $("#settings-open-pairing");
+  if(openPairing) openPairing.onclick = ()=>openPairingModal();
   const pushBtn = $("#settings-push-enable");
   if(pushBtn) pushBtn.onclick = async ()=>{
     const statusEl = $("#settings-push-status");
@@ -2771,7 +2972,9 @@ function bindChannelSettings(){
 }
 $("#settings-toggle").onclick = async ()=>{
   let payload = {llm:{}};
+  let network = null;
   try{ payload = await api("/api/llm/config"); }catch(err){ /* 配置读取失败时用空表单 */ }
+  try{ network = await loadPairingNetwork(); }catch(err){ network = null; }
   showModal("设置 · AI 助手与消息通道", `
     <p class="sub">自然语言助手直接复用 8766 网关的多轮对话与确认机制；不启用时保持零依赖纯指令模式。</p>
     ${llmFormHtml("settings", payload.llm || {})}
@@ -2779,7 +2982,7 @@ $("#settings-toggle").onclick = async ()=>{
       <button class="btn primary" id="settings-llm-save">保存设置</button>
       <span class="meta">保存后即时生效，无需重启网关。</span>
     </div>
-    ${channelSettingsHtml()}`);
+    ${channelSettingsHtml(network)}`);
   bindLlmForm("settings");
   bindChannelSettings();
   $("#settings-llm-save").onclick = async ()=>{
@@ -4567,6 +4770,7 @@ window.FolioForge = {
   openPluginSettings, registerSettings,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
+  openPairingModal, copyPlainText,
   withSemester: semesterized, readOnly: READ_ONLY,
   affairsView: ()=>AFFAIRS_VIEW,
   refreshOverview: ()=>loadToday(),

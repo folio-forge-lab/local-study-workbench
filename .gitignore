@@ -9,6 +9,11 @@ venv/
 /data/
 /upstream/
 
+# 本地环境变量（固定域名隧道 WORKBENCH_TUNNEL_NAMED 等私有配置绝不入库）
+.env
+.env.*
+!.env.example
+
 # 工作区状态与下载缓存（订阅、已读标记、令牌、cloudflared 等运行期数据）
 /state/
 /cache/
