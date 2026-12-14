@@ -1,16 +1,17 @@
 {
   "id": "device_bridge",
   "name": "多端伴侣（Device Bridge）",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "host_api": "1.6",
-  "description": "手机 / 平板局域网伴侣：本机网卡与组网地址发现、二维码配对、Web Token 轮换、PWA 应用壳与 SSE 事件推送。默认关闭；仅在本机显式开启 --lan 后使用。",
+  "description": "手机 / 平板零配置伴侣：同一 Wi-Fi 扫码直连、外出 5G 临时公网链接（Cloudflare Quick Tunnel）、Tailscale 进阶直连、访问预检与一键防火墙放行、Web Token 轮换、PWA 应用壳与 SSE 事件推送。默认关闭；仅在本机显式开启 --lan 后使用。",
   "default_enabled": false,
   "entry": "plugin.py",
   "builtin": true,
   "permissions": [
     "workspace.state.read",
     "workspace.state.write",
-    "network.local"
+    "network.local",
+    "network.outbound"
   ],
   "settings": {
     "render": "web/settings.js",
@@ -34,6 +35,29 @@
       "path": "/api/device_bridge/events",
       "handler": "get_events",
       "stream": "sse"
+    },
+    {
+      "method": "GET",
+      "path": "/api/device-bridge/tunnel/status",
+      "handler": "get_tunnel_status",
+      "local_only": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/device-bridge/tunnel/start",
+      "handler": "post_tunnel_start",
+      "local_only": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/device-bridge/tunnel/stop",
+      "handler": "post_tunnel_stop",
+      "local_only": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/device-bridge/tunnel/heartbeat",
+      "handler": "post_tunnel_heartbeat"
     },
     {
       "method": "GET",

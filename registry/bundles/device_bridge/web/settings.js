@@ -1,151 +1,255 @@
-/* Device Bridge · 多端连接与配对二维码（仅本机可读取 Token） */
+/* Device Bridge · 零配置多端配对（同一 Wi-Fi / 临时公网 / Tailscale） */
 (function(){
   const F = window.FolioForge;
   const PLUGIN_ID = "device_bridge";
   let DATA = null;
+  let PRE = null;
+  let TUNNEL = null;
+  let TAB = "wifi";
+  let TAILSCALE = null;
+  let TUNNEL_TIMER = null;
+  let FIXING = false;
 
-  function esc(value){ return F.esc(value); }
-  function badge(cls, text){ return F.badge(cls, text); }
-  function port(){
-    const value = String(location.port || "").trim();
-    return value || "8765";
-  }
+  function esc(v){ return F.esc(v); }
+  function badge(c,t){ return F.badge(c,t); }
+  function port(){ return String(location.port || "").trim() || "8765"; }
   function apiGet(path){ return F.api(path); }
   function apiPost(path, body){
-    return F.api(path, {method:"POST", body:JSON.stringify(body || {})});
+    return F.api(path,{method:"POST", body:JSON.stringify(body || {})});
   }
-  function copyText(text, label){
+  function copy(text, label){
     const value = String(text || "").trim();
-    if(!value){ F.toast("暂无可复制的地址"); return; }
+    if(!value){ F.toast("暂无可复制的链接"); return; }
     const done = ()=>F.toast("已复制" + (label ? "：" + label : ""));
     if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(value).then(done).catch(()=>fallbackCopy(value, done));
-    }else{
-      fallbackCopy(value, done);
-    }
+      navigator.clipboard.writeText(value).then(done).catch(()=>fallback(value, done));
+    }else fallback(value, done);
   }
-  function fallbackCopy(value, done){
+  function fallback(value, done){
     try{
-      const input = document.createElement("textarea");
-      input.value = value;
-      input.style.position = "fixed";
-      input.style.opacity = "0";
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand("copy");
-      input.remove();
-      done();
+      const area = document.createElement("textarea");
+      area.value = value; area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select(); document.execCommand("copy");
+      area.remove(); done();
     }catch(err){ F.toast("复制失败，请手动选择文本"); }
   }
-
-  function statusHtml(){
-    if(!DATA) return `<div class="empty">正在读取本机网络信息…</div>`;
-    const lan = DATA.lan_enabled
-      ? badge("green", "局域网模式已开启")
-      : badge("amber", "当前未以 --lan 启动");
-    const tail = (DATA.tailscale_ips || []).length
-      ? badge("blue", "Tailscale 可用") : badge("slate", "未发现 Tailscale");
-    return `<div class="actions" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
-      ${lan}${tail}${badge("slate", "端口 " + esc(DATA.service_port))}
-    </div>
-    <div class="meta" style="margin-bottom:10px">
-      手机 / 平板与电脑处于同一局域网，或已加入同一 Tailscale 网络时，扫码即可访问。
-      二维码含仅在本机展示的访问 Token，请勿转发到群聊或截图公开分享。
+  function qrBox(svg, hint){
+    if(!svg) return `<div class="empty" style="font-size:12px">${esc(hint || "二维码暂不可用，请复制链接")}</div>`;
+    return `<div class="db-qr" style="width:176px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:7px">${svg}</div>`;
+  }
+  function statusLine(){
+    if(!PRE) return `<div class="meta" style="margin-bottom:9px">正在检查本机网络与防火墙…</div>`;
+    if(PRE.error){
+      return `<div class="db-warn">无法完成访问预检：${esc(PRE.error)}。若本机页面可正常使用，可检查 8766 网关是否正在运行。</div>`;
+    }
+    if(PRE.needs_lan_start){
+      return `<div class="db-warn">工作台当前没有以局域网模式启动。请在电脑端重启工作台 Web（--lan）后重新打开本面板。</div>`;
+    }
+    if(PRE.needs_firewall){
+      return `<div class="db-warn">
+        <span>Windows 防火墙尚未放行当前局域网子网访问 8765/8766，手机可能无法连接。</span>
+        <button class="btn small" data-db-fix ${FIXING?"disabled":""}>${FIXING?"正在请求管理员权限…":"一键放行"}</button>
+      </div>`;
+    }
+    const cat = (PRE.network && PRE.network.category) || "Unknown";
+    return `<div class="db-ok">${badge("green","检查通过")} ${badge("slate","网络：" + cat)} ${badge("slate","8765 " + (PRE.web && PRE.web.lan_binding ? "已绑定" : "未绑定"))}</div>`;
+  }
+  function tabBar(){
+    return `<div class="db-tabs" role="tablist">
+      <button type="button" role="tab" data-db-tab="wifi" class="${TAB==="wifi"?"active":""}">同一 Wi-Fi 直连</button>
+      <button type="button" role="tab" data-db-tab="remote" class="${TAB==="remote"?"active":""}">外出 5G / 跨网访问</button>
     </div>`;
   }
-
-  function addressesHtml(){
-    const urls = (DATA && DATA.urls) || [];
-    if(!urls.length){
-      return `<div class="empty">没有发现可用的局域网/组网地址。确认网卡已联网，或改用 Tailscale。</div>`;
+  function wifiView(){
+    const ip = DATA && (DATA.lan_ips || [])[0];
+    if(!ip){
+      return `<div class="empty">没有检测到可用的局域网地址。请确认 Wi-Fi 已连接，或改用「外出 5G / 跨网访问」。</div>`;
     }
-    return urls.map((url, index)=>{
-      const primary = index === 0 ? " " + badge("blue", "首选") : "";
-      return `<div class="actions" style="align-items:center;gap:6px;margin:5px 0">
-        <code style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</code>
-        ${primary}
-        <button class="btn ghost small" data-copy-url="${esc(url)}">复制</button>
-      </div>`;
-    }).join("");
-  }
-
-  function pairingHtml(){
-    if(!DATA || !DATA.pairing_url){
-      return `<div class="empty">尚无可用连接地址；开启 --lan 后重新打开本面板。</div>`;
-    }
-    return `<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
-      <div id="db-qr" style="width:168px;min-height:168px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px">
-        ${DATA.qr_svg || '<div class="empty" style="font-size:12px">缺少二维码依赖，请复制下方链接</div>'}
-      </div>
-      <div style="flex:1;min-width:220px">
-        <div class="meta">手机扫码或复制链接打开；首次带 Token 访问后会写入安全 Cookie，并在地址栏自动清除 Token。</div>
-        <div class="actions" style="margin-top:8px">
-          <button class="btn primary small" data-copy-pairing="1">复制配对链接</button>
-          <button class="btn small" data-rotate-token="1">轮换 Token</button>
+    return `<p class="db-copy">手机与电脑连同一个 Wi-Fi，用系统相机扫码即用（支持手机开启代理）。</p>
+      <div class="db-pair">
+        ${qrBox(DATA.qr_svg)}
+        <div class="db-pair-main">
+          <div class="meta">连接地址</div>
+          <code class="db-url">${esc(DATA.pairing_url)}</code>
+          <div class="actions">
+            <button class="btn primary small" data-db-copy>复制配对链接</button>
+            <button class="btn small" data-db-rotate>轮换 Token</button>
+          </div>
+          <div class="meta">首次打开后会写入安全 Cookie，并自动清除地址栏 Token。轮换 Token 会使旧手机/平板立即失效。</div>
         </div>
-        <div class="meta" style="margin-top:8px">轮换后旧手机/平板会立即失效，需要重新扫码。</div>
-      </div>
-    </div>`;
-  }
-
-  function shell(){
-    return `${statusHtml()}
-      <div class="sec-title" style="margin-top:12px">连接地址</div>
-      ${addressesHtml()}
-      <div class="sec-title" style="margin-top:14px">扫码配对</div>
-      ${pairingHtml()}
-      <div class="actions" style="margin-top:12px">
-        <button class="btn ghost small" data-db-refresh="1">刷新网络信息</button>
       </div>`;
   }
-
-  function bind(root){
-    root.querySelectorAll("[data-copy-url]").forEach(btn=>{
-      btn.onclick = ()=>copyText(btn.dataset.copyUrl, "连接地址");
-    });
-    const copyPair = root.querySelector("[data-copy-pairing]");
-    if(copyPair) copyPair.onclick = ()=>copyText(DATA && DATA.pairing_url, "配对链接");
-    const rotate = root.querySelector("[data-rotate-token]");
-    if(rotate) rotate.onclick = async ()=>{
-      if(!window.confirm("轮换后旧手机/平板会立即失效，需要重新扫码。继续？")) return;
-      rotate.disabled = true; rotate.textContent = "轮换中…";
-      try{
-        DATA = await apiPost("/api/device_bridge/rotate-token?port=" + encodeURIComponent(port()), {});
-        paint();
-        F.toast("Token 已轮换，请用新二维码重新配对");
-      }catch(err){
-        F.toast(err.message);
-        rotate.disabled = false; rotate.textContent = "轮换 Token";
-      }
-    };
-    const refresh = root.querySelector("[data-db-refresh]");
-    if(refresh) refresh.onclick = ()=>load();
+  function tunnelProgress(){
+    if(!TUNNEL) return "";
+    if(TUNNEL.status === "downloading"){
+      const total = Number(TUNNEL.download_total || 0);
+      const got = Number(TUNNEL.download_bytes || 0);
+      const pct = total ? Math.min(100, Math.round(got * 100 / total)) : null;
+      return `<div class="meta">正在下载 cloudflared${pct===null?"":" · "+pct+"%"}${got?" · "+(got/1048576).toFixed(1)+"MB":""}</div>`;
+    }
+    if(TUNNEL.status === "starting"){
+      return `<div class="meta">正在启动临时公网隧道，请稍候…</div>`;
+    }
+    if(TUNNEL.status === "error"){
+      return `<div class="db-warn">${esc(TUNNEL.error || "隧道启动失败")}</div>`;
+    }
+    return "";
   }
-
+  function remoteView(){
+    const running = TUNNEL && TUNNEL.status === "running" && TUNNEL.pairing_url;
+    const busy = TUNNEL && ["downloading","starting"].includes(TUNNEL.status);
+    const toggle = `<label class="db-switch" title="开启后生成临时公网链接">
+        <input type="checkbox" data-db-tunnel-toggle ${running?"checked":""} ${busy?"disabled":""}>
+        <span class="db-switch-track" aria-hidden="true"></span>
+        <b>开启临时公网链接（免配置）</b>
+      </label>`;
+    const top = running
+      ? `<div class="db-pair">
+           ${qrBox(TUNNEL.qr_svg)}
+           <div class="db-pair-main">
+             <div class="row">${badge("green","临时公网链接已开启")}</div>
+             <code class="db-url">${esc(TUNNEL.pairing_url)}</code>
+             <div class="actions">
+               <button class="btn primary small" data-db-tunnel-copy>复制链接</button>
+             </div>
+             <div class="meta">公网链接只在本次开启期间有效；30 分钟无手机活动会自动关闭。</div>
+           </div>
+         </div>`
+      : `<div class="db-pair">
+           ${qrBox(TUNNEL && TUNNEL.qr_svg, "开启后在此显示二维码")}
+           <div class="db-pair-main">
+             <div class="meta">手机在外出 5G 或其他网络时，用系统相机扫码访问同一台电脑。</div>
+             ${tunnelProgress()}
+           </div>
+         </div>`;
+    const tail = (DATA && (DATA.tailscale_ips || []).length)
+      ? `<details class="db-advanced">
+           <summary>进阶：Tailscale 虚拟局域网直连</summary>
+           <div class="db-pair" style="margin-top:8px">
+             ${qrBox(TAILSCALE && TAILSCALE.qr_svg)}
+             <div class="db-pair-main">
+               <div class="meta">已检测到 Tailscale 地址。手机与电脑加入同一 tailnet 后可直连，无需公网隧道。</div>
+               <code class="db-url">${esc((TAILSCALE && TAILSCALE.pairing_url) || "")}</code>
+               <div class="actions"><button class="btn small" data-db-tail-copy>复制链接</button></div>
+             </div>
+           </div>
+         </details>`
+      : "";
+    return `<p class="db-copy">外出 5G 或跨网络时，用临时公网链接扫码；无需路由器端口映射或域名。</p>
+      ${toggle}${top}${tail}
+      <div class="db-hint">若手机开启了代理软件导致页面转圈，请临时关闭代理或使用上方临时公网链接。</div>`;
+  }
+  function shell(){
+    return `${statusLine()}${tabBar()}
+      <div class="db-view">${TAB === "wifi" ? wifiView() : remoteView()}</div>
+      <div class="actions" style="margin-top:12px">
+        <button class="btn ghost small" data-db-refresh>刷新状态</button>
+      </div>`;
+  }
+  function bind(root){
+    root.querySelectorAll("[data-db-tab]").forEach(btn=>{
+      btn.onclick = ()=>{ TAB = btn.dataset.dbTab; paint(); };
+    });
+    const fix = root.querySelector("[data-db-fix]");
+    if(fix) fix.onclick = fixFirewall;
+    const copyBtn = root.querySelector("[data-db-copy]");
+    if(copyBtn) copyBtn.onclick = ()=>copy(DATA && DATA.pairing_url, "配对链接");
+    const rotate = root.querySelector("[data-db-rotate]");
+    if(rotate) rotate.onclick = rotateToken;
+    const toggle = root.querySelector("[data-db-tunnel-toggle]");
+    if(toggle) toggle.onchange = ()=>toggle.checked ? startTunnel() : stopTunnel();
+    const tc = root.querySelector("[data-db-tunnel-copy]");
+    if(tc) tc.onclick = ()=>copy(TUNNEL && TUNNEL.pairing_url, "临时公网链接");
+    const tail = root.querySelector("[data-db-tail-copy]");
+    if(tail) tail.onclick = ()=>copy(TAILSCALE && TAILSCALE.pairing_url, "Tailscale 链接");
+    const refresh = root.querySelector("[data-db-refresh]");
+    if(refresh) refresh.onclick = ()=>load(true);
+  }
   function paint(){
     const root = document.getElementById("drawer-body");
     if(!root) return;
     root.innerHTML = shell();
     bind(root);
   }
-
-  async function load(){
-    const root = document.getElementById("drawer-body");
-    if(root) root.innerHTML = `<div class="empty">正在读取本机网络信息…</div>`;
-    try{
-      DATA = await apiGet("/api/device_bridge/network?port=" + encodeURIComponent(port()));
-      paint();
-    }catch(err){
-      if(root) root.innerHTML = `<div class="empty">${esc(err.message)}</div>
-        <div class="meta" style="margin-top:8px">该面板仅限在运行工作台的电脑本机打开。</div>`;
+  async function loadNetwork(address){
+    const q = "/api/device_bridge/network?port=" + encodeURIComponent(port())
+      + (address ? "&address=" + encodeURIComponent(address) : "");
+    return apiGet(q);
+  }
+  async function loadTunnel(){
+    try{ TUNNEL = await apiGet("/api/device-bridge/tunnel/status?port=" + encodeURIComponent(port())); }
+    catch(err){ TUNNEL = {status:"stopped", error:err.message}; }
+    if(TUNNEL && ["downloading","starting"].includes(TUNNEL.status)){
+      clearTimeout(TUNNEL_TIMER);
+      TUNNEL_TIMER = setTimeout(async ()=>{ await loadTunnel(); paint(); }, 1000);
     }
   }
-
+  async function loadPreflight(){
+    try{ PRE = await apiGet("/api/device-bridge/preflight"); }
+    catch(err){ PRE = {needs_lan_start:false, needs_firewall:false, error:err.message}; }
+  }
+  async function load(refresh){
+    const root = document.getElementById("drawer-body");
+    if(refresh && root) root.innerHTML = `<div class="empty">正在刷新…</div>`;
+    try{ DATA = await loadNetwork(); }
+    catch(err){
+      if(root) root.innerHTML = `<div class="empty">${esc(err.message)}</div>
+        <div class="meta">该面板仅限在运行工作台的电脑本机打开。</div>`;
+      return;
+    }
+    paint();
+    await Promise.all([loadPreflight(), loadTunnel()]);
+    if((DATA.tailscale_ips || []).length){
+      try{ TAILSCALE = await loadNetwork(DATA.tailscale_ips[0]); }catch(err){ TAILSCALE = null; }
+    }
+    paint();
+  }
+  async function fixFirewall(){
+    FIXING = true; paint();
+    try{
+      const response = await fetch("/api/device-bridge/fix-firewall", {
+        method:"POST", credentials:"same-origin",
+        headers:{"Content-Type":"application/json"}, body:"{}"});
+      let data = {};
+      try{ data = await response.json(); }catch(err){}
+      if(!response.ok || data.ok === false){
+        throw new Error(data.message || (data.error && data.error.message) || "放行失败");
+      }
+      F.toast("已请求管理员权限并更新防火墙规则");
+      await new Promise(r=>setTimeout(r,800));
+      await loadPreflight(); paint();
+    }catch(err){ F.toast(err.message); }
+    finally{ FIXING = false; if(document.getElementById("drawer-body")) paint(); }
+  }
+  async function rotateToken(){
+    if(!window.confirm("轮换后旧手机/平板会立即失效，需要重新扫码。继续？")) return;
+    try{
+      DATA = await apiPost("/api/device_bridge/rotate-token?port=" + encodeURIComponent(port()), {});
+      F.toast("Token 已轮换，请用新二维码重新配对");
+      await load(false);
+    }catch(err){ F.toast(err.message); }
+  }
+  async function startTunnel(){
+    try{
+      TUNNEL = await apiPost("/api/device-bridge/tunnel/start?port=" + encodeURIComponent(port()), {});
+      paint();
+      await loadTunnel();
+      paint();
+      if(TUNNEL && TUNNEL.status === "running"){
+        F.toast("临时公网链接已开启");
+      }
+    }catch(err){ F.toast(err.message); }
+  }
+  async function stopTunnel(){
+    try{
+      TUNNEL = await apiPost("/api/device-bridge/tunnel/stop?port=" + encodeURIComponent(port()), {});
+      paint(); F.toast("临时公网链接已关闭");
+    }catch(err){ F.toast(err.message); }
+  }
   async function openSettings(){
     F.openDrawer("多端伴侣 · 手机与平板连接", `<div class="empty">正在读取本机网络信息…</div>`);
-    await load();
+    await load(false);
   }
-
   if(window.FolioForge && F.registerSettings){
     F.registerSettings(PLUGIN_ID, openSettings);
   }

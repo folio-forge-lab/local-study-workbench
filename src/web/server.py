@@ -10,12 +10,15 @@ import json
 import os
 import re
 import secrets
+import urllib.error
+import urllib.request
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
-from ..common.atomic import atomic_write_text
+from ..common.atomic import atomic_write_json, atomic_write_text
 from ..common.llm import (
     load_llm_config,
     mask_llm_config,
@@ -51,6 +54,8 @@ from .page import PAGE
 MAX_BODY_BYTES = 2 * 1024 * 1024
 # 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
 MAX_BINARY_BYTES = 64 * 1024 * 1024
+PREFLIGHT_PATH = "/api/device-bridge/preflight"
+FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
 ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
@@ -202,7 +207,9 @@ class WebHandler(BaseHTTPRequestHandler):
         if not is_local_host(host):
             return False
         for name in ("Forwarded", "X-Forwarded-For", "X-Real-IP",
-                     "X-Forwarded-Host", "X-Forwarded-Proto"):
+                     "X-Forwarded-Host", "X-Forwarded-Proto",
+                     "CF-Connecting-IP", "CF-Ray", "CF-Visitor",
+                     "True-Client-IP", "X-Original-Forwarded-For"):
             if (self.headers.get(name) or "").strip():
                 return False
         return True
@@ -213,6 +220,71 @@ class WebHandler(BaseHTTPRequestHandler):
         payload["studio"] = studio_status(probe)
         payload["local"] = self._is_local_request()
         return payload
+
+    @staticmethod
+    def _gateway_base() -> str:
+        return (os.environ.get("STUDY_GATEWAY_URL")
+                or "http://localhost:8766").rstrip("/")
+
+    def _gateway_token(self) -> str:
+        path = self.server.data_dir / "state" / "gateway_token.txt"
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+        if token:
+            return token
+        try:
+            payload = json.loads(
+                (self.server.data_dir / "workspace.json").read_text(
+                    encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            return ""
+        gateway = payload.get("gateway") if isinstance(payload, dict) else None
+        return str((gateway or {}).get("token") or "").strip() \
+            if isinstance(gateway, dict) else ""
+
+    def _proxy_gateway(self, parsed, payload: dict[str, Any] | None) -> None:
+        """仅本机可用的管理接口：8765 单端口转发到 8766。"""
+        if not self._is_local_request():
+            self._json({"ok": False,
+                        "error": {"code": "local_only",
+                                  "message": "该接口仅限本机访问"}},
+                       status=403)
+            return
+        url = self._gateway_base() + parsed.path
+        if parsed.query:
+            url += "?" + parsed.query
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        token = self._gateway_token()
+        if token:
+            headers["Authorization"] = "Bearer " + token
+            headers["X-Gateway-Token"] = token
+        request = urllib.request.Request(
+            url, data=data, headers=headers,
+            method="POST" if payload is not None else "GET")
+        try:
+            with urllib.request.urlopen(request, timeout=150.0) as response:
+                body = response.read()
+                self._send(
+                    body, status=response.status,
+                    content_type=response.headers.get(
+                        "Content-Type", "application/json; charset=utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            self._send(
+                body, status=exc.code,
+                content_type=exc.headers.get(
+                    "Content-Type", "application/json; charset=utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            self._json({"ok": False,
+                        "error": {"code": "gateway_unreachable",
+                                  "message": f"网关不可用：{exc}"}},
+                       status=503)
 
     # ---------------------------------------------------------------- 鉴权 ----
     def _supplied_token(self, parsed) -> tuple[str, bool]:
@@ -283,6 +355,9 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/plugin-assets/"):
             self._serve_plugin_asset(path[len("/plugin-assets/"):])
+            return
+        if path == PREFLIGHT_PATH:
+            self._proxy_gateway(parsed, None)
             return
         if path == "/api/health":
             registry = self._registry()
@@ -633,6 +708,9 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         path = parsed.path
         try:
+            if path == FIX_FIREWALL_PATH:
+                self._proxy_gateway(parsed, payload)
+                return
             if path == "/api/v1/studio/open":
                 result = open_studio()
                 try:
@@ -850,6 +928,22 @@ def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8765,
                                require_token=require_token,
                                plugins_dir=plugins_dir)
     actual = server.server_address
+    try:
+        state_dir = Path(data_dir) / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(state_dir / "web_server.json", {
+            "schema_version": "1.0",
+            "service": "folioforge-web",
+            "host": str(actual[0]),
+            "port": int(actual[1]),
+            "lan": bool(lan),
+            "require_token": bool(server.require_token),
+            "pid": os.getpid(),
+            "started_at": datetime.now().astimezone().isoformat(
+                timespec="seconds"),
+        })
+    except OSError:
+        pass
     print(f"FolioForge Web 控制台：http://{host}:{actual[1]}/")
     if server.require_token:
         print(f"局域网模式已启用 Token；查看：python -m src.web --data-dir "

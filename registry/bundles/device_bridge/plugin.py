@@ -24,6 +24,8 @@ from typing import Any, Iterator
 
 from src.common.atomic import atomic_write_text
 
+from . import tunnel as tunnel_mod
+
 PLUGIN_ID = "device_bridge"
 DEFAULT_PORT = 8765
 MAX_SSE_CLIENTS = 8
@@ -31,6 +33,9 @@ EVENT_INTERVAL_SEC = 2.0
 HEARTBEAT_SEC = 15.0
 TOKEN_FILE = Path("state") / "web_token.txt"
 PLUGIN_STATE = Path("state") / "plugins.json"
+_TUNNEL_LOCK = threading.Lock()
+_TUNNELS: dict[tuple[str, int], tunnel_mod.TunnelManager] = {}
+_QR_CACHE: dict[str, str] = {}
 _VIRTUAL_LABEL_RE = re.compile(
     r"(?:docker\d*|veth\S*|virbr\S*|br-[0-9a-f]+|hyper-?v|vethernet|"
     r"wsl|vmware|vmnet\d*|vboxnet\d*|virtualbox|npcap|"
@@ -39,9 +44,11 @@ _VIRTUAL_LABEL_RE = re.compile(
 )
 _TAILSCALE = ipaddress.IPv4Network("100.64.0.0/10")
 _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
+# Clash / Mihomo 等代理的 TUN 常使用 RFC 2544 基准测试网段，不是真实局域网。
+_BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v1"
+_CACHE_VERSION = "folioforge-shell-v2"
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -199,7 +206,8 @@ def _usable(ip_text: str) -> ipaddress.IPv4Address | None:
     except ValueError:
         return None
     if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast \
-            or ip_obj.is_unspecified or ip_obj in _APIPA:
+            or ip_obj.is_unspecified or ip_obj in _APIPA \
+            or ip_obj in _BENCHMARK:
         return None
     return ip_obj
 
@@ -287,10 +295,86 @@ def _service_port(query: dict[str, Any] | None) -> int:
     return port if 1 <= port <= 65535 else DEFAULT_PORT
 
 
+def _web_port(root: Path, query: dict[str, Any] | None = None) -> int:
+    if query and (query.get("port") or []):
+        return _service_port(query)
+    state = _read_json(root / "state" / "web_server.json", {})
+    try:
+        port = int(state.get("port") or DEFAULT_PORT) \
+            if isinstance(state, dict) else DEFAULT_PORT
+    except (TypeError, ValueError):
+        port = DEFAULT_PORT
+    return port if 1 <= port <= 65535 else DEFAULT_PORT
+
+
+def _tunnel_for(workspace, query: dict[str, Any] | None = None
+                ) -> tunnel_mod.TunnelManager:
+    root = Path(workspace.root).resolve()
+    port = _web_port(root, query)
+    key = (str(root), port)
+    with _TUNNEL_LOCK:
+        manager = _TUNNELS.get(key)
+        if manager is None:
+            manager = tunnel_mod.TunnelManager(root, port=port)
+            _TUNNELS[key] = manager
+        return manager
+
+
+def _tunnel_payload(workspace, query: dict[str, Any] | None = None
+                    ) -> dict[str, Any]:
+    manager = _tunnel_for(workspace, query)
+    token = _read_token(Path(workspace.root))
+    payload = manager.status_payload(token=token)
+    if payload.get("pairing_url"):
+        qr_key = payload["pairing_url"]
+        if qr_key not in _QR_CACHE:
+            _QR_CACHE[qr_key] = _qr_svg(qr_key)
+            while len(_QR_CACHE) > 8:
+                _QR_CACHE.pop(next(iter(_QR_CACHE)))
+        payload["qr_svg"] = _QR_CACHE[qr_key]
+    return payload
+
+
+def get_tunnel_status(workspace, payload=None, query=None) -> dict[str, Any]:
+    return _tunnel_payload(workspace, query)
+
+
+def post_tunnel_start(workspace, payload=None, query=None) -> dict[str, Any]:
+    manager = _tunnel_for(workspace, query)
+    manager.start()
+    return _tunnel_payload(workspace, query)
+
+
+def post_tunnel_stop(workspace, payload=None, query=None) -> dict[str, Any]:
+    manager = _tunnel_for(workspace, query)
+    manager.stop()
+    return _tunnel_payload(workspace, query)
+
+
+def post_tunnel_heartbeat(workspace, payload=None, query=None) -> dict[str, Any]:
+    manager = _tunnel_for(workspace, query)
+    manager.touch()
+    return {"ok": True, "running": manager.status == "running"}
+
+
+def on_load(context: dict) -> None:
+    root = str(context.get("workspace_root") or "").strip()
+    if root:
+        _tunnel_for(type("_W", (), {"root": root})())
+
+
+def on_disable(context: dict) -> None:
+    with _TUNNEL_LOCK:
+        managers = list(_TUNNELS.values())
+        _TUNNELS.clear()
+    for manager in managers:
+        manager.stop()
+
+
 def network_payload(workspace, query: dict[str, Any] | None = None,
                     rotate: bool = False) -> dict[str, Any]:
     root = Path(workspace.root)
-    port = _service_port(query)
+    port = _web_port(root, query)
     token = _rotate_token(root) if rotate else _read_token(root)
     if not token:
         token = _rotate_token(root)
@@ -299,9 +383,21 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
             + ["http://%s:%d" % (ip, port)
                for ip in discovered["tailscale"]])
     primary_url = urls[0] if urls else ""
-    pairing_url = ("%s/?token=%s" % (primary_url,
+    requested = ""
+    if isinstance(query, dict):
+        values = query.get("address")
+        if isinstance(values, list):
+            requested = str(values[0] if values else "").strip()
+        elif values:
+            requested = str(values).strip()
+    all_ips = discovered["lan"] + discovered["tailscale"]
+    chosen = requested if requested in all_ips else (
+        discovered["lan"][0] if discovered["lan"] else (
+            discovered["tailscale"][0] if discovered["tailscale"] else ""))
+    selected_url = "http://%s:%d" % (chosen, port) if chosen else ""
+    pairing_url = ("%s/?token=%s" % (selected_url,
                                       urllib.parse.quote(token))
-                   if primary_url else "")
+                   if selected_url else "")
     return {
         "ok": True,
         "lan_enabled": os.environ.get("STUDY_WEB_LAN") == "1",
@@ -310,6 +406,7 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
         "tailscale_ips": discovered["tailscale"],
         "urls": urls,
         "primary_url": primary_url,
+        "selected_url": selected_url,
         "token": token,
         "pairing_url": pairing_url,
         "qr_svg": _qr_svg(pairing_url) if pairing_url else "",

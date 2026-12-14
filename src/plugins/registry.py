@@ -419,6 +419,7 @@ class PluginRegistry:
                 tab = dict(entry)
                 tab["plugin_id"] = manifest.plugin_id
                 tab["plugin_name"] = manifest.name
+                tab["plugin_version"] = manifest.version
                 tabs.append(tab)
         return tabs
 

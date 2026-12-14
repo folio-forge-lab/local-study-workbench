@@ -81,7 +81,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
 | **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 来源 / 地点搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，一键加进待办或收进「已阅」；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
-| **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 本机网卡与 Tailscale 地址发现、二维码配对、Web Token 轮换；提供 PWA 应用壳（仅缓存应用壳，不缓存 `/api/*`）与 SSE 变更推送；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
+| **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 零配置双场景配对：「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」（Cloudflare 临时公网隧道）；本机预检与一键防火墙放行、Tailscale 进阶直连、Web Token 轮换；PWA 应用壳（仅缓存外壳，不缓存 `/api/*`）与 SSE 变更推送；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -283,12 +283,19 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
-| 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale `100.64.0.0/10`，过滤 loopback / APIPA / Docker / WSL / Hyper-V 等虚拟网卡，优先默认出口地址 | `GET /api/device_bridge/network`（仅本机） |
-| 扫码配对 | 本机设置面板展示连接地址与内联 SVG 二维码，编码 `http://<IP>:8765/?token=...`；支持复制链接 | 「插件中心 → 多端伴侣 → 配置」 |
+| 双场景配对 | 设置面板分「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」两个标签；默认只展示活跃物理网卡的局域网地址；检测到 `100.64.0.0/10` 时额外提供 Tailscale 进阶直连 | 「插件中心 → 多端伴侣 → 配置」 |
+| 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale 地址，过滤 loopback / APIPA / Docker / WSL / Hyper-V / VMware 等虚拟网卡，优先默认出口地址；`?address=` 可指定要生成二维码的地址 | `GET /api/device_bridge/network`（仅本机） |
+| 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...`；配对页写入安全 Cookie 并自动清除地址栏 Token | 同上 |
+| 临时公网隧道 | 一键启动 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765`），自动下载官方二进制到 `state/device_bridge/`，解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
+| 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
 | Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
 | PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
 | SSE 联动 | 推送 `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed`；2 秒轮询文件签名，15 秒心跳，最多 8 个连接；插件停用后不再建立连接 | `GET /api/device_bridge/events` |
 | 状态隔离 | 手机/平板自动生成 `client_id`，AI 会话为 `web:<client_id>`；`pending_actions` 按会话哈希分文件，避免多端互相确认 | `src/web/page.py`、`src/gateway/router.py` |
+
+> 单端口边界：临时隧道只公开 **8765**。手机/平板所需的页面、业务 API 与 SSE
+> 均由 8765 承载；8766 网关保持本机回环，仅「访问预检 / 一键放行」两个管理
+> 接口由 8765 在本机请求时内部转发到 8766。这样避免隧道下的 CORS 与混合内容。
 
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
@@ -357,6 +364,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、配对链接与内联 SVG 二维码；**仅本机回环可用** |
 | POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换 Web Token，旧手机/平板立即失效；**仅本机回环可用** |
 | GET | `/api/device_bridge/events` | device_bridge 插件：SSE 事件流（ready / DDL / 助手历史 / 投递队列 / 通知队列变更，含心跳与连接数上限） |
+| GET | `/api/device-bridge/preflight` | 8765 本机转发到 8766：网卡绑定 / 网络类别 / 防火墙覆盖预检；转发或云隧道请求返回 403 |
+| POST | `/api/device-bridge/fix-firewall` | 8765 本机转发到 8766：UAC 提权创建当前局域网子网 + Tailscale 的 8765/8766 放行规则 |
+| GET / POST | `/api/device-bridge/tunnel/status`、`/start`、`/stop` | device_bridge 插件：Cloudflare Quick Tunnel 状态机、启动与关闭（仅本机）；`/tunnel/heartbeat` 由已配对设备续期 |
 
 安全与隔离边界：
 
@@ -580,13 +590,29 @@ python -m src.web --data-dir ./my-workbench --lan          # 0.0.0.0:8765，强�
 python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听本机
 ```
 
-- **本机回环免 Token**；外部设备必须携带 Token。首次用
-  `http://<局域网或 Tailscale 地址>:8765/?token=<TOKEN>` 打开后，页面会写入
-  `HttpOnly; SameSite=Strict` Cookie，并把 Token 备份到浏览器 `localStorage`，
-  再用 `history.replaceState` 清掉地址栏参数。Token 可随时在
-  「插件中心 → 多端伴侣」轮换，旧设备立即失效。
-- 「多端伴侣」只在本机显示配置面板：地址发现、二维码、Token 轮换；
-  `/api/device_bridge/network` 与 `/api/device_bridge/rotate-token` 对局域网返回 403。
+打开「插件中心 → 多端伴侣 → 配置」，按使用场景二选一：
+
+- **同一 Wi-Fi 直连（默认）**：手机与电脑连同一个 Wi-Fi，用系统相机扫描
+  二维码即用（支持手机开启代理）。面板只展示当前活跃物理网卡的局域网地址，
+  不会把 Docker / WSL / Hyper-V / VMware / Tailscale 地址混入直连二维码。
+- **外出 5G / 跨网访问**：打开「开启临时公网链接（免配置）」开关，工作台会
+  自动准备官方 `cloudflared` 并建立 Cloudflare Quick Tunnel，生成
+  `https://*.trycloudflare.com/?token=...` 二维码；无需路由器端口映射或域名。
+  隧道只在本次开启期间有效，30 分钟无手机心跳会自动关闭。若手机代理软件导致
+  页面转圈，请临时关闭代理或使用该临时公网链接。
+- **进阶：Tailscale 直连**：仅当本机检测到 `100.64.0.0/10` 地址时显示；手机与
+  电脑加入同一 tailnet 后可直接扫码，无需公网隧道。
+- **访问预检**：面板顶部检查 8765 是否以 `--lan` 启动、当前 Windows 网络类别
+  与防火墙覆盖范围；若防火墙未放行当前子网/Tailscale，可点「一键放行」触发
+  UAC，创建仅允许 `LocalSubnet,100.64.0.0/10` 访问 TCP 8765/8766 的规则。
+- **本机回环免 Token**；外部设备必须携带 Token。首次用带 `?token=` 的链接打开后，
+  页面会写入 `HttpOnly; SameSite=Strict` Cookie，并把 Token 备份到浏览器
+  `localStorage`，再用 `history.replaceState` 清掉地址栏参数。Token 可随时在
+  面板轮换，旧设备立即失效。
+- 「多端伴侣」配置与预检/隧道管理只在本机开放：
+  `/api/device_bridge/network`、`/api/device_bridge/rotate-token`、
+  `/api/device-bridge/preflight`、`/api/device-bridge/fix-firewall` 与隧道启停
+  对局域网返回 403；经 Cloudflare / 反向代理转发的请求也不能取得本机管理权限。
   8766 网关不暴露到局域网，手机/平板只访问 8765，AI 请求由 8765 内部代理。
 - 手机用 `?layout=mobile`（或窄屏自动）进入单栏卡片 + 底部快捷导航
   （今日概览 / DDL / 合订本 / 闪卡 / 助手），触控目标不小于 44px；PDF 提供
@@ -596,8 +622,10 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Service Worker 只缓存应用壳
   与静态资源，**不缓存 `/api/*`**；PWA 安装与自动相机需要安全上下文
   （HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读，但不承诺离线安装。
+  临时公网隧道为 HTTPS，满足 PWA 与相机所需安全上下文。
 - SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到
   已连接的手机/平板，前端只做局部刷新；断线后回前台/重连时再拉取最新数据。
+  外部设备页面每 5 分钟发送一次隧道心跳（回到前台时立即补发），用于空闲回收。
 
 
 

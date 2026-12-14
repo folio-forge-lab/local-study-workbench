@@ -35,6 +35,7 @@ from .imports import (
     import_bundle,
     import_schema,
 )
+from .preflight import collect_preflight, fix_firewall
 from .router import CommandRouter
 
 MAX_BODY_BYTES = 64 * 1024
@@ -43,6 +44,8 @@ COMMANDS_PATH = "/api/bot/commands"
 IMPORT_PATH = "/api/v1/import/bundle"
 STUDIO_PATH = "/api/v1/studio/open"
 CATALOG_PATH = "/api/v1/plugins/catalog"
+PREFLIGHT_PATH = "/api/device-bridge/preflight"
+FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
 INSTALL_PATH = "/api/v1/plugins/install"
 UNINSTALL_PATH = "/api/v1/plugins/uninstall"
 SETUP_STATUS_PATH = "/api/v1/setup/status"
@@ -155,6 +158,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
             supplied = (self.headers.get("X-Gateway-Token") or "").strip()
         return bool(supplied) and secrets.compare_digest(supplied, token)
 
+    def _is_local_request(self) -> bool:
+        host = self.client_address[0] if self.client_address else ""
+        if host.lower().startswith("::ffff:"):
+            host = host[7:]
+        if not is_local_host(host):
+            return False
+        for name in ("Forwarded", "X-Forwarded-For", "X-Real-IP",
+                     "X-Forwarded-Host", "X-Forwarded-Proto",
+                     "CF-Connecting-IP", "CF-Ray", "CF-Visitor",
+                     "True-Client-IP"):
+            if (self.headers.get(name) or "").strip():
+                return False
+        return True
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -178,8 +195,27 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "catalog": CATALOG_PATH,
                 "llm_test": LLM_TEST_PATH,
                 "llm_config": LLM_CONFIG_PATH,
+                "preflight": PREFLIGHT_PATH,
                 "plugins": plugins,
             })
+            return
+        if path == PREFLIGHT_PATH:
+            if not self._is_local_request():
+                self._send_json({"ok": False,
+                                 "error": {"code": "local_only",
+                                           "message": "该接口仅限本机访问"}},
+                                status=403)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "preflight_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            host, port = self.server.server_address[:2]
+            self._send_json(collect_preflight(data_dir, str(host),
+                                              int(port)))
             return
         if path == "/api/v1/health":
             if not self._authorized():
@@ -367,7 +403,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         path = parsed.path
         fixed = (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH, INSTALL_PATH,
                  UNINSTALL_PATH, SETUP_COMPLETE_PATH, HEALTH_REPORT_PATH,
-                 LLM_TEST_PATH, LLM_CONFIG_PATH)
+                 LLM_TEST_PATH, LLM_CONFIG_PATH, FIX_FIREWALL_PATH)
         data_dir = getattr(self.server, "data_dir", None)
         plugin_route = None
         if path not in fixed:
@@ -429,6 +465,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                            "message":
                                                f"{type(exc).__name__}: {exc}"}},
                                 status=500)
+            return
+        if path == FIX_FIREWALL_PATH:
+            if not self._is_local_request():
+                self._send_json({"ok": False,
+                                 "error": {"code": "local_only",
+                                           "message": "该接口仅限本机访问"}},
+                                status=403)
+                return
+            self._send_json(fix_firewall())
             return
         if path == LLM_TEST_PATH:
             data_dir = getattr(self.server, "data_dir", None)

@@ -20,8 +20,9 @@ def ensure_official_plugins() -> None:
     for plugin_id in OFFICIAL_PLUGINS:
         source = REGISTRY_BUNDLES / plugin_id
         destination = target / plugin_id
-        if source.is_dir() and not destination.exists():
-            shutil.copytree(source, destination)
+        if source.is_dir():
+            shutil.copytree(source, destination, dirs_exist_ok=True)
+            shutil.rmtree(destination / "__pycache__", ignore_errors=True)
 
 
 ensure_official_plugins()

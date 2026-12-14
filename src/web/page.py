@@ -282,6 +282,43 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   border-bottom:1px solid var(--line);background:#fff}
 .drawer>header b{font-size:14px;min-width:0;word-break:break-all}
 .drawer .drawer-body{flex:1;overflow:auto;padding:13px 14px 24px}
+.db-tabs{display:flex;gap:3px;background:var(--soft);border:1px solid var(--line);
+  border-radius:11px;padding:3px;margin:2px 0 12px}
+.db-tabs button{flex:1;border:0;background:transparent;color:var(--muted);font:inherit;
+  font-size:12.5px;font-weight:600;padding:7px 6px;border-radius:8px;cursor:pointer}
+.db-tabs button.active{background:#fff;color:var(--text);box-shadow:0 1px 3px rgba(15,23,42,.10)}
+.db-copy{font-size:13px;color:var(--text);line-height:1.6;margin:0 0 10px}
+.db-pair{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.db-pair-main{flex:1;min-width:180px;display:flex;flex-direction:column;gap:5px}
+.db-pair .actions{margin-top:2px}
+.db-qr svg{display:block;width:100%;height:auto}
+.db-url{display:block;background:var(--soft);border:1px solid var(--line);border-radius:8px;
+  padding:7px 9px;font-size:11.5px;line-height:1.5;word-break:break-all;user-select:all}
+.db-warn{display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:#fffbeb;
+  border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:9px 11px;
+  font-size:12.5px;line-height:1.5;margin-bottom:10px}
+.db-ok{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.db-switch{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;
+  margin:0 0 11px;user-select:none}
+.db-switch input{position:absolute;opacity:0;width:1px;height:1px}
+.db-switch-track{width:38px;height:22px;border-radius:999px;background:var(--line-2);
+  position:relative;flex:none;transition:background .15s}
+.db-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.25);
+  transition:transform .15s}
+.db-switch input:checked+.db-switch-track{background:var(--blue)}
+.db-switch input:checked+.db-switch-track::after{transform:translateX(16px)}
+.db-switch input:disabled+.db-switch-track{opacity:.55}
+.db-hint{border-left:3px solid var(--blue);background:var(--blue-soft,#eff6ff);
+  color:var(--muted);border-radius:0 8px 8px 0;padding:8px 10px;font-size:12px;
+  line-height:1.6;margin-top:12px}
+.db-advanced{margin-top:12px;border:1px solid var(--line);border-radius:11px;padding:9px 11px}
+.db-advanced>summary{list-style:none;cursor:pointer;font-size:12.5px;font-weight:600}
+.db-advanced>summary::-webkit-details-marker{display:none}
+.db-advanced>summary::before{content:"▸";color:var(--faint);font-size:12px;
+  display:inline-block;margin-right:6px;transition:transform .15s}
+.db-advanced[open]>summary::before{transform:rotate(90deg)}
+@media (max-width:420px){.db-pair{justify-content:center}.db-qr{width:150px!important}}
 .pdf-frame{width:100%;height:72vh;border:0;border-radius:10px;background:var(--soft)}
 .drawer img.preview{max-width:100%;border-radius:10px;box-shadow:var(--shadow)}
 #chat-panel{position:fixed;top:0;right:0;width:min(430px,100vw);height:100vh;background:#fff;
@@ -1332,7 +1369,7 @@ async function api(path, options){
   options = options || {};
   const method = String(options.method || "GET").toUpperCase();
   if(READ_ONLY() && method === "POST" &&
-     !/^\/api\/(v1\/affairs\/parse|llm\/|device_bridge\/)/.test(path)){
+     !/^\/api\/(v1\/affairs\/parse|llm\/|device_bridge\/|device-bridge\/)/.test(path)){
     throw new Error("历史学期为只读视图：请先从顶栏切回当前活跃学期再写入。");
   }
   const res = await fetch(semesterized(path),
@@ -1403,7 +1440,8 @@ async function openPluginSettings(pluginId){
   try{
     if(!SETTINGS_SCRIPTS[pluginId]){
       SETTINGS_SCRIPTS[pluginId] = loadScript(
-        "/plugin-assets/" + pluginId + "/" + settings.render);
+        "/plugin-assets/" + pluginId + "/" + settings.render
+        + "?v=" + encodeURIComponent(plugin.version || "0"));
     }
     await SETTINGS_SCRIPTS[pluginId];
     const render = SETTINGS_RENDERERS[pluginId];
@@ -2466,7 +2504,8 @@ async function loadPluginTab(name){
       return;
     }
     try{
-      await loadScript("/plugin-assets/" + tab.plugin_id + "/" + tab.render);
+      await loadScript("/plugin-assets/" + tab.plugin_id + "/" + tab.render
+                       + "?v=" + encodeURIComponent(tab.plugin_version || "0"));
       tab._loaded = true;
     }catch(err){
       panel.innerHTML = `<div class="card"><div class="empty">插件脚本加载失败：${esc(err.message)}</div></div>`;
@@ -4211,6 +4250,7 @@ let deviceEventSource = null;
 let deviceEventRetries = 0;
 let deviceEventTimer = null;
 let pwaRegistration = null;
+let deviceHeartbeatTimer = null;
 function deviceBridgeEnabled(){
   return (PLUGIN_META.plugins || []).some(
     plugin=>plugin.id === "device_bridge" && plugin.enabled);
@@ -4254,6 +4294,29 @@ function connectDeviceEvents(){
     };
   }catch(err){ deviceEventSource = null; }
 }
+function deviceHeartbeatAllowed(){
+  const host = String(location.hostname || "").toLowerCase();
+  return !["localhost", "127.0.0.1", "::1"].includes(host);
+}
+function sendDeviceHeartbeat(){
+  if(!deviceBridgeEnabled() || !deviceHeartbeatAllowed()) return;
+  fetch("/api/device-bridge/tunnel/heartbeat", {
+    method:"POST", credentials:"same-origin",
+    headers:{"Content-Type":"application/json"}, body:"{}"
+  }).catch(()=>{});
+}
+function startDeviceHeartbeat(){
+  if(!deviceBridgeEnabled() || !deviceHeartbeatAllowed()) return;
+  if(deviceHeartbeatTimer) return;
+  sendDeviceHeartbeat();
+  deviceHeartbeatTimer = setInterval(sendDeviceHeartbeat, 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", ()=>{
+    if(document.visibilityState === "visible") sendDeviceHeartbeat();
+  });
+}
+function stopDeviceHeartbeat(){
+  if(deviceHeartbeatTimer){ clearInterval(deviceHeartbeatTimer); deviceHeartbeatTimer = null; }
+}
 function applyDeviceBridgeState(){
   const enabled = deviceBridgeEnabled();
   let manifest = document.getElementById("folioforge-pwa-manifest");
@@ -4277,7 +4340,9 @@ function applyDeviceBridgeState(){
         .catch(()=>{});
     }
     connectDeviceEvents();
+    startDeviceHeartbeat();
   }else{
+    stopDeviceHeartbeat();
     if(manifest) manifest.remove();
     const apple = document.getElementById("folioforge-apple-icon");
     if(apple) apple.remove();
