@@ -286,7 +286,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 双场景配对 | 设置面板分「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」两个标签；默认只展示活跃物理网卡的局域网地址；检测到 `100.64.0.0/10` 时额外提供 Tailscale 进阶直连 | 「插件中心 → 多端伴侣 → 配置」 |
 | 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale 地址，过滤 loopback / APIPA / Docker / WSL / Hyper-V / VMware 等虚拟网卡，优先默认出口地址；`?address=` 可指定要生成二维码的地址 | `GET /api/device_bridge/network`（仅本机） |
 | 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...`；配对页写入安全 Cookie 并自动清除地址栏 Token | 同上 |
-| 临时公网隧道 | 一键启动 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765`），自动下载官方二进制到 `state/device_bridge/`，解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
+| 临时公网隧道 | 一键启动 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
 | Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
 | PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
@@ -600,6 +600,13 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   `https://*.trycloudflare.com/?token=...` 二维码；无需路由器端口映射或域名。
   隧道只在本次开启期间有效，30 分钟无手机心跳会自动关闭。若手机代理软件导致
   页面转圈，请临时关闭代理或使用该临时公网链接。
+  首次使用会下载官方二进制到 `state/device_bridge/`；每次启动前执行
+  `cloudflared --version` 校验，文件损坏或不可执行时自动删除并重新下载。
+  下载和隧道子进程会读取 `HTTPS_PROXY`/`HTTP_PROXY`，未设置时读取 Windows
+  当前用户的系统代理；`http2` 协议可经 HTTP 代理连接 Cloudflare 边缘。
+  固定使用 `--protocol http2 --edge-ip-version 4`，规避校园网对 UDP/QUIC 的
+  拦截。启动失败时面板会展示最后 5 行真实日志（例如代理失败、超时或 Cloudflare
+  临时隧道 429 限流），并给出对应提示。
 - **进阶：Tailscale 直连**：仅当本机检测到 `100.64.0.0/10` 地址时显示；手机与
   电脑加入同一 tailnet 后可直接扫码，无需公网隧道。
 - **访问预检**：面板顶部检查 8765 是否以 `--lan` 启动、当前 Windows 网络类别
@@ -625,6 +632,8 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   临时公网隧道为 HTTPS，满足 PWA 与相机所需安全上下文。
 - SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到
   已连接的手机/平板，前端只做局部刷新；断线后回前台/重连时再拉取最新数据。
+  SSE 连续重试失败（包括经 `*.trycloudflare.com` 访问）时自动降级为 15 秒 HTTP
+  短轮询，SSE 恢复后自动停止轮询。
   外部设备页面每 5 分钟发送一次隧道心跳（回到前台时立即补发），用于空闲回收。
 
 

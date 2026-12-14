@@ -91,7 +91,9 @@
       return `<div class="meta">正在启动临时公网隧道，请稍候…</div>`;
     }
     if(TUNNEL.status === "error"){
-      return `<div class="db-warn">${esc(TUNNEL.error || "隧道启动失败")}</div>`;
+      const detail = TUNNEL.error_detail
+        ? `<pre class="db-log">${esc(TUNNEL.error_detail)}</pre>` : "";
+      return `<div class="db-warn"><span>${esc(TUNNEL.error || "隧道启动失败")}</span>${detail}</div>`;
     }
     return "";
   }

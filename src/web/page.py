@@ -297,6 +297,10 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .db-warn{display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:#fffbeb;
   border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:9px 11px;
   font-size:12.5px;line-height:1.5;margin-bottom:10px}
+.db-log{flex-basis:100%;margin:4px 0 0;padding:7px 9px;max-height:180px;overflow:auto;
+  background:#fff;border:1px solid #fde68a;border-radius:8px;color:#7c2d12;
+  font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;
+  white-space:pre-wrap;word-break:break-word;user-select:text}
 .db-ok{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .db-switch{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;
   margin:0 0 11px;user-select:none}
@@ -4249,23 +4253,63 @@ if(tabletCardsRefresh) tabletCardsRefresh.onclick = ()=>loadTabletCards();
 let deviceEventSource = null;
 let deviceEventRetries = 0;
 let deviceEventTimer = null;
+let deviceEventReadyTimer = null;
+let devicePollTimer = null;
 let pwaRegistration = null;
 let deviceHeartbeatTimer = null;
 function deviceBridgeEnabled(){
   return (PLUGIN_META.plugins || []).some(
     plugin=>plugin.id === "device_bridge" && plugin.enabled);
 }
+function devicePollTick(){
+  if(!deviceBridgeEnabled()){ stopDevicePolling(); return; }
+  if(document.visibilityState === "hidden") return;
+  Promise.resolve(loadToday()).catch(()=>{});
+  if(LAST_AFFAIRS) Promise.resolve(loadAffairs()).catch(()=>{});
+  if(chatPanel.classList.contains("open"))
+    Promise.resolve(loadChat()).catch(()=>{});
+}
+function startDevicePolling(){
+  if(devicePollTimer || !deviceBridgeEnabled()) return;
+  devicePollTick();
+  devicePollTimer = setInterval(devicePollTick, 15000);
+}
+function stopDevicePolling(){
+  if(devicePollTimer){ clearInterval(devicePollTimer); devicePollTimer = null; }
+}
+function clearDeviceReadyTimer(){
+  if(deviceEventReadyTimer){
+    clearTimeout(deviceEventReadyTimer);
+    deviceEventReadyTimer = null;
+  }
+}
 function disconnectDeviceEvents(){
   if(deviceEventTimer){ clearTimeout(deviceEventTimer); deviceEventTimer = null; }
+  clearDeviceReadyTimer();
+  stopDevicePolling();
   if(deviceEventSource){ try{ deviceEventSource.close(); }catch(err){} }
   deviceEventSource = null;
 }
 function connectDeviceEvents(){
-  if(!window.EventSource || deviceEventSource || !deviceBridgeEnabled()) return;
+  if(!window.EventSource || deviceEventSource || !deviceBridgeEnabled()){
+    if(!window.EventSource) startDevicePolling();
+    return;
+  }
   try{
     const source = new EventSource("/api/device_bridge/events");
     deviceEventSource = source;
-    source.onopen = ()=>{ deviceEventRetries = 0; };
+    deviceEventReadyTimer = setTimeout(()=>{
+      try{ source.close(); }catch(err){}
+      deviceEventSource = null;
+      deviceEventRetries = 3;
+      startDevicePolling();
+    }, 20000);
+    source.onopen = ()=>{ deviceEventRetries = 0; stopDevicePolling(); };
+    source.addEventListener("ready", ()=>{
+      clearDeviceReadyTimer();
+      deviceEventRetries = 0;
+      stopDevicePolling();
+    });
     source.addEventListener("ddl_changed", ()=>{
       loadToday();
       if(LAST_AFFAIRS) loadAffairs();
@@ -4284,15 +4328,17 @@ function connectDeviceEvents(){
     source.addEventListener("busy", ()=>{
       try{ source.close(); }catch(err){}
       deviceEventSource = null;
+      startDevicePolling();
     });
     source.onerror = ()=>{
+      clearDeviceReadyTimer();
       try{ source.close(); }catch(err){}
       deviceEventSource = null;
-      if(deviceEventRetries >= 3) return;
+      if(deviceEventRetries >= 3){ startDevicePolling(); return; }
       deviceEventRetries += 1;
       deviceEventTimer = setTimeout(connectDeviceEvents, 2000 * deviceEventRetries);
     };
-  }catch(err){ deviceEventSource = null; }
+  }catch(err){ deviceEventSource = null; startDevicePolling(); }
 }
 function deviceHeartbeatAllowed(){
   const host = String(location.hostname || "").toLowerCase();

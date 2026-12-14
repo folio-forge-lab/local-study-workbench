@@ -124,16 +124,17 @@ class DeviceBridgeUnitTests(unittest.TestCase):
 
 
 class _FakeTunnelProc:
-    def __init__(self, lines):
+    def __init__(self, lines, block=True):
         self.pid = 424242
         self._returncode = None
         self.terminated = False
+        self._block = block
         self.stdout = self._stream(lines)
 
     def _stream(self, lines):
         for line in lines:
             yield line
-        while not self.terminated:
+        while self._block and not self.terminated:
             time.sleep(0.01)
         return
 
@@ -225,6 +226,162 @@ class TunnelManagerTests(unittest.TestCase):
         manager = self._manager()
         self.assertFalse((state_dir / "tunnel.json").exists())
         self.assertEqual(manager.status_payload()["status"], "stopped")
+
+    def test_command_forces_http2_and_ipv4(self):
+        manager = self._manager()
+        command = manager._command("cloudflared")
+        self.assertIn("--protocol", command)
+        self.assertEqual(command[command.index("--protocol") + 1], "http2")
+        self.assertIn("--edge-ip-version", command)
+        self.assertEqual(command[command.index("--edge-ip-version") + 1], "4")
+
+    def test_binary_probe_rejects_nonzero_exit(self):
+        manager = self._manager()
+        completed = SimpleNamespace(returncode=7, stdout="",
+                                    stderr="not a cloudflared binary")
+        with patch.object(tunnel_mod.subprocess, "run",
+                          return_value=completed):
+            ok, detail = manager._probe_binary("cloudflared")
+        self.assertFalse(ok)
+        self.assertIn("not a cloudflared binary", detail)
+
+    def test_invalid_cache_is_deleted_before_redownload(self):
+        manager = self._manager()
+        asset = "cloudflared-windows-amd64.exe"
+        cache = manager.state_dir / asset
+        manager.state_dir.mkdir(parents=True)
+        cache.write_bytes(b"0" * (tunnel_mod.BINARY_MIN_BYTES + 32))
+        with patch.object(tunnel_mod, "_asset_name", return_value=asset), \
+                patch.object(tunnel_mod.TunnelManager, "_probe_binary",
+                             return_value=(False, "损坏")) as probe, \
+                patch.object(tunnel_mod.TunnelManager, "_urlopen",
+                             side_effect=RuntimeError("offline")):
+            with self.assertRaises(tunnel_mod.TunnelError):
+                manager._ensure_binary()
+        self.assertFalse(cache.exists())
+        probe.assert_called()
+
+    def test_download_rejects_invalid_binary(self):
+        manager = self._manager()
+
+        class Response:
+            headers = {"Content-Length": "64"}
+
+            def __init__(self):
+                self._sent = False
+
+            def read(self, _size=0):
+                if self._sent:
+                    return b""
+                self._sent = True
+                return b"x" * 64
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        asset = "cloudflared-windows-amd64.exe"
+        with patch.object(tunnel_mod, "_asset_name", return_value=asset), \
+                patch.object(tunnel_mod, "BINARY_MIN_BYTES", 16), \
+                patch.object(tunnel_mod.TunnelManager, "_urlopen",
+                             return_value=Response()), \
+                patch.object(tunnel_mod.TunnelManager, "_probe_binary",
+                             return_value=(False, "bad download")):
+            with self.assertRaises(tunnel_mod.TunnelError):
+                manager._ensure_binary()
+        self.assertFalse((manager.state_dir / asset).exists())
+
+    def test_download_uses_system_proxy(self):
+        manager = self._manager()
+        proxies = {"http": "http://proxy.example:8080",
+                   "https": "http://proxy.example:8080"}
+        with patch.object(tunnel_mod, "_system_proxies",
+                          return_value=proxies), \
+                patch.object(tunnel_mod.urllib.request, "ProxyHandler") as handler, \
+                patch.object(tunnel_mod.urllib.request, "build_opener") as build:
+            build.return_value.open.return_value = "response"
+            result = manager._urlopen(object())
+        self.assertEqual(result, "response")
+        handler.assert_called_once_with(proxies)
+        build.assert_called_once_with(handler.return_value)
+        build.return_value.open.assert_called_once()
+
+    def test_child_env_injects_proxy_and_local_bypass(self):
+        manager = self._manager()
+        proxies = {"http": "http://proxy.example:8080",
+                   "https": "http://proxy.example:8080"}
+        clean = {key: value for key, value in os.environ.items()
+                 if key.casefold() not in
+                 {"https_proxy", "http_proxy", "no_proxy"}}
+        with patch.dict(os.environ, clean, clear=True), \
+                patch.object(tunnel_mod, "_system_proxies",
+                             return_value=proxies):
+            env = manager._child_env()
+        self.assertEqual(env["HTTPS_PROXY"], proxies["https"])
+        self.assertEqual(env["HTTP_PROXY"], proxies["http"])
+        self.assertIn("127.0.0.1", env["NO_PROXY"])
+        self.assertIn("localhost", env["NO_PROXY"])
+
+    def test_child_env_keeps_existing_proxy(self):
+        manager = self._manager()
+        env = {"HTTPS_PROXY": "http://existing.example:9000",
+               "HTTP_PROXY": "http://existing.example:9000",
+               "NO_PROXY": "example.test"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(tunnel_mod, "_system_proxies",
+                             return_value={"https": "http://other.example"}):
+            result = manager._child_env()
+        self.assertEqual(result["HTTPS_PROXY"], env["HTTPS_PROXY"])
+        self.assertEqual(result["HTTP_PROXY"], env["HTTP_PROXY"])
+        self.assertEqual(result["NO_PROXY"], env["NO_PROXY"])
+
+    def test_exit_before_url_reports_last_logs(self):
+        fake = _FakeTunnelProc([
+            "INF old line 1",
+            "INF old line 2",
+            "ERR failed to request quick Tunnel",
+            "ERR quick tunnel provisioning failed with status 429",
+            "ERR proxyconnect tcp: connection refused",
+            "ERR quic handshake timeout",
+            "ERR retrying with http2",
+            "ERR giving up",
+        ], block=False)
+        manager = self._manager()
+        with patch.object(tunnel_mod.TunnelManager, "_ensure_binary",
+                          return_value="cloudflared"), \
+                patch.object(tunnel_mod.subprocess, "Popen",
+                             return_value=fake):
+            manager.start()
+            self.assertTrue(self._wait(lambda: manager.status == "error"))
+        payload = manager.status_payload()
+        self.assertIn("已退出", payload["error"])
+        self.assertIn("429", payload["error"])
+        lines = payload["error_detail"].splitlines()
+        self.assertGreaterEqual(len(lines), 3)
+        self.assertLessEqual(len(lines), 5)
+        self.assertIn("giving up", lines[-1])
+
+
+class TunnelProxyTests(unittest.TestCase):
+    def test_parse_proxy_server_forms(self):
+        parsed = tunnel_mod._parse_proxy_server("proxy.example:8080")
+        self.assertEqual(parsed["http"], "http://proxy.example:8080")
+        self.assertEqual(parsed["https"], "http://proxy.example:8080")
+        parsed = tunnel_mod._parse_proxy_server(
+            "http=proxy.example:8080;https=secure.example:8443")
+        self.assertEqual(parsed["http"], "http://proxy.example:8080")
+        self.assertEqual(parsed["https"], "http://secure.example:8443")
+
+    def test_system_proxy_reads_environment_shape(self):
+        with patch.object(tunnel_mod, "_windows_registry_proxies",
+                          return_value={}), \
+                patch.object(tunnel_mod.urllib.request, "getproxies",
+                             return_value={"https": "proxy.example:8443"}):
+            proxies = tunnel_mod._system_proxies()
+        self.assertEqual(proxies["https"], "http://proxy.example:8443")
+        self.assertEqual(proxies["http"], "http://proxy.example:8443")
 
 
 class PreflightTests(unittest.TestCase):
@@ -408,7 +565,11 @@ class DeviceBridgeWebTests(unittest.TestCase):
         self.assertIn("folioforge_client_id", html)
         self.assertIn("history.replaceState", html)
         self.assertIn("db-switch", html)
+        self.assertIn("db-log", html)
         self.assertIn("deviceHeartbeatAllowed", html)
+        self.assertIn("startDevicePolling", html)
+        self.assertIn("devicePollTimer", html)
+        self.assertIn("deviceEventReadyTimer", html)
 
     def test_tunnel_status_route_is_local_only(self):
         status, _headers, body = self._get(
@@ -449,6 +610,8 @@ class DeviceBridgeWebTests(unittest.TestCase):
         self.assertIn("/api/device-bridge/preflight", source)
         self.assertIn("/api/device-bridge/fix-firewall", source)
         self.assertIn("/api/device-bridge/tunnel/start", source)
+        self.assertIn("TUNNEL.error_detail", source)
+        self.assertIn("db-log", source)
 
 
 class SessionIsolationTests(unittest.TestCase):

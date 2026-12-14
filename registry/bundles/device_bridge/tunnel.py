@@ -20,15 +20,23 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+PROXY_CREDENTIAL_RE = re.compile(r"(https?://)[^/@\s]+@")
 IDLE_TIMEOUT_SEC = 30 * 60
 START_TIMEOUT_SEC = 90.0
+VERSION_TIMEOUT_SEC = 10.0
+BINARY_MIN_BYTES = 1024 * 1024
+RECENT_LOG_LINES = 5
 DOWNLOAD_URL = ("https://github.com/cloudflare/cloudflared/releases/latest/"
                 "download/%s")
+WINDOWS_PROXY_KEY = (r"Software\Microsoft\Windows\CurrentVersion"
+                     r"\Internet Settings")
 
 
 def _stamp() -> str:
@@ -47,6 +55,90 @@ def _asset_name() -> str:
                 if "arm" in machine else "cloudflared-darwin-amd64.tgz")
     return ("cloudflared-linux-arm64" if "arm" in machine
             or "aarch64" in machine else "cloudflared-linux-amd64")
+
+
+def _normalize_proxy(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    return text
+
+
+def _parse_proxy_server(raw: Any) -> dict[str, str]:
+    """解析注册表 ProxyServer：host:port 或 http=...;https=...。"""
+    result: dict[str, str] = {}
+    for part in str(raw or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            scheme, _, server = part.partition("=")
+            scheme = scheme.strip().lower()
+            if scheme not in ("http", "https"):
+                continue
+            proxy = _normalize_proxy(server)
+            if proxy:
+                result[scheme] = proxy
+        else:
+            proxy = _normalize_proxy(part)
+            if proxy:
+                result.setdefault("http", proxy)
+                result.setdefault("https", proxy)
+    if result.get("http") and not result.get("https"):
+        result["https"] = result["http"]
+    if result.get("https") and not result.get("http"):
+        result["http"] = result["https"]
+    return result
+
+
+def _windows_registry_proxies() -> dict[str, str]:
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            WINDOWS_PROXY_KEY) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            if not int(enabled or 0):
+                return {}
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+    except (OSError, ValueError, ImportError, TypeError):
+        return {}
+    return _parse_proxy_server(server)
+
+
+def _system_proxies() -> dict[str, str]:
+    """环境变量优先，其次 Windows 当前用户 Internet Settings。"""
+    proxies = dict(_windows_registry_proxies())
+    try:
+        raw = urllib.request.getproxies()
+    except Exception:  # noqa: BLE001 - 代理探测失败不阻断直连
+        raw = {}
+    for scheme in ("http", "https"):
+        value = raw.get(scheme) if isinstance(raw, dict) else ""
+        proxy = _normalize_proxy(value)
+        if proxy:
+            proxies[scheme] = proxy
+    if proxies.get("http") and not proxies.get("https"):
+        proxies["https"] = proxies["http"]
+    if proxies.get("https") and not proxies.get("http"):
+        proxies["http"] = proxies["https"]
+    return proxies
+
+
+def _env_has(env: dict[str, str], name: str) -> bool:
+    wanted = name.casefold()
+    return any(key.casefold() == wanted and str(value or "").strip()
+               for key, value in env.items())
+
+
+def _clean_log_line(line: Any) -> str:
+    text = ANSI_RE.sub("", str(line or "")).replace("\r", "").strip()
+    if not text:
+        return ""
+    return PROXY_CREDENTIAL_RE.sub(r"\1***@", text)[:300]
 
 
 class TunnelError(RuntimeError):
@@ -68,6 +160,8 @@ class TunnelManager:
         self.url = ""
         self.status = "stopped"
         self.error = ""
+        self.error_detail = ""
+        self._recent_lines: deque[str] = deque(maxlen=RECENT_LOG_LINES)
         self.download_bytes = 0
         self.download_total = 0
         self.started_at = ""
@@ -97,7 +191,8 @@ class TunnelManager:
             "port": self.port,
             "url": self.url,
             "pid": self.proc.pid if self.proc else 0,
-            "error": self.error[:300],
+            "error": self.error[:600],
+            "error_detail": self.error_detail[-1500:],
             "download_bytes": self.download_bytes,
             "download_total": self.download_total,
             "started_at": self.started_at,
@@ -147,6 +242,7 @@ class TunnelManager:
                 "pairing_url": pairing_url,
                 "qr_svg": qr if pairing_url else "",
                 "error": self.error,
+                "error_detail": self.error_detail,
                 "download_bytes": self.download_bytes,
                 "download_total": self.download_total,
                 "idle_timeout_sec": int(self.idle_timeout),
@@ -168,6 +264,8 @@ class TunnelManager:
             if self._thread is not None and self._thread.is_alive():
                 return {"ok": True, "status": self.status, "started": False}
             self.error = ""
+            self.error_detail = ""
+            self._recent_lines.clear()
             self.url = ""
             self._stop_event.clear()
             self.status = "starting"
@@ -180,22 +278,93 @@ class TunnelManager:
             self._thread.start()
         return {"ok": True, "status": self.status, "started": True}
 
+    @staticmethod
+    def _creation_flags() -> int:
+        return 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+
+    def _remember(self, line: Any) -> None:
+        text = _clean_log_line(line)
+        if text:
+            self._recent_lines.append(text)
+
+    def _failure_hint(self) -> str:
+        text = "\n".join(self._recent_lines).casefold()
+        if "429" in text or "tunnelstore request failed" in text:
+            return ("（Cloudflare 临时隧道当前触发限流 429，"
+                    "请稍后重试或改用 Tailscale 直连）")
+        if "proxyconnect" in text or "proxy connect" in text:
+            return "（代理连接失败，请检查系统代理或 HTTPS_PROXY 设置）"
+        if "timeout" in text or "timed out" in text:
+            return "（连接 Cloudflare 边缘超时，请检查校园网或代理）"
+        return ""
+
+    def _fail(self, message: str) -> None:
+        self.status = "error"
+        self.error = (message + self._failure_hint())[:600]
+        self.error_detail = "\n".join(self._recent_lines)
+        self._write_state()
+
+    def _child_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        proxies = _system_proxies()
+        https_proxy = proxies.get("https") or proxies.get("http") or ""
+        http_proxy = proxies.get("http") or proxies.get("https") or ""
+        for name, value in (("HTTPS_PROXY", https_proxy),
+                            ("HTTP_PROXY", http_proxy)):
+            if value and not _env_has(env, name):
+                env[name] = value
+        if (https_proxy or http_proxy) and not _env_has(env, "NO_PROXY"):
+            env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+        return env
+
+    def _urlopen(self, request: urllib.request.Request):
+        proxies = _system_proxies()
+        if proxies:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler(proxies))
+            return opener.open(request, timeout=60)
+        return urllib.request.urlopen(request, timeout=60)
+
+    def _probe_binary(self, binary: str | Path) -> tuple[bool, str]:
+        try:
+            completed = subprocess.run(
+                [str(binary), "--version"], capture_output=True, text=True,
+                timeout=VERSION_TIMEOUT_SEC, encoding="utf-8",
+                errors="replace", creationflags=self._creation_flags())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc)[:240]
+        output = (completed.stdout or completed.stderr or "").strip()
+        first_line = output.splitlines()[0][:240] if output else ""
+        if completed.returncode == 0 and first_line:
+            return True, first_line
+        return False, first_line or f"退出码 {completed.returncode}"
+
     def _ensure_binary(self) -> str:
         if self.binary and Path(self.binary).is_file():
-            return str(self.binary)
+            ok, detail = self._probe_binary(self.binary)
+            if ok:
+                return str(self.binary)
+            raise TunnelError(f"cloudflared 校验失败：{detail}")
         found = shutil.which("cloudflared") or shutil.which("cloudflared.exe")
         if found:
-            return found
+            ok, _detail = self._probe_binary(found)
+            if ok:
+                return found
         self.state_dir.mkdir(parents=True, exist_ok=True)
         asset = _asset_name()
         target = self.state_dir / asset
-        if asset.endswith(".tgz"):
-            extracted_cache = self.state_dir / "cloudflared"
-            if extracted_cache.is_file() \
-                    and extracted_cache.stat().st_size > 1024 * 1024:
-                return str(extracted_cache)
-        if target.is_file() and target.stat().st_size > 1024 * 1024:
-            return str(target)
+        extracted = self.state_dir / "cloudflared"
+        candidates = [extracted] if asset.endswith(".tgz") else [target]
+        for candidate in candidates:
+            if candidate.is_file() \
+                    and candidate.stat().st_size > BINARY_MIN_BYTES:
+                ok, _detail = self._probe_binary(candidate)
+                if ok:
+                    return str(candidate)
+                try:
+                    candidate.unlink()
+                except OSError:
+                    pass
         self.status = "downloading"
         self.download_bytes = 0
         self.download_total = 0
@@ -203,9 +372,9 @@ class TunnelManager:
         url = DOWNLOAD_URL % asset
         temp = target.with_suffix(target.suffix + ".part")
         request = urllib.request.Request(
-            url, headers={"User-Agent": "FolioForge-DeviceBridge/1.0"})
+            url, headers={"User-Agent": "FolioForge-DeviceBridge/1.1"})
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with self._urlopen(request) as response:
                 total = int(response.headers.get("Content-Length") or 0)
                 self.download_total = total
                 with temp.open("wb") as handle:
@@ -217,17 +386,24 @@ class TunnelManager:
                         self.download_bytes += len(chunk)
                         self._write_state()
         except Exception as exc:  # noqa: BLE001
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
             self.status = "error"
-            self.error = f"cloudflared 下载失败：{exc}"
+            self.error = f"cloudflared 下载失败：{exc}"[:600]
             self._write_state()
             raise TunnelError(self.error) from exc
-        if temp.stat().st_size < 1024 * 1024:
+        if temp.stat().st_size <= BINARY_MIN_BYTES:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
             self.status = "error"
             self.error = "cloudflared 下载文件异常（体积过小）"
             self._write_state()
             raise TunnelError(self.error)
         if asset.endswith(".tgz"):
-            extracted = self.state_dir / "cloudflared"
             with tarfile.open(temp, "r:gz") as archive:
                 member = next((item for item in archive.getmembers()
                                if item.isfile()
@@ -247,11 +423,22 @@ class TunnelManager:
             os.replace(temp, target)
             if os.name != "nt":
                 target.chmod(0o755)
+        ok, detail = self._probe_binary(target)
+        if not ok:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.status = "error"
+            self.error = f"cloudflared 校验失败：{detail}"[:600]
+            self._write_state()
+            raise TunnelError(self.error)
         return str(target)
 
     def _command(self, binary: str) -> list[str]:
         return [binary, "tunnel", "--url",
-                f"http://127.0.0.1:{self.port}", "--no-autoupdate"]
+                f"http://127.0.0.1:{self.port}", "--no-autoupdate",
+                "--protocol", "http2", "--edge-ip-version", "4"]
 
     def _run(self) -> None:
         log = None
@@ -265,9 +452,6 @@ class TunnelManager:
             command = self._command(binary)
             self.status = "starting"
             self._write_state()
-            flags = 0
-            if os.name == "nt":
-                flags = 0x08000000  # CREATE_NO_WINDOW
             self.state_dir.mkdir(parents=True, exist_ok=True)
             log = self.log_path.open("a", encoding="utf-8", errors="replace")
             if self._stop_event.is_set():
@@ -278,7 +462,8 @@ class TunnelManager:
             self.proc = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=flags,
+                creationflags=self._creation_flags(),
+                env=self._child_env(),
                 start_new_session=(os.name != "nt"))
             deadline_timer = threading.Timer(START_TIMEOUT_SEC,
                                              self._start_timeout)
@@ -289,6 +474,7 @@ class TunnelManager:
             for line in self.proc.stdout:
                 log.write(line)
                 log.flush()
+                self._remember(line)
                 match = URL_RE.search(line or "")
                 if match and not self.url:
                     self.url = match.group(0)
@@ -298,10 +484,8 @@ class TunnelManager:
                     self._write_state()
                     self._start_watch()
                 if time.time() > deadline and self.status != "running":
-                    self.error = "cloudflared 启动超时，未取得临时域名"
-                    self.status = "error"
                     self._stop_process()
-                    self._write_state()
+                    self._fail("cloudflared 启动超时，未取得临时域名")
                     return
             deadline_timer.cancel()
             if self._stop_event.is_set():
@@ -310,13 +494,13 @@ class TunnelManager:
                 self.status = "stopped"
                 self.url = ""
                 self.proc = None
-            else:
-                self.status = "error"
-                self.error = self.error or "cloudflared 已退出，未取得临时域名"
-            self._write_state()
+                self._write_state()
+            elif not self.error:
+                self._fail("cloudflared 已退出，未取得临时域名")
         except Exception as exc:  # noqa: BLE001
             self.status = "error"
-            self.error = str(exc)[:300]
+            self.error = str(exc)[:600]
+            self.error_detail = "\n".join(self._recent_lines)
             self._write_state()
         finally:
             try:
@@ -336,10 +520,8 @@ class TunnelManager:
     def _start_timeout(self) -> None:
         if self.status == "running":
             return
-        self.error = "cloudflared 启动超时，未取得临时域名"
-        self.status = "error"
         self._stop_process()
-        self._write_state()
+        self._fail("cloudflared 启动超时，未取得临时域名")
 
     def _watch_idle(self) -> None:
         while True:
@@ -373,6 +555,7 @@ class TunnelManager:
             self.status = "stopped"
             self.url = ""
             self.error = ""
+            self.error_detail = ""
             self._write_state()
             thread = self._thread
         if thread is not None and thread is not threading.current_thread():

@@ -2129,10 +2129,11 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 事件流 | `GET /api/device_bridge/events`：`text/event-stream`，事件 `ready` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` / `disabled` / `busy`；15 秒心跳，最多 8 连接 |
 | 访问预检 | `GET /api/device-bridge/preflight`（8765 → 8766，仅本机）：读取 `state/web_server.json` 判断 8765 是否绑定 `0.0.0.0`；Windows 下读取活动网络类别与防火墙规则，返回 `needs_lan_start` / `needs_firewall` / `can_fix`，不返回个人 IP |
 | 防火墙放行 | `POST /api/device-bridge/fix-firewall`（8765 → 8766，仅本机）：UAC 提权创建/刷新 `FolioForge Device Bridge`，TCP 8765/8766，远端固定为 `LocalSubnet,100.64.0.0/10`，`Profile Any` |
-| 临时公网隧道 | `GET /api/device-bridge/tunnel/status`、`POST .../start`、`POST .../stop`（仅本机）；`POST .../heartbeat`（已配对设备）：运行 `cloudflared tunnel --url http://127.0.0.1:8765 --no-autoupdate`，从输出解析 `https://*.trycloudflare.com`，二维码/链接自动附加当前 Token；启动 90 秒超时，30 分钟无心跳自动停止，进程退出 / 插件停用 / atexit 回收子进程 |
-| 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
+| 临时公网隧道 | `GET /api/device-bridge/tunnel/status`、`POST .../start`、`POST .../stop`（仅本机）；`POST .../heartbeat`（已配对设备）：运行 `cloudflared tunnel --url http://127.0.0.1:<port> --no-autoupdate --protocol http2 --edge-ip-version 4`，从输出解析 `https://*.trycloudflare.com`，二维码/链接自动附加当前 Token；启动 90 秒超时，30 分钟无心跳自动停止，进程退出 / 插件停用 / atexit 回收子进程；状态包含 `error` 与 `error_detail`（退出前最后 5 行有效日志，代理凭据会打码） |
+| 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
+| 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：应用壳缓存 `folioforge-shell-v1`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：应用壳缓存 `folioforge-shell-v2`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册；SSE 多次失败时前端自动降级为 15 秒 HTTP 短轮询 |
 | 依赖 | 地址发现与 SSE 只用标准库；二维码使用可选的 `reportlab`（合订本已可选依赖），缺失时降级为可复制链接；`cloudflared` 由官方 Release 按平台自动准备 |
 | 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log}`（隧道状态与日志）；无额外数据库 |
 
@@ -2150,6 +2151,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.20 | 临时隧道可靠性：启动前 `cloudflared --version` 校验缓存，损坏自动删除重下；下载与子进程读取环境变量或 Windows 用户系统代理；固定 `--protocol http2 --edge-ip-version 4`；失败状态新增 `error_detail`（最后 5 行 stderr，凭据打码）并在配对面板展示；SSE 连续失败自动降级为 15 秒短轮询 |
 | 2026-12-14 | 1.19 | 多端零配置：`device_bridge` 设置面板改为「同一 Wi-Fi 直连 / 外出 5G / 跨网访问」双标签，`network` 支持 `?address=` 选择 Tailscale 地址；新增 8766 `preflight` / `fix-firewall` 与 8765 本机转发（UAC 精确放行 `LocalSubnet,100.64.0.0/10` 到 8765/8766）；新增 Cloudflare Quick Tunnel 状态机（自动下载官方 `cloudflared`、90 秒启动超时、30 分钟无心跳回收、进程退出/插件停用清理）；外部设备页面每 5 分钟隧道心跳；`local_only` 增加 Cloudflare/反代头拒绝，防止隧道流量获取本机管理权限 |
 | 2026-12-14 | 1.18 | 多端互通：新增官方插件 `device_bridge`（LAN/Tailscale 地址发现、二维码配对、Token 热轮换、PWA Manifest/Service Worker、SSE 变更流）；Web 本机回环免 Token，外部设备强制 Token/Cookie，`?token=` 落地 localStorage 与 HttpOnly SameSite=Strict Cookie 并清理地址栏；新增 `Referrer-Policy` / `X-Content-Type-Options` 安全头；插件 `api_handlers` 支持 `local_only` / `stream:"sse"`；移动端单栏 + 底部导航、平板 PDF/闪卡双栏；移动/平板 `client_id` 派生 AI 会话，`pending_actions` 按 session 分文件隔离；`/api/chat` 支持 `client_id` 历史过滤 |
 | 2026-12-14 | 1.17 | 8766 多轮对话 Agent：`session` 会话上下文（`state/agent_sessions.json`，12 轮 / 30 分钟）、chat / tool / confirm 三路路由、`/reset`、60 秒自然确认；`llm` 升级为双模式（`http` OpenAI 兼容 / `cli` 命令桥接，旧 `command`/`timeout` 自动迁移）并新增 `persona` / `confirm_writes` / 历史参数；新增 `POST /api/llm/test`、`GET/POST /api/llm/config`；插件 `gateway_commands[].write` 只读标记、`plugin_command` 待确认动作与插件 `confirm` 元数据；`workspace.json.plugins.extra_dirs` 私有插件目录；DDL 外部投递 `ddl.submit_webhook` 与 `POST /api/ddl/submit`；Web 助手抽屉复用网关会话并在气泡内渲染确认按钮 |
