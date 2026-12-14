@@ -50,6 +50,10 @@ class StubLLM:
             raise self.error
         return json.dumps(self.payload or {}, ensure_ascii=False)
 
+    def complete_messages(self, messages, *, system: str = "") -> str:
+        return self.complete(str(messages[-1].get("content") if messages else ""),
+                             system=system)
+
 
 class RouterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -178,10 +182,11 @@ class RouterTests(unittest.TestCase):
 
     def test_natural_language_write_requires_confirmation(self) -> None:
         stub = StubLLM({
-            "action": "ddl_add",
+            "mode": "confirm",
+            "tool": "ddl_add",
             "args": {"course": "calculus-1", "title": "自然语言任务",
                      "due": "2026-12-25 23:59"},
-            "reply": "准备新增任务",
+            "summary": "新增待办「自然语言任务」截止 12 月 25 日",
         })
         router = CommandRouter(self.workspace, llm=stub,
                                now_provider=self.clock)
@@ -200,9 +205,11 @@ class RouterTests(unittest.TestCase):
 
     def test_natural_language_cancel_and_expiry(self) -> None:
         stub = StubLLM({
-            "action": "ddl_add",
+            "mode": "confirm",
+            "tool": "ddl_add",
             "args": {"course": "calculus-1", "title": "取消的任务",
                      "due": "2026-12-25 23:59"},
+            "summary": "新增待办「取消的任务」",
         })
         router = CommandRouter(self.workspace, llm=stub,
                                now_provider=self.clock)

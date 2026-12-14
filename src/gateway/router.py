@@ -22,6 +22,7 @@ from ..bricks.library import BricksError
 from ..bricks.mastery import normalize_rating
 from ..common import semesters as semester_registry
 from ..common.atomic import atomic_write_json
+from ..common.llm import load_llm_config
 from ..common.locking import FileLock
 from ..common.workspace import Workspace, WorkspaceError, write_sessions_index
 from ..contracts.models import (
@@ -43,11 +44,15 @@ from ..planner import (
 )
 from ..plugins import PluginRegistry
 from ..plugins.health import collect_health
+from .agent import AgentEngine, sanitize_session_id
 
-CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok"}
-CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了"}
+CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok",
+                 "发吧", "发", "行", "可以", "执行"}
+STRICT_CONFIRM_WORDS = {"确认", "确定", "confirm"}
+CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了", "不用了"}
+STRICT_CANCEL_WORDS = {"取消", "放弃", "cancel"}
 WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
-                 "brick_mark", "queue_notify"}
+                 "brick_mark", "queue_notify", "plugin_command"}
 READ_ACTIONS = {"status", "today", "brick_search", "brick_detail",
                 "ddl_list", "mock_paper", "mock_hint", "help"}
 ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
@@ -62,6 +67,7 @@ BASE_HELP_TEXT = """FolioForge 指令帮助
 /ddl update <id> 字段=值 …        更新 DDL
 /ddl done <id>                   标记完成
 /ddl delete <id>                 删除 DDL
+/reset                          清空当前会话的多轮对话上下文
 /help                           显示本帮助"""
 
 HELP_TEXT = """FolioForge 指令帮助
@@ -78,6 +84,7 @@ HELP_TEXT = """FolioForge 指令帮助
 /ddl update <id> 字段=值 …        更新 DDL
 /ddl done <id>                   标记完成
 /ddl delete <id>                 删除 DDL
+/reset                          清空当前会话的多轮对话上下文
 /help                           显示本帮助"""
 
 PLUGIN_DISABLED_MESSAGE = (
@@ -130,9 +137,11 @@ class CommandRouter:
         self.workspace = workspace
         self.registry = registry or PluginRegistry(workspace.root)
         self.study_enabled = self.registry.enabled("study_pack")
+        self.llm_config = load_llm_config(workspace)
         self.llm = resolve_llm(workspace) if llm is None else llm
         self.now_provider = now_provider or _now_default
         self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
+        self.agent = AgentEngine(self, self.llm_config) if self.llm else None
 
     def help_text(self) -> str:
         text = _help_text(self.study_enabled)
@@ -143,12 +152,18 @@ class CommandRouter:
             lines.append("%-32s%s" % (usage, summary))
         if lines:
             text += "\n插件指令：\n" + "\n".join(lines)
+        if self.llm is None:
+            text += ("\n自然语言助手：未启用（可在 Web「设置」或初始化向导中接入 "
+                     "HTTP API / 本机 CLI）。")
         return text
 
     # ------------------------------------------------------------------ 入口 ----
     def handle(self, payload: dict[str, Any] | None) -> dict[str, Any]:
         payload = payload if isinstance(payload, dict) else {}
         request_id = str(payload.get("request_id") or "")
+        session_id = sanitize_session_id(
+            payload.get("session") or payload.get("session_id")
+            or payload.get("conversation_id") or "default")
         text = str(payload.get("text") or "").strip()
         command = str(payload.get("command") or "").strip()
         args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
@@ -163,19 +178,40 @@ class CommandRouter:
 
         word = _norm_word(raw)
         if word in CONFIRM_WORDS or word in CANCEL_WORDS:
-            return self._resolve_pending(word in CONFIRM_WORDS, request_id, raw)
+            if self._load_pending() is not None:
+                return self._with_session(
+                    self._resolve_pending(word in CONFIRM_WORDS, request_id, raw),
+                    session_id)
+            if word in STRICT_CONFIRM_WORDS or word in STRICT_CANCEL_WORDS:
+                return self._with_session(
+                    self._response(True, raw,
+                                   "当前没有待确认操作（可能已过期）。",
+                                   {"pending": None}, request_id=request_id),
+                    session_id)
 
         if raw.startswith("/"):
-            return self._slash(raw, request_id)
+            return self._with_session(self._slash(raw, request_id, session_id),
+                                      session_id)
 
-        if self.llm is None:
-            return self._response(
+        if self.llm is None or self.agent is None:
+            return self._with_session(self._response(
                 True, raw,
-                "当前未启用自然语言解析（workspace.json 的 llm.enabled=false）。\n"
-                "可直接使用以下斜杠指令：\n" + self.help_text(),
-                {"handled": False, "guidance": True}, request_id=request_id)
+                "当前是零依赖纯指令模式（workspace.json 的 llm.enabled=false）。"
+                "想直接聊天的话，到 Web 右上角「设置 → AI 助手」启用，"
+                "或在上次初始化向导里接入 HTTP API / 本机 CLI。\n"
+                "先可以直接用这些斜杠指令：\n" + self.help_text(),
+                {"handled": False, "guidance": True}, request_id=request_id),
+                session_id)
 
-        return self._natural_language(raw, request_id)
+        return self._with_session(
+            self.agent.respond(raw, session_id=session_id,
+                               request_id=request_id), session_id)
+
+    @staticmethod
+    def _with_session(response: dict[str, Any], session_id: str
+                      ) -> dict[str, Any]:
+        response.setdefault("session", session_id)
+        return response
 
     # ------------------------------------------------------------ 响应构造 ----
     def _response(self, ok: bool, command: str, message: str,
@@ -203,11 +239,20 @@ class CommandRouter:
                               request_id=request_id)
 
     # ------------------------------------------------------------ 斜杠命令 ----
-    def _slash(self, text: str, request_id: str) -> dict[str, Any]:
+    def _slash(self, text: str, request_id: str,
+               session_id: str = "default") -> dict[str, Any]:
         parts = _split_args(text)
         name = parts[0][1:].lower() if parts else ""
         rest = parts[1:]
         try:
+            if name in ("reset", "clear-context", "context-reset"):
+                cleared = self.agent.store.reset(session_id) if self.agent else 0
+                return self._response(
+                    True, text,
+                    "已清空当前会话的多轮上下文（%d 条历史）。" % cleared
+                    if cleared else "当前会话没有需要清空的上下文。",
+                    {"reset": True, "cleared": cleared},
+                    request_id=request_id)
             if name in ("help", "h", "?"):
                 return self._response(True, text, self.help_text(),
                                       {"help": True},
@@ -273,6 +318,28 @@ class CommandRouter:
         if not isinstance(error, dict):
             error = None if ok else {"code": "command_failed",
                                      "message": message}
+        confirm_spec = outcome.get("confirm")
+        if ok and isinstance(confirm_spec, dict):
+            summary = str(confirm_spec.get("summary") or message)[:160]
+            pending = self._create_pending(
+                "plugin_command",
+                {"name": entry["name"],
+                 "argv": [str(item) for item in confirm_spec.get("argv") or []
+                          if str(item).strip()][:20],
+                 "token": str(confirm_spec.get("token") or "")},
+                summary)
+            prompt = message or ""
+            if "回复「确认" not in prompt:
+                prompt = (prompt + "\n\n" if prompt else "") + (
+                    "回复「确认 / 发吧 / 行」在 %d 秒内执行，回复「取消」放弃。"
+                    % self.confirmation_ttl_sec)
+            return self._response(
+                True, text, prompt,
+                {**result, "pending": pending.get("id"),
+                 "preview": True},
+                confirm={"id": pending.get("id"), "summary": summary,
+                         "expires_at": pending.get("expires_at")},
+                request_id=request_id)
         return self._response(ok, text, message, result, error,
                               request_id=request_id)
 
@@ -429,6 +496,8 @@ class CommandRouter:
                 return self._ddl_delete(args)
             if action == "queue_notify":
                 return self._queue_notify(args)
+            if action == "plugin_command":
+                return self._plugin_command_action(args)
             if action == "help":
                 return True, self.help_text(), {"help": True}, None
         except (WorkspaceError, BricksError, PlannerError, ContractError,
@@ -893,6 +962,42 @@ class CommandRouter:
         return True, f"已入队通知：{result['item'].get('id')}", {
             "queue": result}, None
 
+    def _plugin_command_action(self, args: dict[str, Any]
+                               ) -> tuple[bool, str, dict[str, Any],
+                                          dict[str, str] | None]:
+        name = str(args.get("name") or "").strip().lower()
+        entry = self.registry.gateway_command(name)
+        if entry is None:
+            return False, f"插件指令不存在或未启用：/{name}", {
+                "code": "plugin_disabled"}, {
+                "code": "plugin_disabled", "message": name}
+        argv = [str(item) for item in args.get("argv") or []
+                if str(item).strip()][:20]
+        token = str(args.get("token") or "").strip()
+        if token:
+            argv += ["--confirm-token", token]
+        try:
+            outcome = entry["handler"](self.workspace, argv)
+        except Exception as exc:  # noqa: BLE001 - 第三方插件异常不得拖垮网关
+            return False, f"插件指令执行失败：{exc}", {
+                "code": "plugin_command_failed"}, {
+                "code": "plugin_command_failed",
+                "message": f"{type(exc).__name__}: {exc}"}
+        if not isinstance(outcome, dict):
+            return False, "插件指令没有返回结果", {
+                "code": "plugin_bad_response"}, {
+                "code": "plugin_bad_response",
+                "message": "handler 必须返回 dict"}
+        ok = bool(outcome.get("ok", True))
+        message = str(outcome.get("message") or "")
+        result = outcome.get("result")
+        result = result if isinstance(result, dict) else {}
+        error = outcome.get("error")
+        if not isinstance(error, dict):
+            error = None if ok else {"code": "command_failed",
+                                     "message": message}
+        return ok, message, result, error
+
     # -------------------------------------------------------- 自然语言路由 ----
     def _natural_language(self, text: str, request_id: str) -> dict[str, Any]:
         context = {
@@ -1019,6 +1124,10 @@ class CommandRouter:
             return f"标记砖块 {args.get('brick_id', '')} -> {args.get('rating', '')}"
         if action == "queue_notify":
             return f"发送通知：{str(args.get('content', ''))[:40]}"
+        if action == "plugin_command":
+            name = str(args.get("name") or "")
+            argv = " ".join(str(item) for item in args.get("argv") or [])
+            return f"执行插件指令 /{name} {argv}".strip()
         return action
 
     def _resolve_pending(self, approve: bool, request_id: str,

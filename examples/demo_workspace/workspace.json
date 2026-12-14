@@ -7,8 +7,29 @@
   "sync_dir": "",
   "llm": {
     "enabled": false,
-    "command": [],
-    "timeout": 60
+    "mode": "cli",
+    "persona": "",
+    "confirm_writes": true,
+    "history_turns": 12,
+    "history_ttl_min": 30,
+    "http": {
+      "base_url": "",
+      "api_key": "",
+      "model": "",
+      "temperature": 0.7,
+      "timeout": 60,
+      "headers": {}
+    },
+    "cli": {
+      "command": [],
+      "timeout": 60
+    }
+  },
+  "plugins": {
+    "extra_dirs": []
+  },
+  "ddl": {
+    "submit_webhook": ""
   },
   "notifier": {
     "default": "webhook",

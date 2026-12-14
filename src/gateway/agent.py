@@ -1,0 +1,627 @@
+# -*- coding: utf-8 -*-
+"""8766 网关的多轮对话 Agent：会话记忆 + 全域工具目录 + 三路响应路由。
+
+路由协议（模型只输出一个 JSON 对象）：
+
+* ``{"mode":"chat","reply":"…"}``           闲聊 / 知识问答 / 建议，直接回复；
+* ``{"mode":"tool","tool":"ddl_list","args":{"bucket":"24h"}}``
+  只读查询，执行后由模型总结成人话；
+* ``{"mode":"confirm","tool":"ddl_delete","args":{"id":3},"summary":"…"}``
+  高危写入，先生成自然确认摘要，用户确认后执行（60 秒过期）。
+
+插件指令统一通过 ``tool="plugin"`` + ``args={"name":"…","argv":[…]}`` 调用；
+清单里 ``write:false`` 的插件指令按只读工具处理，其余默认需要确认。
+"""
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from ..common.atomic import atomic_write_json
+from ..common.locking import FileLock
+
+SCHEMA_VERSION = "1.0"
+SESSION_FILE = Path("state") / "agent_sessions.json"
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+MAX_REPLY_CHARS = 1600
+MAX_TOOL_RESULT_CHARS = 3600
+MAX_ARGV = 20
+MAX_ARG_CHARS = 300
+
+READ_ACTIONS = ("status", "today", "ddl_list", "brick_search", "brick_detail")
+WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
+                 "brick_mark", "queue_notify")
+SPECIAL_READ_TOOLS = ("academic_calendar", "feed_widgets")
+PLUGIN_TOOL = "plugin"
+
+AGENT_SYSTEM = (
+    "你是 FolioForge 本地学习工作台的对话助手。说话自然、简洁、靠谱，默认用中文。"
+    "绝不编造数据：涉及工作台里的课程、DDL、砖块、通知、教学周、场所负载时，"
+    "必须先调用只读工具拿真实结果。\n"
+    "你只输出一个 JSON 对象，不要代码围栏、不要解释：\n"
+    '{"mode":"chat","reply":"自然语言回复"}\n'
+    '{"mode":"tool","tool":"<只读工具>","args":{...}}\n'
+    '{"mode":"confirm","tool":"<写入工具>","args":{...},"summary":"口语化的确认摘要"}\n'
+    "插件指令用 tool=\"plugin\"，args={\"name\":\"<指令名>\",\"argv\":[\"参数\"]}。\n"
+    "写入类操作（增删改 DDL、标记砖块、发通知、发邮件、插件写操作）只能走 confirm；"
+    "summary 用一句话说清将要做什么，不要出现 JSON、内部编号以外的术语。\n"
+    "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
+)
+
+SUMMARY_SYSTEM = (
+    "你是 FolioForge 本地工作台的对话助手。根据工具返回的真实数据，用自然、"
+    "简洁的中文回答用户原问题，不要提 JSON、工具名或内部字段；数据缺失就如实说。"
+    "只输出一个 JSON 对象：{\"mode\":\"chat\",\"reply\":\"…\"}"
+)
+
+
+def _clean_text(value: Any, limit: int) -> str:
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
+    return text.strip()[:limit]
+
+
+def sanitize_session_id(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if SESSION_ID_RE.match(text) else "default"
+
+
+def _now_iso(now: datetime | None = None) -> str:
+    return (now or datetime.now()).astimezone().isoformat(timespec="seconds")
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+class AgentSessionStore:
+    """按会话保存最近 N 轮对话；30 分钟无交互自动过期。"""
+
+    def __init__(self, root: str | Path, *, turns: int = 12,
+                 ttl_min: int = 30) -> None:
+        self.root = Path(root).expanduser().resolve()
+        self.max_messages = max(2, int(turns) * 2)
+        self.ttl = timedelta(minutes=max(5, int(ttl_min)))
+
+    def path(self) -> Path:
+        return self.root / SESSION_FILE
+
+    def _lock(self) -> FileLock:
+        state_dir = self.root / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        return FileLock(str(state_dir / ".agent.lock"), tag="agent-sessions",
+                        timeout=10.0)
+
+    def _read(self) -> dict[str, Any]:
+        try:
+            payload = json.loads(self.path().read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        sessions = payload.get("sessions")
+        return sessions if isinstance(sessions, dict) else {}
+
+    def _write(self, sessions: dict[str, Any]) -> None:
+        atomic_write_json(self.path(), {
+            "schema_version": SCHEMA_VERSION,
+            "updated_at": _now_iso(),
+            "sessions": sessions,
+        })
+
+    def _prune(self, sessions: dict[str, Any],
+               now: datetime | None = None) -> dict[str, Any]:
+        moment = now or datetime.now().astimezone()
+        kept: dict[str, Any] = {}
+        for session_id, entry in sessions.items():
+            if not isinstance(entry, dict):
+                continue
+            updated = _parse_iso(entry.get("updated_at"))
+            if updated is not None:
+                if updated.tzinfo is None:
+                    updated = updated.astimezone()
+                if moment - updated > self.ttl:
+                    continue
+            kept[session_id] = entry
+        return kept
+
+    def history(self, session_id: str, *,
+                now: datetime | None = None) -> list[dict[str, str]]:
+        session_id = sanitize_session_id(session_id)
+        with self._lock():
+            sessions = self._prune(self._read(), now)
+            entry = sessions.get(session_id) if isinstance(
+                sessions.get(session_id), dict) else {}
+        messages = entry.get("messages") if isinstance(entry, dict) else []
+        out: list[dict[str, str]] = []
+        for item in messages or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            content = str(item.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                out.append({"role": role, "content": content})
+        return out[-self.max_messages:]
+
+    def append(self, session_id: str, user: str, assistant: str, *,
+               mode: str = "", now: datetime | None = None) -> None:
+        session_id = sanitize_session_id(session_id)
+        stamp = _now_iso(now)
+        with self._lock():
+            sessions = self._prune(self._read(), now)
+            entry = sessions.get(session_id)
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            messages = [dict(item) for item in entry.get("messages") or []
+                        if isinstance(item, dict)]
+            if user:
+                messages.append({"role": "user", "content": _clean_text(user, 2000),
+                                 "at": stamp})
+            if assistant:
+                messages.append({"role": "assistant",
+                                 "content": _clean_text(assistant, 2000),
+                                 "at": stamp})
+            entry.update({
+                "updated_at": stamp,
+                "mode": _clean_text(mode, 20),
+                "messages": messages[-self.max_messages:],
+            })
+            sessions[session_id] = entry
+            self._write(sessions)
+
+    def reset(self, session_id: str) -> int:
+        session_id = sanitize_session_id(session_id)
+        with self._lock():
+            sessions = self._read()
+            entry = sessions.pop(session_id, None)
+            self._write(sessions)
+        messages = entry.get("messages") if isinstance(entry, dict) else []
+        return len(messages or [])
+
+
+def _parse_json_object(raw: str) -> dict[str, Any] | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    if fence:
+        text = fence.group(1)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value[:MAX_ARGV]:
+        text = _clean_text(item, MAX_ARG_CHARS)
+        if text:
+            out.append(text)
+    return out
+
+
+class AgentEngine:
+    """挂到 ``CommandRouter`` 上的多轮对话引擎。"""
+
+    def __init__(self, router: Any, config: dict[str, Any]) -> None:
+        self.router = router
+        self.config = config
+        self.store = AgentSessionStore(
+            router.workspace.root,
+            turns=int(config.get("history_turns") or 12),
+            ttl_min=int(config.get("history_ttl_min") or 30),
+        )
+
+    # ------------------------------------------------------------ 工具目录 ----
+    def _plugin_entries(self) -> list[dict[str, Any]]:
+        entries = []
+        for entry in self.router.registry.gateway_commands():
+            item = dict(entry)
+            item["write"] = item.get("write") is not False
+            entries.append(item)
+        return entries
+
+    def _tool_catalog(self) -> tuple[str, str, str]:
+        read_tools = [
+            "status", "today",
+            "ddl_list(args: bucket=pending|overdue|24h|7d|all)",
+            "brick_search(args: query)",
+            "brick_detail(args: brick_id)",
+        ]
+        if self.router.registry.enabled("info_feed"):
+            read_tools += [
+                "academic_calendar（当前学期/教学周/校历阶段）",
+                "feed_widgets(args: widget_id=classroom|canteen，空则列可用视图；"
+                "空教室/食堂负载都从这里查)",
+            ]
+        write_tools = [
+            "ddl_add(args: course,title,due,kind?,place?)",
+            "ddl_update(args: id + 要改的字段)",
+            "ddl_complete(args: id)",
+            "ddl_delete(args: id)",
+            "brick_mark(args: course,brick_id,rating=red|yellow|green)",
+            "queue_notify(args: content,priority?,target?)",
+        ]
+        plugin_lines = []
+        for entry in self._plugin_entries():
+            name = str(entry.get("name") or "")
+            usage = str(entry.get("usage") or ("/" + name))
+            summary = str(entry.get("summary") or "")
+            flag = "写入需确认" if entry.get("write") else "只读"
+            plugin_lines.append(f"- {usage}：{summary}（{flag}）")
+        read_tools += [line for line in plugin_lines if "只读" in line]
+        return "、".join(read_tools), "、".join(write_tools), \
+            ("插件指令：\n" + "\n".join(plugin_lines)) if plugin_lines else ""
+
+    def _system_prompt(self) -> str:
+        workspace = self.router.workspace
+        now = self.router.now_provider()
+        week = None
+        try:
+            week = workspace.teaching_week()
+        except Exception:  # noqa: BLE001 - 教学周读取失败不影响对话
+            week = None
+        names = [binding.display_name or binding.course_slug
+                 for binding in workspace.courses]
+        calendar_line = {
+            "active_semester": workspace.active_semester or "",
+            "teaching_week": week,
+        }
+        if self.router.registry.enabled("info_feed"):
+            try:
+                route = self.router.registry.find_route_entry(
+                    "GET", "/api/info_feed/academic-calendar")
+                if route is not None:
+                    payload = route["handler"](workspace, None, {})
+                    current = payload.get("current") or {}
+                    calendar_line.update({
+                        "semester_name": current.get("semester_name") or "",
+                        "teaching_week": current.get("week", week),
+                        "phase": current.get("phase_label") or current.get("phase") or "",
+                        "banner": current.get("banner") or "",
+                    })
+            except Exception:  # noqa: BLE001 - 校历读不到就退回教学周
+                pass
+        read_tools, write_tools, plugin_lines = self._tool_catalog()
+        persona = str(self.config.get("persona") or "").strip() \
+            or "语气像靠谱的同学，先给结论再给必要细节。"
+        context = {
+            "现在": now.strftime("%Y-%m-%d %H:%M"),
+            "课程": names,
+            "校历": calendar_line,
+        }
+        system = (AGENT_SYSTEM
+                  .replace("{read_tools}", read_tools)
+                  .replace("{write_tools}", write_tools)
+                  .replace("{plugin_lines}", plugin_lines))
+        return (system + "\n人设：" + persona + "\n"
+                "工作区上下文（只读，不要照抄）：" +
+                json.dumps(context, ensure_ascii=False))
+
+    # ------------------------------------------------------------ 主入口 ----
+    def respond(self, text: str, *, session_id: str = "default",
+                request_id: str = "") -> dict[str, Any]:
+        session_id = sanitize_session_id(session_id)
+        history = self.store.history(session_id)
+        messages = history + [{"role": "user", "content": text}]
+        try:
+            raw = self.router.llm.complete_messages(
+                messages, system=self._system_prompt())
+        except Exception as exc:  # noqa: BLE001 - LLM 故障降级
+            response = self.router._response(
+                True, text,
+                "AI 助手暂时不可用（%s: %s）。\n可直接使用斜杠指令：\n%s"
+                % (type(exc).__name__, str(exc)[:160],
+                   self.router.help_text()),
+                {"handled": False, "llm_error": type(exc).__name__},
+                request_id=request_id)
+            response["session"] = session_id
+            return response
+        data = _parse_json_object(raw)
+        if data is None:
+            reply = str(raw or "").strip()[:MAX_REPLY_CHARS] or "我在。"
+            return self._finish_chat(text, session_id, reply, request_id)
+        mode = str(data.get("mode") or "").strip().lower()
+        if mode == "tool":
+            return self._handle_tool(text, session_id, data, request_id)
+        if mode == "confirm":
+            return self._handle_confirm(text, session_id, data, request_id)
+        reply = str(data.get("reply") or "").strip()
+        if not reply:
+            reply = str(raw or "").strip()[:MAX_REPLY_CHARS] or "我在。"
+        forced = self._forced_widget_lookup(text)
+        if forced is not None:
+            ok, message, result = forced
+            reply = self._summarize(text, "feed_widgets", ok, message, result)
+            return self._finish_chat(text, session_id, reply, request_id,
+                                     mode="tool",
+                                     result={"tool": "feed_widgets",
+                                             "tool_ok": ok})
+        return self._finish_chat(text, session_id, reply, request_id)
+
+    def _forced_widget_lookup(self, text: str
+                              ) -> tuple[bool, str, dict[str, Any]] | None:
+        """问空教室/食堂时模型若只聊天，强制补一次快捷视图查询。"""
+        if not self.router.registry.enabled("info_feed"):
+            return None
+        value = str(text or "")
+        widget_id = ""
+        if any(word in value for word in ("食堂", "餐厅", "吃饭", "人多")):
+            widget_id = "canteen"
+        if any(word in value for word in ("空教室", "教室空", "自习", "空座")):
+            widget_id = "classroom"
+        if not widget_id:
+            return None
+        return self._tool_widgets({"widget_id": widget_id})
+
+    def _finish_chat(self, text: str, session_id: str, reply: str,
+                     request_id: str, *, mode: str = "chat",
+                     result: dict[str, Any] | None = None) -> dict[str, Any]:
+        reply = _clean_text(reply, MAX_REPLY_CHARS)
+        self.store.append(session_id, text, reply, mode=mode)
+        response = self.router._response(True, text, reply, {
+            "handled": True, "mode": mode, **(result or {})},
+            request_id=request_id)
+        response["session"] = session_id
+        response["intent"] = mode
+        return response
+
+    # ------------------------------------------------------------ 只读工具 ----
+    def _tool_spec(self, data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        tool = str(data.get("tool") or "").strip()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        return tool, args
+
+    def _handle_tool(self, text: str, session_id: str,
+                     data: dict[str, Any], request_id: str) -> dict[str, Any]:
+        tool, args = self._tool_spec(data)
+        if tool in WRITE_ACTIONS or self._is_write_plugin(tool, args):
+            return self._handle_confirm(text, session_id, data, request_id)
+        ok, message, result = self._run_read(tool, args)
+        reply = self._summarize(text, tool, ok, message, result)
+        return self._finish_chat(text, session_id, reply, request_id,
+                                 mode="tool",
+                                 result={"tool": tool, "tool_ok": ok})
+
+    def _is_write_plugin(self, tool: str, args: dict[str, Any]) -> bool:
+        if tool != PLUGIN_TOOL:
+            return False
+        name = str(args.get("name") or "").strip().lower()
+        entry = self.router.registry.gateway_command(name)
+        return bool(entry and entry.get("write") is not False)
+
+    def _run_read(self, tool: str, args: dict[str, Any]
+                  ) -> tuple[bool, str, dict[str, Any]]:
+        if tool in READ_ACTIONS:
+            ok, message, result, _error = self.router._execute(tool, args)
+            return ok, message, result or {}
+        if tool == "academic_calendar":
+            return self._tool_calendar()
+        if tool == "feed_widgets":
+            return self._tool_widgets(args)
+        if tool == PLUGIN_TOOL:
+            return self._tool_plugin(args)
+        return False, f"未知工具：{tool}", {"code": "unknown_tool"}
+
+    def _tool_calendar(self) -> tuple[bool, str, dict[str, Any]]:
+        if not self.router.registry.enabled("info_feed"):
+            return False, "校历插件未启用", {"code": "plugin_disabled"}
+        route = self.router.registry.find_route_entry(
+            "GET", "/api/info_feed/academic-calendar")
+        if route is None:
+            return False, "校历接口不可用", {"code": "route_missing"}
+        try:
+            payload = route["handler"](self.router.workspace, None, {})
+        except Exception as exc:  # noqa: BLE001
+            return False, f"校历读取失败：{exc}", {"code": "calendar_failed"}
+        current = payload.get("current") or {}
+        text = str(current.get("banner") or "").strip() or "校历未配置"
+        return True, text, {"current": current, "ok": bool(payload.get("ok"))}
+
+    def _tool_widgets(self, args: dict[str, Any]
+                      ) -> tuple[bool, str, dict[str, Any]]:
+        if not self.router.registry.enabled("info_feed"):
+            return False, "快捷视图插件未启用", {"code": "plugin_disabled"}
+        module = self.router.registry.module("info_feed")
+        widgets_mod = getattr(getattr(module, "routes", None), "widgets", None)
+        if widgets_mod is None:
+            return False, "快捷视图接口不可用", {"code": "route_missing"}
+        widget_id = _clean_text(args.get("widget_id") or args.get("id"), 40)
+        aliases = {
+            "食堂": "canteen", "餐厅": "canteen", "吃饭": "canteen",
+            "canteen": "canteen", "空教室": "classroom", "教室": "classroom",
+            "自习": "classroom", "classroom": "classroom",
+        }
+        if widget_id:
+            widget_id = aliases.get(widget_id.lower(), widget_id.lower())
+        try:
+            available = widgets_mod.view_for_feed(self.router.workspace)
+        except Exception as exc:  # noqa: BLE001
+            return False, f"快捷视图列表读取失败：{exc}", {
+                "code": "widget_failed"}
+        ids = [str(item.get("id")) for item in available if item.get("id")]
+        if not widget_id:
+            if not ids:
+                return True, "当前没有配置快捷视图。", {"widgets": []}
+            titles = []
+            for item_id in ids:
+                try:
+                    widget = widgets_mod.load_widget(self.router.workspace,
+                                                     item_id)
+                    titles.append("%s（%s）" % (item_id, widget.get("title") or ""))
+                except Exception:  # noqa: BLE001
+                    titles.append(item_id)
+            return True, "可用快捷视图：" + "、".join(titles), {"widgets": ids}
+        if widget_id not in ids:
+            widget_id = next(
+                (item_id for item_id in ids
+                 if widget_id in item_id.lower()), widget_id)
+        try:
+            widget = widgets_mod.load_widget(self.router.workspace, widget_id)
+        except Exception as exc:  # noqa: BLE001
+            return False, f"快捷视图读取失败：{exc}", {"code": "widget_failed"}
+        summary, message = self._widget_summary(widget)
+        return True, message, {"widget": summary}
+
+    @staticmethod
+    def _widget_summary(widget: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        view = str(widget.get("view") or "")
+        payload = widget.get("payload") or {}
+        base = {"id": widget.get("id") or "", "title": widget.get("title") or "",
+                "view": view, "updated_at": widget.get("updated_at") or ""}
+        if view == "occupancy_list":
+            places = [item for item in payload.get("places") or []
+                      if isinstance(item, dict)]
+            rows = []
+            for place in places:
+                count = place.get("count")
+                capacity = place.get("capacity")
+                detail = ("%s/%s 人" % (count, capacity)
+                          if count is not None and capacity else "")
+                rows.append({
+                    "name": place.get("name") or "",
+                    "status": place.get("status_label") or place.get("status") or "",
+                    "count": count, "capacity": capacity,
+                    "detail": detail,
+                })
+            date_label = payload.get("default_date") or ""
+            message = ("%s（%s）：" % (base["title"] or "场所负载", date_label)
+                       + "；".join(
+                           ("%s %s %s" % (row["name"], row["status"],
+                                         row["detail"])).strip()
+                           for row in rows[:10]))
+            base.update({"date": date_label, "places": rows[:20]})
+            return base, message
+        if view == "slot_grid":
+            current = payload.get("current") or {}
+            period = current.get("period")
+            date = str(current.get("date") or "")
+            areas = {str(item.get("id")): str(item.get("label") or item.get("id"))
+                     for item in payload.get("areas") or []
+                     if isinstance(item, dict)}
+            free = []
+            for room in payload.get("rooms") or []:
+                if not isinstance(room, dict):
+                    continue
+                slots = (room.get("slots") or {}).get(date) or {}
+                if period and str(slots.get(str(period)) or "") == "free":
+                    area = areas.get(str(room.get("area") or ""),
+                                     str(room.get("area") or ""))
+                    free.append("%s%s%s" % (
+                        (area + " ") if area else "",
+                        room.get("name") or "",
+                        ("（%s 座）" % room.get("seats")) if room.get("seats") else ""))
+            label = str(current.get("label") or "第 %s 节" % period)
+            message = ("%s（%s %s）：空闲 %d 间%s" % (
+                base["title"] or "场所时段", date, label, len(free),
+                ("，" + "、".join(free[:12]) + (" 等" if len(free) > 12 else ""))
+                if free else "，没有查到空闲数据"))
+            base.update({"date": date, "period": period, "period_label": label,
+                         "free_count": len(free), "free_rooms": free[:20],
+                         "note": payload.get("note") or ""})
+            return base, message
+        return base, "%s 最新数据已读取" % (base["title"] or base["id"])
+
+    def _tool_plugin(self, args: dict[str, Any]
+                     ) -> tuple[bool, str, dict[str, Any]]:
+        name = _clean_text(args.get("name"), 40).lower()
+        entry = self.router.registry.gateway_command(name)
+        if entry is None:
+            return False, f"插件指令不存在或未启用：/{name}", {
+                "code": "plugin_disabled"}
+        if entry.get("write") is not False:
+            return False, f"/{name} 属于写入类插件指令，需要确认", {
+                "code": "needs_confirm"}
+        argv = _string_list(args.get("argv"))
+        try:
+            outcome = entry["handler"](self.router.workspace, argv)
+        except Exception as exc:  # noqa: BLE001
+            return False, f"插件指令执行失败：{exc}", {
+                "code": "plugin_failed"}
+        if not isinstance(outcome, dict):
+            return False, "插件指令没有返回结果", {"code": "plugin_bad_response"}
+        return bool(outcome.get("ok", True)), str(outcome.get("message") or ""), \
+            outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+
+    def _summarize(self, text: str, tool: str, ok: bool,
+                   message: str, result: dict[str, Any]) -> str:
+        payload = {
+            "用户原话": text,
+            "工具": tool,
+            "ok": ok,
+            "message": message[:1200],
+            "result": result,
+        }
+        raw_result = json.dumps(payload, ensure_ascii=False)
+        if len(raw_result) > MAX_TOOL_RESULT_CHARS:
+            raw_result = raw_result[:MAX_TOOL_RESULT_CHARS] + "…（已截断）"
+        try:
+            raw = self.router.llm.complete_messages(
+                [{"role": "user", "content": raw_result}],
+                system=SUMMARY_SYSTEM)
+            data = _parse_json_object(raw)
+            reply = str((data or {}).get("reply") or "").strip()
+            if reply:
+                return reply
+            if raw.strip() and _parse_json_object(raw) is None:
+                return raw.strip()[:MAX_REPLY_CHARS]
+        except Exception:  # noqa: BLE001 - 总结失败直接用工具文案
+            pass
+        return message or ("没有查到数据。" if ok else "这次查询失败了。")
+
+    # ------------------------------------------------------------ 写入确认 ----
+    def _handle_confirm(self, text: str, session_id: str,
+                        data: dict[str, Any], request_id: str) -> dict[str, Any]:
+        tool, args = self._tool_spec(data)
+        summary = _clean_text(data.get("summary"), 160)
+        if tool == PLUGIN_TOOL:
+            name = _clean_text(args.get("name"), 40).lower()
+            entry = self.router.registry.gateway_command(name)
+            if entry is None:
+                return self._finish_chat(
+                    text, session_id,
+                    f"这个插件指令现在不可用：/{name}", request_id)
+            argv = _string_list(args.get("argv"))
+            action, action_args = "plugin_command", {"name": name, "argv": argv}
+            summary = summary or ("执行插件指令 /%s %s" % (name, " ".join(argv)))
+        elif tool in WRITE_ACTIONS:
+            action, action_args = tool, args
+            summary = summary or self.router._summarize(tool, args)
+        else:
+            return self._finish_chat(
+                text, session_id,
+                f"我不确定要执行什么操作（工具：{tool or '空'}），换个说法再试试？",
+                request_id)
+        if not self.config.get("confirm_writes", True):
+            ok, message, result, error = self.router._execute(action, action_args)
+            reply = ("已执行：" if ok else "执行失败：") + message
+            return self._finish_chat(text, session_id, reply, request_id,
+                                     mode="confirm",
+                                     result={"executed": ok,
+                                             "error": error or {}})
+        pending = self.router._create_pending(action, action_args, summary)
+        reply = ("先跟你确认一下：%s\n回复「确认 / 发吧 / 行」在 %d 秒内执行，"
+                 "回复「取消」放弃。" % (summary, self.router.confirmation_ttl_sec))
+        self.store.append(session_id, text, reply, mode="confirm")
+        response = self.router._response(
+            True, text, reply,
+            {"handled": True, "mode": "confirm", "intent": action,
+             "pending": pending.get("id")},
+            confirm={"id": pending.get("id"), "summary": summary,
+                     "expires_at": pending.get("expires_at")},
+            request_id=request_id)
+        response["session"] = session_id
+        return response

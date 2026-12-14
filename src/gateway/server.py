@@ -13,6 +13,13 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from ..common.atomic import atomic_write_json, atomic_write_text
+from ..common.llm import (
+    load_llm_config,
+    mask_llm_config,
+    save_llm_config,
+    test_llm,
+    with_kept_api_key,
+)
 from ..common.net import is_local_host
 from ..common.studio import open_studio
 from ..common.workspace import Workspace
@@ -41,6 +48,8 @@ UNINSTALL_PATH = "/api/v1/plugins/uninstall"
 SETUP_STATUS_PATH = "/api/v1/setup/status"
 SETUP_COMPLETE_PATH = "/api/v1/setup/complete"
 HEALTH_REPORT_PATH = "/api/v1/health/report"
+LLM_TEST_PATH = "/api/llm/test"
+LLM_CONFIG_PATH = "/api/llm/config"
 LOCAL_HOSTS = {"localhost", "::1"}
 TOKEN_ENV = "STUDY_GATEWAY_TOKEN"
 
@@ -167,6 +176,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "import": IMPORT_PATH,
                 "studio": STUDIO_PATH,
                 "catalog": CATALOG_PATH,
+                "llm_test": LLM_TEST_PATH,
+                "llm_config": LLM_CONFIG_PATH,
                 "plugins": plugins,
             })
             return
@@ -229,6 +240,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 data_dir, plugins_dir=self.server.plugins_dir).describe()
             payload["ok"] = True
             self._send_json(payload)
+            return
+        if path == LLM_CONFIG_PATH:
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "config_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            config = load_llm_config(data_dir)
+            self._send_json({"ok": True, "llm": mask_llm_config(config),
+                             "enabled": bool(config.get("enabled"))})
             return
         if path in (CATALOG_PATH, SETUP_STATUS_PATH):
             if not self._authorized():
@@ -334,12 +363,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send_json({"ok": False, "error": "Not Found"}, status=404)
 
     def do_POST(self):
-        path = self.path.split("?")[0]
-        if path not in (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH,
-                        INSTALL_PATH, UNINSTALL_PATH, SETUP_COMPLETE_PATH,
-                        HEALTH_REPORT_PATH):
-            self._send_json({"ok": False, "error": "Not Found"}, status=404)
-            return
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        fixed = (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH, INSTALL_PATH,
+                 UNINSTALL_PATH, SETUP_COMPLETE_PATH, HEALTH_REPORT_PATH,
+                 LLM_TEST_PATH, LLM_CONFIG_PATH)
+        data_dir = getattr(self.server, "data_dir", None)
+        plugin_route = None
+        if path not in fixed:
+            if data_dir is not None:
+                registry = PluginRegistry(
+                    data_dir, plugins_dir=self.server.plugins_dir)
+                plugin_route = registry.find_route_entry("POST", path)
+            if plugin_route is None:
+                self._send_json({"ok": False, "error": "Not Found"}, status=404)
+                return
         if not self._authorized():
             self._send_json({"ok": False,
                              "error": {"code": "unauthorized",
@@ -353,7 +391,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Content-Length 无效"},
                             status=400)
             return
-        limit = MAX_IMPORT_BYTES if path == IMPORT_PATH else MAX_BODY_BYTES
+        if path == IMPORT_PATH or plugin_route is not None:
+            limit = MAX_IMPORT_BYTES
+        else:
+            limit = MAX_BODY_BYTES
         if size <= 0 or size > limit:
             self._send_json({"ok": False, "error": "请求体为空或过大"},
                             status=400)
@@ -368,6 +409,52 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             self._send_json({"ok": False, "error": "请求体必须是 JSON 对象"},
                             status=400)
+            return
+        if plugin_route is not None:
+            try:
+                workspace = Workspace.open(data_dir)
+                query = parse_qs(parsed.query or "")
+                for key, value in (plugin_route.get("params") or {}).items():
+                    query[key] = [value]
+                self._send_json(plugin_route["handler"](workspace, payload,
+                                                        query))
+            except (ContractError, ValueError, OSError, RuntimeError) as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "request_failed",
+                                           "message": str(exc)}},
+                                status=400)
+            except Exception as exc:  # noqa: BLE001 - 插件异常不拖垮网关
+                self._send_json({"ok": False,
+                                 "error": {"code": "internal_error",
+                                           "message":
+                                               f"{type(exc).__name__}: {exc}"}},
+                                status=500)
+            return
+        if path == LLM_TEST_PATH:
+            data_dir = getattr(self.server, "data_dir", None)
+            override = payload.get("llm")
+            if data_dir is None:
+                config = override if isinstance(override, dict) else {}
+            else:
+                existing = load_llm_config(data_dir)
+                config = with_kept_api_key(override, existing) \
+                    if isinstance(override, dict) else existing
+            result = test_llm(config)
+            self._send_json(result)
+            return
+        if path == LLM_CONFIG_PATH:
+            data_dir = getattr(self.server, "data_dir", None)
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "config_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            raw = payload.get("llm") if isinstance(payload.get("llm"), dict) \
+                else payload
+            saved = save_llm_config(data_dir, raw)
+            self._send_json({"ok": True, "llm": mask_llm_config(saved),
+                             "enabled": bool(saved.get("enabled"))})
             return
         if path == STUDIO_PATH:
             result = open_studio()

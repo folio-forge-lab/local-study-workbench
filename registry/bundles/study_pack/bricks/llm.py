@@ -8,24 +8,22 @@ workspace.json 的配置约定（可选）::
 
     "llm": {
       "enabled": true,
-      "command": ["my-llm-cli", "--model", "demo"],
-      "timeout": 60
+      "mode": "cli",
+      "cli": {"command": ["my-llm-cli", "--model", "demo"], "timeout": 60}
     }
 
-``command`` 为标准输入 -> 标准输出的任意可执行命令；本仓库不内置任何
-供应商 SDK，也不会自动联网。
+``command`` 为标准输入 -> 标准输出的任意可执行命令；旧的顶层
+``command``/``timeout`` 写法继续兼容。本仓库不内置任何供应商 SDK，
+也不会自动联网。
 """
 from __future__ import annotations
 
 import json
 import re
-import shlex
-import subprocess
 import unicodedata
-from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
-from src.common.textio import decode_bytes, utf8_child_env
+from src.common.llm import CliChatLLM, LLMClient, client_for
 from .mastery import normalize_rating
 
 SYSTEM_PROMPT = (
@@ -34,47 +32,19 @@ SYSTEM_PROMPT = (
     "\"missing\":[\"遗漏要点\"]}，不要输出其他文字。")
 
 
-class LLMClient(Protocol):
-    def complete(self, prompt: str, *, system: str = "") -> str: ...
-
-
-class CommandLLM:
+class CommandLLM(CliChatLLM):
     """标准回调接口的命令行实现：stdin -> stdout。"""
 
     def __init__(self, command: list[str], timeout: float = 60.0) -> None:
         if not command:
             raise ValueError("LLM command 不能为空。")
-        self.command = [str(item) for item in command]
-        self.timeout = max(1.0, float(timeout))
-
-    def complete(self, prompt: str, *, system: str = "") -> str:
-        payload = (system + "\n\n" + prompt) if system else prompt
-        completed = subprocess.run(
-            self.command, input=payload.encode("utf-8"),
-            capture_output=True, timeout=self.timeout,
-            env=utf8_child_env())
-        if completed.returncode != 0:
-            raise RuntimeError(
-                f"LLM 命令返回码 {completed.returncode}："
-                f"{decode_bytes(completed.stderr).strip()[:200]}")
-        return decode_bytes(completed.stdout)
+        super().__init__({"cli": {"command": [str(item) for item in command],
+                                  "timeout": max(1.0, float(timeout))}})
 
 
-def resolve_llm(workspace: Any) -> LLMClient | None:
+def resolve_llm(workspace: Any) -> Any:
     """按 workspace.json 的 llm 配置解析回调；未启用返回 None。"""
-    config = getattr(workspace, "workspace", None)
-    llm_cfg = config.get("llm") if isinstance(config, dict) else None
-    if not isinstance(llm_cfg, dict) or not llm_cfg.get("enabled"):
-        return None
-    command = llm_cfg.get("command")
-    if isinstance(command, str):
-        command = shlex.split(command)
-    if not isinstance(command, list) or not command:
-        return None
-    try:
-        return CommandLLM(command, timeout=llm_cfg.get("timeout") or 60)
-    except (TypeError, ValueError):
-        return None
+    return client_for(workspace)
 
 
 def _norm(text: Any) -> str:

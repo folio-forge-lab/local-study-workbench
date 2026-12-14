@@ -38,6 +38,7 @@ from .loader import (
     discover,
     load_module,
     plugins_root,
+    resolve_extra_plugin_dirs,
 )
 from .manager import restore_official_bundle
 
@@ -155,11 +156,15 @@ class PluginRegistry:
         self.root = Path(workspace_root).expanduser().resolve()
         self.plugins_dir = (Path(plugins_dir).expanduser().resolve()
                             if plugins_dir else plugins_root())
+        self.extra_dirs = resolve_extra_plugin_dirs(self.root)
         self.errors: dict[str, str] = {}
-        self.manifests: dict[str, PluginManifest] = discover(
-            self.plugins_dir, self.errors)
+        self.manifests: dict[str, PluginManifest] = self._discover()
         self._modules: dict[str, Any] = {}
         self.state, self.auto_enabled = self._load_state()
+
+    def _discover(self) -> dict[str, PluginManifest]:
+        return discover(self.plugins_dir, self.errors,
+                        extra_dirs=self.extra_dirs)
 
     # ------------------------------------------------------------ 状态 ----
     def state_path(self) -> Path:
@@ -170,7 +175,7 @@ class PluginRegistry:
         hits = learning_data_hits(self.root)
         if hits and STUDY_PLUGIN_ID not in self.manifests:
             if restore_official_bundle(STUDY_PLUGIN_ID, self.plugins_dir):
-                self.manifests = discover(self.plugins_dir, self.errors)
+                self.manifests = self._discover()
         state: dict[str, dict[str, Any]] = {}
         auto: list[str] = []
         stamp = _stamp()
@@ -203,7 +208,7 @@ class PluginRegistry:
                     if restore_official_bundle(plugin_id, self.plugins_dir):
                         restored = True
             if restored:
-                self.manifests = discover(self.plugins_dir, self.errors)
+                self.manifests = self._discover()
             meta = payload.get("meta")
             meta = dict(meta) if isinstance(meta, dict) else {}
             state: dict[str, dict[str, Any]] = {}

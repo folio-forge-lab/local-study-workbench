@@ -116,6 +116,9 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
    默认全不勾选；勾选后点「下载并启用所选模块」，或选择「暂不下载，进入纯净底座」。
    之后可在「插件中心 → 插件市场」随时安装、启停或卸载。
    命令行等价物：`python tools/setup.py --data-dir ./my-workbench`。
+   同一个向导还会询问「是否启用自然语言 AI 助手」，三选一：暂不启用（零依赖纯指令）/
+   接入 HTTP API（云端兼容接口或本地 Ollama）/ 接入本机 CLI 命令；填完参数可先
+   「测试连接」再保存，之后也能在右上角「设置 → AI 助手」里随时修改。
 4. **唤醒 Note Studio（可选）**：在空间卡片或「插件中心」点 Note Studio。
    首次使用需另行安装 `local-study-core`；服务默认在本机 8768 端口启动，
    生成完成后可以把讲义推回当前空间。没安装时界面会给出安装提示，不影响主工作台。
@@ -192,7 +195,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 周期课表 | 学期分桶的每周固定课程、教学周 / 日期展开、RRULE 与 JSON / ICS 导入，今日课表高亮 | `src/common/timetable.py` |
 | 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针 + 外部连接器 TTL 探针，心跳与指标聚合 | `src/plugins/health.py` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
-| 指令网关 | 斜杠指令 + 自然语言确认状态机、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
+| 指令网关 | 斜杠指令 + 多轮对话 Agent（chat / tool / confirm）、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
 | 隐私门禁 | 提交前 / CI 强制扫描，命中只输出打码片段 | `tools/check_privacy.py` |
 
@@ -302,6 +305,18 @@ python tools/plugin_manager.py uninstall habit_pulse --data-dir ./my-workbench
 `install-dir` 用于本地开发目录挂载。两者都会先校验 `plugin.json`、拦截路径穿越，
 并执行 `host_api` 主 / 次版本兼容检查，通过后才原子移入 `plugins/<id>/`。
 
+如果想把**本机私有插件**放在工作区里（不进入公开仓库），可在
+`workspace.json` 声明：
+
+```json
+"plugins": { "extra_dirs": ["private_plugins"] }
+```
+
+附加目录解析为工作区内的相对路径（绝对路径与 `..` 越界一律忽略），
+与主 `plugins/` 目录合并；同 id 时主目录优先。私有插件同样支持
+`gateway_commands`（可标 `"write": false` 表示只读工具），会出现在
+`GET /api/bot/commands` 与 Agent 工具清单里。
+
 Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用）：
 
 | 方法 | 路径 | 用途 |
@@ -322,6 +337,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/notes/pin` | 课程 / 讲次 / 合订本 / 速查表置顶 |
 | POST | `/api/v1/affairs/parse` | 整段通知 / 口语指令智能解析（300 秒有效） |
 | POST | `/api/v1/affairs/confirm` | 核对通过后写入 DDL |
+| POST | `/api/ddl/submit` | DDL 卡片「投递附件」：把 `course_id`、`ddl_id`、`title` 与 Base64 附件转发到 `workspace.json.ddl.submit_webhook`（只允许本机回环地址；未配置时界面不显示按钮） |
+| POST | `/api/llm/test` | LLM 连通性测试（可带临时配置覆盖）；Web 与网关同路径 |
+| GET / POST | `/api/llm/config` | 读取 / 保存 `workspace.json.llm`，读取时密钥打码 |
 
 安全与隔离边界：
 
@@ -509,13 +527,31 @@ curl -s http://localhost:8766/api/bot/command \
 ```
 
 - 响应中的 `message` 可直接转发到任意 IM；`result` 为结构化数据；
-- 基础模式支持 `/status`、`/today`、`/ddl`、`/help`；
+- 基础模式支持 `/status`、`/today`、`/ddl`、`/reset`、`/help`；
   启用 Study Pack 后追加 `/brick`、`/mock`（含 OJ 与渐进提示）；
   启用 Habit Pulse 后追加 `/habit`（列表 / 新建 / 打卡 / 周统计）；
   启用 Quick Inbox 后追加 `/clip <内容或链接>` 与 `/clips`；
-- 配置 `workspace.json.llm` 后支持自然语言；写操作会进入 60 秒二次确认
-  （`state/pending_actions.json`），回复「确认 / 取消」完成多轮交互；
-- 未配置 LLM 时，非斜杠输入返回斜杠指令引导，绝不阻断主流程。
+- 配置 `workspace.json.llm.enabled=true` 后进入 **多轮对话 Agent 模式**：
+  - 请求体可带 `session`（缺省 `default`），网关按会话保留最近 12 轮、
+    30 分钟无交互自动过期，`/reset` 清空上下文；
+  - 模型按 `{"mode":"chat"}` / `{"mode":"tool"}` / `{"mode":"confirm"}`
+    三路输出：闲聊直接回复；只读工具（状态 / DDL / 砖块 / 校历 /
+    快捷视图 / 只读插件指令）执行后由模型总结成人话；写入类操作
+    （DDL 增删改、砖块标记、通知、发邮件等插件写指令）先生成自然确认摘要，
+    60 秒内回复「确认 / 发吧 / 行」执行，「取消」放弃
+    （`state/pending_actions.json`，`llm.confirm_writes=false` 可关闭二次确认）；
+  - `tool` 结果里的教学周 / 校历来自 info_feed 插件，空教室与场所负载来自
+    其快捷视图（`classroom`、`canteen`），无需额外配置；
+- LLM 双模式与向后兼容：`llm.mode=http` 走标准 OpenAI 兼容
+  `POST {base_url}/chat/completions`（云端 API 或本地 Ollama 均可）；
+  `llm.mode=cli` 把完整提示词经 stdin 交给任意命令，或在命令模板里写
+  `{prompt}` 占位符；源码不写死任何具体 CLI 工具名。旧版
+  `{enabled, command, timeout}` 会自动迁移到 `cli` 模式，缺失字段回填默认值；
+- 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
+  可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
+  读取 / 保存配置（回显时 API Key 打码）；
+- 未配置 LLM 时，非斜杠输入返回斜杠指令引导并在帮助里提示启用入口，
+  绝不阻断主流程。
 
 ## 标准导入接口（笔记 / 知识砖 / 题库 / 空间元数据）
 
@@ -670,7 +706,7 @@ GitHub / ZIP / 本地目录安装、路径穿越拦截、故障插件熔断隔�
 | 合订本 / 精选汇编 | `pypdf`、`reportlab`（`python -m pip install -r requirements.txt`） | 上传 / 装订 / 智能汇编入口提示安装依赖，阅读与其余功能不受影响 |
 | 简报 HTML 富文本 | `markdown` | 输出转义 `<pre>` 预览 |
 | 图片错题 OCR | `rapidocr_onnxruntime` | 提示手动输入题干 |
-| 自然语言指令 / 费曼批改 | 任意标准输入输出 CLI（`workspace.json.llm`） | 返回斜杠指令引导 / 本地规则自检 |
+| 自然语言助手 / 费曼批改 | 任意 OpenAI 兼容 HTTP 服务或标准输入输出 CLI（`workspace.json.llm`，http / cli 双模式） | 返回斜杠指令引导 / 本地规则自检 |
 | 视觉转写 | 任意图片转写命令（`workspace.json.vision`） | 回退 OCR 或手动文本 |
 
 ## 资产与许可

@@ -15,6 +15,13 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from ..common.atomic import atomic_write_text
+from ..common.llm import (
+    load_llm_config,
+    mask_llm_config,
+    save_llm_config,
+    test_llm,
+    with_kept_api_key,
+)
 from ..common.net import is_local_host
 from ..common.studio import open_studio, probe_studio, studio_url
 from ..common.timetable import (
@@ -222,9 +229,14 @@ class WebHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             registry = self._registry()
             workspace = Workspace.open(self.server.data_dir)
+            llm = load_llm_config(workspace)
             self._json({"ok": True, "service": "folioforge-web",
                         "require_token": self.server.require_token,
                         "tabs": 3 + len(registry.nav_tabs()),
+                        "llm_enabled": bool(llm.get("enabled")),
+                        "llm_mode": llm.get("mode") or "",
+                        "ddl_submit": data.submit_webhook_configured(
+                            workspace.root),
                         "semester": {
                             "id": workspace.semester_id,
                             "active": workspace.active_semester,
@@ -235,6 +247,12 @@ class WebHandler(BaseHTTPRequestHandler):
                                         for manifest in
                                         registry.enabled_manifests()],
                         }})
+            return
+        if path == "/api/llm/config":
+            workspace = Workspace.open(self.server.data_dir)
+            config = load_llm_config(workspace)
+            self._json({"ok": True, "llm": mask_llm_config(config),
+                        "enabled": bool(config.get("enabled"))})
             return
         query = parse_qs(parsed.query or "")
         if path == "/api/semesters":
@@ -469,6 +487,8 @@ class WebHandler(BaseHTTPRequestHandler):
             if route is not None and route.get("binary"):
                 binary_route = route
         limit = MAX_BINARY_BYTES if binary_route is not None else MAX_BODY_BYTES
+        if parsed.path == "/api/ddl/submit":
+            limit = 36 * 1024 * 1024
         if size <= 0 or size > limit:
             self._json({"ok": False, "error": "请求体为空或过大"}, status=400)
             return
@@ -628,6 +648,20 @@ class WebHandler(BaseHTTPRequestHandler):
             elif path == "/api/v1/setup/complete":
                 self._json(plugin_api.setup_complete_payload(
                     payload, self.server.data_dir, self.server.plugins_dir))
+            elif path == "/api/llm/test":
+                override = payload.get("llm")
+                existing = load_llm_config(workspace)
+                config = with_kept_api_key(override, existing) \
+                    if isinstance(override, dict) else existing
+                self._json(test_llm(config))
+            elif path == "/api/llm/config":
+                raw = payload.get("llm") if isinstance(payload.get("llm"),
+                                                       dict) else payload
+                saved = save_llm_config(workspace.root, raw)
+                self._json({"ok": True, "llm": mask_llm_config(saved),
+                            "enabled": bool(saved.get("enabled"))})
+            elif path == "/api/ddl/submit":
+                self._json(data.submit_ddl_attachment(workspace, payload))
             elif path == "/api/chat":
                 self._json(data.chat(workspace,
                                      str(payload.get("message") or "")))

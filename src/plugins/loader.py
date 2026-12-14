@@ -298,30 +298,73 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
 
 
 def discover(plugins_dir: str | Path | None = None,
-             errors: dict[str, str] | None = None
+             errors: dict[str, str] | None = None,
+             extra_dirs: list[str | Path] | None = None
              ) -> dict[str, PluginManifest]:
     """扫描 ``plugins/<plugin_id>/plugin.json``，按 id 排序返回清单。
 
-    单个插件的清单错误只记录到 ``errors``（按目录名），不影响其它插件与宿主。
+    ``extra_dirs`` 是工作区 ``workspace.json.plugins.extra_dirs`` 声明的附加
+    目录（用于本机私有插件）；同 id 时主目录优先。单个插件的清单错误只记录到
+    ``errors``（按目录名），不影响其它插件与宿主。
     """
-    root = Path(plugins_dir) if plugins_dir else plugins_root()
+    roots = [Path(plugins_dir) if plugins_dir else plugins_root()]
+    for item in extra_dirs or []:
+        path = Path(item)
+        if path not in roots:
+            roots.append(path)
     manifests: dict[str, PluginManifest] = {}
-    if not root.is_dir():
-        return manifests
-    for child in sorted(root.iterdir()):
-        if not child.is_dir() or child.name.startswith((".", "_")):
+    for root in roots:
+        if not root.is_dir():
             continue
-        manifest_path = child / "plugin.json"
-        if not manifest_path.is_file():
-            continue
-        try:
-            manifest = load_manifest(manifest_path)
-        except PluginError as exc:
-            if errors is not None:
-                errors[child.name] = str(exc)
-            continue
-        manifests[manifest.plugin_id] = manifest
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.name.startswith((".", "_")):
+                continue
+            manifest_path = child / "plugin.json"
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = load_manifest(manifest_path)
+            except PluginError as exc:
+                if errors is not None:
+                    errors[child.name] = str(exc)
+                continue
+            manifests.setdefault(manifest.plugin_id, manifest)
     return manifests
+
+
+def resolve_extra_plugin_dirs(workspace_root: str | Path) -> list[Path]:
+    """读取 ``workspace.json.plugins.extra_dirs``（仅工作区内相对路径）。
+
+    绝对路径、``..`` 越界与不存在的目录一律跳过，避免把工作台变成
+    任意目录代码加载器。
+    """
+    import json
+    root = Path(workspace_root).expanduser().resolve()
+    try:
+        payload = json.loads((root / "workspace.json").read_text(
+            encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    plugins = payload.get("plugins") if isinstance(payload, dict) else None
+    raw = plugins.get("extra_dirs") if isinstance(plugins, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[Path] = []
+    for item in raw[:8]:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        candidate = Path(text)
+        if candidate.is_absolute():
+            continue
+        resolved = (root / candidate).resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        if resolved.is_dir() and resolved not in out:
+            out.append(resolved)
+    return out
 
 
 _MODULE_CACHE: dict[str, Any] = {}

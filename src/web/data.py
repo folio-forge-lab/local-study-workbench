@@ -6,8 +6,14 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import os
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +22,7 @@ from urllib.parse import quote
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
 from ..common import semesters as semester_registry
+from ..common.net import is_local_host
 from ..common.workspace import (
     Workspace,
     resolve_source_root,
@@ -1042,13 +1049,133 @@ def append_chat(root: Path, user: str, assistant: str,
         })
 
 
+def _gateway_base() -> str:
+    return (os.environ.get("STUDY_GATEWAY_URL") or "http://localhost:8766").rstrip("/")
+
+
+def _gateway_token(root: Path) -> str:
+    path = root / "state" / "gateway_token.txt"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if token:
+        return token
+    try:
+        payload = json.loads((root / "workspace.json").read_text(
+            encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    gateway = payload.get("gateway") if isinstance(payload, dict) else None
+    return str((gateway or {}).get("token") or "").strip() \
+        if isinstance(gateway, dict) else ""
+
+
+def _post_json(url: str, payload: dict[str, Any], *, token: str = "",
+               timeout: float = 75.0) -> dict[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+        headers["X-Gateway-Token"] = token
+    request = urllib.request.Request(url, data=body, headers=headers,
+                                     method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        raw = resp.read()
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise WebError("远端接口返回格式异常。")
+    return data
+
+
 def chat(workspace: Workspace, message: str) -> dict[str, Any]:
+    """网页助手：优先复用 8766 网关的多轮会话，网关离线时回退本地路由。"""
     text = str(message or "").strip()
     if not text:
         raise WebError("消息不能为空。")
-    from ..gateway.router import CommandRouter
-    response = CommandRouter(workspace).handle({"text": text})
+    response: dict[str, Any] | None = None
+    try:
+        remote = _post_json(
+            _gateway_base() + "/api/bot/command",
+            {"text": text, "session": "web"},
+            token=_gateway_token(workspace.root))
+        if isinstance(remote, dict):
+            response = remote
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+            OSError, json.JSONDecodeError, WebError):
+        response = None
+    if response is None:
+        from ..gateway.router import CommandRouter
+        response = CommandRouter(workspace).handle(
+            {"text": text, "session": "web"})
     reply = str(response.get("message") or "（无回复）")
     append_chat(workspace.root, text, reply)
     return {"ok": True, "reply": reply, "response": response,
+            "confirm": response.get("confirm"),
+            "session": response.get("session") or "web",
             "history": load_chat(workspace.root)[-20:]}
+
+
+def submit_webhook(root: Path) -> str:
+    """读取 ``workspace.json.ddl.submit_webhook``（可选外部投递地址）。"""
+    try:
+        payload = json.loads((root / "workspace.json").read_text(
+            encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    ddl = payload.get("ddl") if isinstance(payload.get("ddl"), dict) else {}
+    url = str((ddl or {}).get("submit_webhook") or "").strip()
+    if not url:
+        url = str(payload.get("submit_webhook") or "").strip()
+    return url
+
+
+def submit_webhook_configured(root: Path) -> bool:
+    return bool(submit_webhook(root))
+
+
+def submit_ddl_attachment(workspace: Workspace, payload: dict[str, Any]) -> dict[str, Any]:
+    """把 DDL 附件 POST 给本地投递钩子；只允许本机地址。"""
+    webhook = submit_webhook(workspace.root)
+    if not webhook:
+        raise WebError("未配置 DDL 外部投递钩子（workspace.json.ddl.submit_webhook）。")
+    parsed = urllib.parse.urlsplit(webhook)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname \
+            or not is_local_host(parsed.hostname):
+        raise WebError("投递钩子只允许本机回环地址。")
+    ddl_id = payload.get("ddl_id")
+    title = str(payload.get("title") or "").strip()
+    course_id = str(payload.get("course_id") or "").strip()
+    name = str(payload.get("filename") or "attachment").strip()[:200]
+    data_b64 = str(payload.get("filedata_b64") or "").strip()
+    if not data_b64:
+        raise WebError("缺少附件内容。")
+    try:
+        raw = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise WebError("附件不是合法的 Base64。") from exc
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise WebError("附件大小需在 25MB 以内。")
+    body = {
+        "course_id": course_id,
+        "ddl_id": ddl_id,
+        "title": title,
+        "filename": os.path.basename(name) or "attachment",
+        "filedata_b64": base64.b64encode(raw).decode("ascii"),
+        "submitted_at": datetime.now().astimezone().isoformat(
+            timespec="seconds"),
+    }
+    try:
+        remote = _post_json(webhook, body,
+                            token=_gateway_token(workspace.root),
+                            timeout=90.0)
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+            OSError, json.JSONDecodeError) as exc:
+        raise WebError(f"投递钩子调用失败：{exc}") from exc
+    if not remote.get("ok"):
+        error = remote.get("error") or remote.get("message") or "未知错误"
+        raise WebError(f"投递失败：{error}")
+    return {"ok": True, "reply": str(remote.get("message") or "已投递。"),
+            "remote": remote.get("result") or {}}

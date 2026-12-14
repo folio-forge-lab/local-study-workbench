@@ -283,7 +283,18 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   white-space:pre-wrap;word-break:break-word;font-size:13px}
 .bubble.user{margin-left:auto;background:var(--blue-soft)}
 .bubble.assistant{background:var(--soft)}
-#chat-form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.bubble .bubble-actions{display:flex;gap:6px;margin-top:8px}
+.bubble .bubble-actions .btn{font-size:11.5px}
+.llm-form{display:flex;flex-direction:column;gap:9px;margin-top:14px;padding:12px;
+  border:1px solid var(--line);border-radius:12px;background:#fbfcff}
+.llm-form label{font-size:12.5px;display:flex;align-items:center;gap:7px}
+.llm-form label.block{display:block}
+.llm-form input[type=text],.llm-form input[type=password],.llm-form input[type=number],
+.llm-form select{width:100%;border:1px solid var(--line-2);border-radius:8px;padding:7px 9px;
+  font-size:12.5px;background:#fff}
+.llm-form .llm-fields{display:flex;flex-direction:column;gap:7px;margin:2px 0 4px 24px}
+.llm-form .llm-fields[hidden]{display:none}
+.llm-form .llm-result{font-size:11.5px;color:var(--muted)}
 #chat-form textarea{min-height:44px;flex:1}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#111827;
   color:#fff;border-radius:9px;padding:8px 15px;font-size:12.5px;opacity:0;
@@ -906,6 +917,7 @@ body.nt-fs-open{overflow:hidden}
     <button class="svc" id="service-status" title="点击查看系统健康监控"><i></i><span id="service-status-text">本地</span></button>
     <button class="btn ghost small" id="global-search">搜索</button>
     <button class="btn ghost small" id="plugin-center">插件中心</button>
+    <button class="btn ghost small" id="settings-toggle">设置</button>
     <button class="btn ghost small" id="chat-toggle">助手</button>
   </div>
 </header>
@@ -1099,11 +1111,11 @@ body.nt-fs-open{overflow:hidden}
 </aside>
 
 <aside id="chat-panel">
-  <header><b>隔离问答</b><span class="spacer"></span>
+  <header><b>AI 助手</b><span class="spacer"></span>
     <button class="btn ghost small" id="chat-close">关闭</button></header>
   <div id="chat-log"></div>
   <form id="chat-form">
-    <textarea id="chat-input" placeholder="输入问题或 /help（历史独立保存）"></textarea>
+    <textarea id="chat-input" placeholder="直接聊天、问答或 /help；多轮上下文自动保留"></textarea>
     <button class="btn primary" type="submit">发送</button>
   </form>
 </aside>
@@ -1147,6 +1159,7 @@ let ONBOARDING_ACTIVE = false;
 let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
 let SEMESTER = {active: "", current: "", list: []};
 let HEALTH = null;
+let DDL_SUBMIT_ENABLED = false;
 let PARSE_TIMER = null;
 let AFFAIRS_VIEW = "list";
 let AFFAIRS_FILTER = {status: "pending", course: ""};
@@ -1179,7 +1192,7 @@ async function api(path, options){
   options = options || {};
   const method = String(options.method || "GET").toUpperCase();
   if(READ_ONLY() && method === "POST" &&
-     !/^\/api\/v1\/affairs\/parse/.test(path)){
+     !/^\/api\/(v1\/affairs\/parse|llm\/)/.test(path)){
     throw new Error("历史学期为只读视图：请先从顶栏切回当前活跃学期再写入。");
   }
   const res = await fetch(semesterized(path),
@@ -1989,6 +2002,152 @@ async function loadCatalog(){
   const data = await api("/api/v1/plugins/catalog");
   return data.catalog || {plugins: []};
 }
+
+/* ---------- AI 助手配置表单（首启向导 / 全局设置共用） ---------- */
+const LLM_MODE_TIPS = {
+  off:"零依赖纯斜杠指令模式；随时可在「设置」里再启用。",
+  http:"标准 OpenAI 兼容 /chat/completions；本地 Ollama 填 http://localhost:11434/v1。",
+  cli:"任意可执行命令：完整提示词走 stdin，或在命令里写 {prompt} 占位符。"
+};
+function splitLlmCommand(text){
+  const out=[]; let cur=""; let quote="";
+  for(const ch of String(text||"")){
+    if(quote){ if(ch===quote){ quote=""; } else { cur+=ch; } }
+    else if(ch==='"'||ch==="'"){ quote=ch; }
+    else if(/\s/.test(ch)){ if(cur){ out.push(cur); cur=""; } }
+    else cur+=ch;
+  }
+  if(cur) out.push(cur);
+  return out;
+}
+function llmFormHtml(prefix, cfg){
+  cfg = cfg || {};
+  const http = cfg.http || {};
+  const cli = cfg.cli || {};
+  const current = cfg.enabled ? (cfg.mode || "http") : "off";
+  const shownMode = current === "off" ? (cfg.mode || "http") : current;
+  const command = Array.isArray(cli.command) ? cli.command.join(" ") : (cli.command || "");
+  const hasKey = Boolean(http.has_api_key);
+  const radio = (value,label,tip)=>`
+    <label class="block"><input type="radio" name="${prefix}-llm-mode" value="${value}"
+      ${current===value?"checked":""}> <b>${esc(label)}</b>
+      <span class="meta" style="margin-left:6px">${esc(tip)}</span></label>`;
+  return `<div class="llm-form" id="${prefix}-llm-form" data-mode="${esc(shownMode)}"
+      data-has-key="${hasKey?"1":"0"}">
+    <div><b>自然语言 AI 助手</b><span class="meta" style="margin-left:8px">
+      选好后可先测试连通性，再保存。</span></div>
+    ${radio("off","1. 暂不启用","零依赖纯指令 / 极简笔记管理模式（默认）")}
+    ${radio("http","2. 接入 HTTP API","云端兼容接口或本地 Ollama")}
+    <div class="llm-fields" data-llm-fields="http" ${shownMode==="http"?"":"hidden"}>
+      <input type="text" data-llm="base_url" value="${esc(http.base_url||"")}"
+        placeholder="Base URL，如 https://api.example.com/v1 或 http://localhost:11434/v1">
+      <input type="password" data-llm="api_key" value=""
+        placeholder="${hasKey?"已配置密钥，留空表示保持不变":"API Key（本地 Ollama 可留空）"}">
+      <input type="text" data-llm="model" value="${esc(http.model||"")}"
+        placeholder="模型名，如 gpt-4o-mini / qwen2.5 / llama3.1">
+    </div>
+    ${radio("cli","3. 接入本机 CLI 命令","读取本机 CLI 的标准输出")}
+    <div class="llm-fields" data-llm-fields="cli" ${shownMode==="cli"?"":"hidden"}>
+      <input type="text" data-llm="command" value="${esc(command)}"
+        placeholder="命令模板，如 my-llm-cli --model demo（可写 {prompt} 占位符）">
+      <input type="number" data-llm="timeout" value="${esc(cli.timeout||60)}"
+        placeholder="超时秒数（默认 60）">
+    </div>
+    <input type="text" data-llm="persona" value="${esc(cfg.persona||"")}"
+      placeholder="助手说话风格（可选），如：简洁直接，像靠谱的同学">
+    <label class="meta"><input type="checkbox" data-llm="confirm_writes"
+      ${cfg.confirm_writes===false?"":"checked"}> 高危写入需要二次确认（默认开启）</label>
+    <div class="actions"><button class="btn small" type="button" data-llm-test="${prefix}">
+      测试连接</button><span class="llm-result" data-llm-result="${prefix}"></span></div>
+  </div>`;
+}
+function bindLlmForm(prefix){
+  const box = document.getElementById(prefix+"-llm-form");
+  if(!box) return;
+  const sync = ()=>{
+    const mode = (box.querySelector(`input[name="${prefix}-llm-mode"]:checked`)||{}).value || "off";
+    if(mode !== "off") box.dataset.mode = mode;
+    box.querySelectorAll("[data-llm-fields]").forEach(field=>{
+      field.hidden = field.getAttribute("data-llm-fields") !== mode;
+    });
+  };
+  box.querySelectorAll(`input[name="${prefix}-llm-mode"]`).forEach(radio=>{
+    radio.onchange = sync;
+  });
+  const testBtn = box.querySelector(`[data-llm-test="${prefix}"]`);
+  if(testBtn) testBtn.onclick = ()=>testLlmForm(prefix);
+  sync();
+}
+function readLlmForm(prefix){
+  const box = document.getElementById(prefix+"-llm-form");
+  if(!box) return null;
+  const mode = (box.querySelector(`input[name="${prefix}-llm-mode"]:checked`)||{}).value || "off";
+  const value = key=>{
+    const node = box.querySelector(`[data-llm="${key}"]`);
+    return node ? String(node.value||"").trim() : "";
+  };
+  const keyField = value("api_key");
+  const cfg = {
+    enabled: mode !== "off",
+    mode: mode === "off" ? (box.dataset.mode || "cli") : mode,
+    persona: value("persona"),
+    confirm_writes: Boolean(box.querySelector('[data-llm="confirm_writes"]').checked),
+    http: {
+      base_url: value("base_url"),
+      api_key: keyField,
+      keep_api_key: !keyField && box.dataset.hasKey === "1",
+      model: value("model")
+    },
+    cli: {
+      command: splitLlmCommand(value("command")),
+      timeout: Number(value("timeout")) || 60
+    }
+  };
+  return cfg;
+}
+async function testLlmForm(prefix){
+  const box = document.getElementById(prefix+"-llm-form");
+  const result = box && box.querySelector(`[data-llm-result="${prefix}"]`);
+  const cfg = readLlmForm(prefix);
+  if(!box || !cfg) return;
+  if(result){ result.textContent = "正在测试…"; result.style.color = "var(--muted)"; }
+  try{
+    const data = await api("/api/llm/test",{method:"POST",
+      body:JSON.stringify({llm:cfg})});
+    if(result){
+      result.textContent = data.ok
+        ? `连接成功（${data.mode} · ${data.elapsed_ms}ms）：${String(data.reply||"").slice(0,60)}`
+        : `连接失败：${data.error || "未知错误"}`;
+      result.style.color = data.ok ? "var(--green)" : "var(--red)";
+    }
+  }catch(err){
+    if(result){ result.textContent = "连接失败：" + err.message; result.style.color = "var(--red)"; }
+  }
+}
+async function saveLlmForm(prefix){
+  const cfg = readLlmForm(prefix);
+  if(!cfg) return null;
+  return api("/api/llm/config",{method:"POST",body:JSON.stringify({llm:cfg})});
+}
+$("#settings-toggle").onclick = async ()=>{
+  let payload = {llm:{}};
+  try{ payload = await api("/api/llm/config"); }catch(err){ /* 配置读取失败时用空表单 */ }
+  showModal("设置 · AI 助手", `
+    <p class="sub">自然语言助手直接复用 8766 网关的多轮对话与确认机制；不启用时保持零依赖纯指令模式。</p>
+    ${llmFormHtml("settings", payload.llm || {})}
+    <div class="actions" style="margin-top:12px">
+      <button class="btn primary" id="settings-llm-save">保存设置</button>
+      <span class="meta">保存后即时生效，无需重启网关。</span>
+    </div>`);
+  bindLlmForm("settings");
+  $("#settings-llm-save").onclick = async ()=>{
+    try{
+      await saveLlmForm("settings");
+      toast("AI 助手设置已保存");
+      closeModal();
+    }catch(err){ toast(err.message); }
+  };
+};
 async function maybeShowSetupWizard(){
   let status;
   try{ status = await api("/api/v1/setup/status"); }
@@ -2010,6 +2169,7 @@ function showSetupWizard(entries){
     <div class="setup-kicker">首次启动 · 按需下载</div>
     <h2>选择你的工作台模块</h2>
     <p class="sub">所有模块都按需下载到本机，默认全不勾选；之后随时可以在「插件中心」安装、启用或卸载。社区插件不保证适配性与安全性。</p>
+    ${llmFormHtml("setup", {})}
     <div class="setup-grid">
       ${entries.map(entry=>`
         <label class="setup-card" data-setup-card="${esc(entry.id)}">
@@ -2029,6 +2189,7 @@ function showSetupWizard(entries){
     </div>
   </div>`;
   document.body.appendChild(mask);
+  bindLlmForm("setup");
   mask.querySelectorAll("input[type=checkbox]").forEach(box=>{
     box.onchange = ()=>{
       const card = box.closest(".setup-card");
@@ -2037,6 +2198,8 @@ function showSetupWizard(entries){
   });
   mask.querySelector("#setup-skip").onclick = async ()=>{
     try{
+      try{ await saveLlmForm("setup"); }
+      catch(llmErr){ toast("AI 助手配置未保存：" + llmErr.message); }
       await api("/api/v1/setup/complete",
         {method:"POST", body:JSON.stringify({skipped:true})});
       toast("已进入纯净底座；随时可以在「插件中心」安装模块");
@@ -2050,6 +2213,8 @@ function showSetupWizard(entries){
     if(!ids.length){ toast("请先勾选要安装的模块，或选择纯净底座"); return; }
     btn.disabled = true; btn.textContent = "正在下载并启用…";
     try{
+      try{ await saveLlmForm("setup"); }
+      catch(llmErr){ toast("AI 助手配置未保存：" + llmErr.message); }
       const result = await api("/api/v1/plugins/install",
         {method:"POST", body:JSON.stringify({ids})});
       const failed = (result.results||[]).filter(item=>!item.ok);
@@ -2981,9 +3146,13 @@ function renderDdl(d, tone){
       ${(d.sources||[]).length?`<div class="meta">来源：${d.sources.map(s=>esc(s)).join(" · ")}</div>`:""}
       ${link}
       ${attach}
-      ${d.status==="pending"
-        ? `<div class="actions"><button class="btn primary small" data-complete="${d.id}">标记完成</button></div>`
-        : `<div class="actions"><button class="btn small" data-reopen="${d.id}">恢复未完成</button></div>`}
+      <div class="actions">
+        ${DDL_SUBMIT_ENABLED ? `<button class="btn small" data-ddl-submit="${d.id}"
+          data-course="${esc(d.course||"")}" data-title="${esc(d.title||"")}">投递附件…</button>` : ""}
+        ${d.status==="pending"
+          ? `<button class="btn primary small" data-complete="${d.id}">标记完成</button>`
+          : `<button class="btn small" data-reopen="${d.id}">恢复未完成</button>`}
+      </div>
     </div>
   </details>`;
 }
@@ -3069,10 +3238,49 @@ function renderAffairsList(data){
   }
   markCompleteButtons(box, ()=>loadAffairs());
   markReopenButtons(box, ()=>loadAffairs());
+  box.querySelectorAll("[data-ddl-submit]").forEach(btn=>{
+    btn.onclick = ()=>submitDdlAttachment(btn);
+  });
   box.querySelectorAll("[data-ddl-preview]").forEach(btn=>{
     btn.onclick=()=>openMaterial(findMaterial(btn.dataset.ddlPreview));
   });
   bindEmptyActions(box);
+}
+
+function fileToBase64(file){
+  return new Promise((resolve, reject)=>{
+    const reader = new FileReader();
+    reader.onerror = ()=>reject(new Error("读取文件失败"));
+    reader.onload = ()=>{
+      const text = String(reader.result||"");
+      resolve(text.includes(",") ? text.split(",",2)[1] : text);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function submitDdlAttachment(btn){
+  const ddlId = btn.dataset.ddlSubmit;
+  const title = btn.dataset.title || "";
+  const course = btn.dataset.course || "";
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.onchange = async ()=>{
+    const file = picker.files && picker.files[0];
+    if(!file) return;
+    if(file.size > 25 * 1024 * 1024){ toast("附件需在 25MB 以内"); return; }
+    if(!window.confirm(`确认把《${title || "该待办"}》的附件「${file.name}」投递给外部系统？`)) return;
+    btn.disabled = true; btn.textContent = "投递中…";
+    try{
+      const filedata_b64 = await fileToBase64(file);
+      const data = await api("/api/ddl/submit",{method:"POST",body:JSON.stringify({
+        ddl_id: ddlId, course_id: course, title: title,
+        filename: file.name, filedata_b64: filedata_b64
+      })});
+      toast(data.reply || "已投递");
+    }catch(err){ toast(err.message); }
+    finally{ btn.disabled = false; btn.textContent = "投递附件…"; }
+  };
+  picker.click();
 }
 
 function renderAffairsSideCards(data){
@@ -3638,10 +3846,25 @@ if(healthCard) healthCard.onclick = event=>{
   switchTab("affairs");
 };
 
-/* ---------- 聊天 ---------- */
+/* ---------- 聊天（复用 8766 多轮 Agent） ---------- */
 const chatPanel = $("#chat-panel");
 $("#chat-toggle").onclick = ()=>chatPanel.classList.toggle("open");
 $("#chat-close").onclick = ()=>chatPanel.classList.remove("open");
+function appendChatConfirm(log, confirm){
+  if(!confirm) return;
+  const wrap = document.createElement("div");
+  wrap.className = "bubble assistant";
+  wrap.innerHTML = `<div>${esc(confirm.summary || "高危操作待确认")}</div>
+    <div class="bubble-actions">
+      <button class="btn primary small" data-chat-confirm="1">确认</button>
+      <button class="btn small" data-chat-confirm="0">取消</button>
+    </div>`;
+  wrap.querySelectorAll("[data-chat-confirm]").forEach(btn=>{
+    btn.onclick = ()=>sendChatMessage(btn.dataset.chatConfirm === "1" ? "确认" : "取消");
+  });
+  log.appendChild(wrap);
+  log.scrollTop = log.scrollHeight;
+}
 async function loadChat(){
   try{
     const data = await api("/api/chat");
@@ -3655,16 +3878,35 @@ async function loadChat(){
     log.scrollTop = log.scrollHeight;
   }catch(err){ /* 聊天历史读取失败不打扰主界面 */ }
 }
+async function sendChatMessage(message){
+  const text = String(message||"").trim();
+  if(!text) return;
+  try{
+    const data = await api("/api/chat",{method:"POST",
+      body:JSON.stringify({message:text})});
+    await loadChat();
+    const log = $("#chat-log");
+    if(data.confirm) appendChatConfirm(log, data.confirm);
+    if(data.response && data.response.result && data.response.result.guidance){
+      const tip = document.createElement("div");
+      tip.className = "bubble assistant";
+      tip.innerHTML = `<button class="btn small" data-open-settings="1">去设置里启用 AI 助手</button>`;
+      tip.querySelector("[data-open-settings]").onclick = ()=>{
+        chatPanel.classList.remove("open");
+        $("#settings-toggle").click();
+      };
+      log.appendChild(tip);
+      log.scrollTop = log.scrollHeight;
+    }
+  }catch(err){ toast(err.message); }
+}
 $("#chat-form").onsubmit = async (event)=>{
   event.preventDefault();
   const input = $("#chat-input");
   const message = input.value.trim();
   if(!message) return;
   input.value = "";
-  try{
-    await api("/api/chat",{method:"POST",body:JSON.stringify({message})});
-    loadChat();
-  }catch(err){ toast(err.message); }
+  await sendChatMessage(message);
 };
 
 /* ---------- 插件 JS 接口 ---------- */
@@ -3688,7 +3930,11 @@ window.FolioForge = {
 
 /* ---------- 启动 ---------- */
 async function checkService(){
-  try{ await api("/api/health"); $("#service-status").classList.remove("offline"); }
+  try{
+    const health = await api("/api/health");
+    DDL_SUBMIT_ENABLED = Boolean(health.ddl_submit);
+    $("#service-status").classList.remove("offline");
+  }
   catch(err){ $("#service-status").classList.add("offline"); }
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
@@ -3701,7 +3947,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   }catch(e){ /* 不支持 URLSearchParams 时忽略深链参数 */ }
   try{ await loadSemesters(); }catch(err){ /* 学期注册表不可用时保持默认值 */ }
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
-  checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
+  await checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
   const initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
     switchTab(initial);

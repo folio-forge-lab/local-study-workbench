@@ -1,4 +1,4 @@
-# 数据契约（v2.1）
+# 数据契约（v2.2）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -159,7 +159,9 @@
 | `layout` | str | `"courses/<course_slug>"` | 布局标识，固定值 |
 | `upstream_policy` | str | `"read_only"` | 固定 `read_only`，写入端必须遵守 |
 | `sync_dir` | str | `""` | 可选；成功编译后把最新速查表 PDF 原子复制到该目录（相对工作区根） |
-| `llm` | obj | 关闭 | 可选 LLM 回调：`{enabled, command[], timeout}`；未启用时全部本地规则 |
+| `llm` | obj | 关闭 | 可选 LLM：`{enabled, mode:"http"\|"cli", persona, confirm_writes, history_turns, history_ttl_min, http:{...}, cli:{command[],timeout}}`；旧版 `{enabled,command[],timeout}` 自动迁移到 `cli` 模式（见 6.1.2） |
+| `plugins` | obj | — | 可选：`{extra_dirs:[...]}` 工作区内附加插件目录（相对路径，越界忽略；见 7.1） |
+| `ddl` | obj | — | 可选：`{submit_webhook}` DDL 卡片外部投递钩子（只允许本机回环，见 6.1.3） |
 | `tex` | obj | — | 可选：`{xelatex}` 指定 XeLaTeX 可执行文件路径 |
 | `notifier` | obj | — | 可选：`{default, timeout_sec, channels:{bark,webhook,telegram,smtp}}`（见 4.4） |
 | `calendar` | obj | — | 可选：`{out, sync_path, gist:{enabled,gist_id,filename,api_url}}`（见 4.5） |
@@ -176,7 +178,19 @@
   "layout": "courses/<course_slug>",
   "upstream_policy": "read_only",
   "sync_dir": "",
-  "llm": { "enabled": false, "command": [], "timeout": 60 },
+  "llm": {
+    "enabled": false,
+    "mode": "cli",
+    "persona": "",
+    "confirm_writes": true,
+    "history_turns": 12,
+    "history_ttl_min": 30,
+    "http": {"base_url": "", "api_key": "", "model": "",
+             "temperature": 0.7, "timeout": 60, "headers": {}},
+    "cli": {"command": [], "timeout": 60}
+  },
+  "plugins": { "extra_dirs": [] },
+  "ddl": { "submit_webhook": "" },
   "created_at": "2026-09-01T09:00:00+08:00",
   "updated_at": "2026-09-21T09:00:00+08:00"
 }
@@ -1280,8 +1294,10 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `workspace.json.gateway.token` > `state/gateway_token.txt`；
   配置了 Token 时要求 `Authorization: Bearer <token>`（或 `X-Gateway-Token`），
   否则返回 401；
-- 指令请求体 JSON 上限 64KB；导入接口上限 128MB（PDF 80MB）；
+- 指令请求体 JSON 上限 64KB；导入接口与插件 `api_handlers` 路由上限 128MB；
   `GET /health` 无鉴权返回服务状态与可用接口（含 `commands` 路径）；
+- 插件的 `api_handlers`（GET / POST）在 8766 与 8765 同路径动态注册；
+  POST 插件路由与其它网关 POST 共用 Bearer Token 校验；
 - 响应 `message` 为可直接转发到 IM 的纯文本；`confirm` 在自然语言写操作
   待确认时返回 `{id, summary, expires_at}`。
 
@@ -1314,10 +1330,10 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 - `commands`：仅启用插件的指令平铺列表（`plugins[].enabled=true` 的子集）；
 - 不返回 handler 名等内部实现细节。
 
-请求支持三种形态：
+请求支持三种形态（`session` 可选，缺省 `default`，用于多轮上下文）：
 
 ```json
-{"request_id": "req-1", "text": "/today"}
+{"request_id": "req-1", "text": "/today", "session": "wechat:demo"}
 {"request_id": "req-2", "command": "/ddl list 24h"}
 {"request_id": "req-3", "command": "add_ddl",
  "args": {"course": "calculus-1", "title": "演示任务",
@@ -1335,7 +1351,8 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   "result": { "courses": [] },
   "error": null,
   "warnings": [],
-  "confirm": null
+  "confirm": null,
+  "session": "wechat:demo"
 }
 ```
 
@@ -1345,10 +1362,11 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 | `request_id` | str | 回显，便于对账 |
 | `command` | str | 原始输入回显 |
 | `message` | str | 人类可读文本（IM 转发直接使用） |
-| `result` | obj | 结构化结果 |
+| `result` | obj | 结构化结果；Agent 模式含 `mode`（chat/tool/confirm） |
 | `error` | `{code,message}` \| null | 失败原因 |
 | `warnings` | list[str] | 非致命提示 |
 | `confirm` | obj \| null | 待确认动作摘要 |
+| `session` | str | 会话标识回显（Agent 多轮上下文用） |
 
 确定性斜杠指令（零模型依赖）：
 
@@ -1366,19 +1384,40 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 | `/ddl add <课程> <截止> <标题…>` | 新增 DDL（截止可加引号含时间） |
 | `/ddl update <id> 字段=值 …` | 更新 DDL |
 | `/ddl done <id>` / `/ddl delete <id>` | 完成 / 删除 |
+| `/reset` | 清空当前 `session` 的多轮对话上下文 |
 | `/help` | 指令帮助 |
 
 兼容旧版结构化命令：`status`、`list_ddls`、`add_ddl`、`complete_ddl`、
 `queue_notify`、`refresh_sessions`（`command` 字段不带斜杠 + `args` 对象）。
 
-自然语言与多轮确认：
+自然语言与多轮 Agent（`workspace.json.llm.enabled=true`）：
 
-- 未配置 LLM 时，非斜杠输入返回斜杠指令引导（`result.handled=false`）；
-- 配置 `workspace.json.llm` 后，LLM 只输出 JSON 意图
-  `{action, args, reply}`；只读动作直接执行，写入动作写入
-  `state/pending_actions.json`，60 秒内回复「确认」执行、「取消」放弃，
-  过期自动失效；
-- 待确认状态文件：
+- 未配置 LLM 时，非斜杠输入返回斜杠指令引导（`result.handled=false`），
+  并在帮助文本里提示到 Web「设置 → AI 助手」或初始化向导启用；
+- 配置后按 `session` 维护最近 `history_turns` 轮（默认 12 轮）对话，
+  超过 `history_ttl_min`（默认 30 分钟）无交互自动过期；`/reset` 立即清空；
+- 模型只输出一个 JSON 对象，三路响应：
+
+```json
+{"mode": "chat", "reply": "自然语言回复"}
+{"mode": "tool", "tool": "ddl_list", "args": {"bucket": "24h"}}
+{"mode": "confirm", "tool": "ddl_delete", "args": {"id": 3},
+ "summary": "口语化确认摘要"}
+```
+
+- `chat` 直接回复；`tool` 只读工具执行后由模型把结果总结成人话；
+  `confirm` 写入类操作进入 `state/pending_actions.json`，
+  60 秒内回复「确认 / 发吧 / 行」执行、「取消」放弃，过期自动失效
+  （`llm.confirm_writes=false` 可跳过二次确认）；
+- 工具清单 = 原生只读/写入动作 + 已启用插件指令（清单项可标
+  `"write": false` 按只读处理）+ info_feed 的 `academic_calendar`
+  与 `feed_widgets`（教学周 / 校历 / 空教室与场所负载）；插件写指令以
+  `{"mode":"confirm","tool":"plugin","args":{"name":"...","argv":[...]}}`
+  形式进入同一确认状态机；
+- 插件指令返回 `{"confirm": {"summary","argv","token"}}` 时，网关会创建
+  `plugin_command` 待确认动作；确认执行时把 `--confirm-token <token>`
+  追加到 argv 交给插件 handler；
+- 待确认状态文件示例：
 
 ```json
 {
@@ -1396,7 +1435,62 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 }
 ```
 
+会话上下文文件：`state/agent_sessions.json`（按 session 保存 `messages[]`
+与 `updated_at`，滑动窗口裁剪，30 分钟过期）。
+
 所有写命令必须走原子写 + 文件锁；失败时不得产生半写文件。
+
+#### 6.1.2 LLM 双模式配置与连通性测试
+
+```json
+{
+  "enabled": true,
+  "mode": "http",
+  "persona": "简洁直接，像靠谱的同学",
+  "confirm_writes": true,
+  "history_turns": 12,
+  "history_ttl_min": 30,
+  "http": {"base_url": "https://api.example.com/v1", "api_key": "…",
+           "model": "demo-model", "temperature": 0.7, "timeout": 60,
+           "headers": {}},
+  "cli": {"command": ["my-llm-cli", "--flag"], "timeout": 60}
+}
+```
+
+- `http`：标准 OpenAI 兼容 `POST {base_url}/chat/completions`（云端 API、
+  本地 Ollama 的 `/v1` 基址均可）；响应用 `choices[0].message.content`；
+- `cli`：把完整的多轮转录经 stdin 交给命令；命令模板里含 `{prompt}`
+  时改为参数替换，不再写 stdin；本仓库不硬编码任何具体 CLI 名称；
+- 旧版顶层 `{enabled, command[], timeout}` 在加载时自动迁移为
+  `mode="cli"` + `cli.command`/`cli.timeout`，缺失字段回填默认值；
+- `POST /api/llm/test`（8765 / 8766 同路径）接受可选
+  `{"llm": {...}}` 覆盖当前配置做一次真实调用，返回
+  `{ok, mode, elapsed_ms, reply, error, detail}`；
+- `GET /api/llm/config` 返回掩码后的配置（`has_api_key` / `api_key_hint`）；
+  `POST /api/llm/config` 原子写回 `workspace.json.llm`；表单只显示掩码时
+  可带 `http.keep_api_key=true` 保留原密钥。
+
+#### 6.1.3 DDL 外部投递钩子
+
+`workspace.json.ddl.submit_webhook` 非空时，DDL 卡片操作栏出现
+「投递附件…」按钮（未配置时界面完全不变）。Web 只在收到用户选择文件后
+调用 `POST /api/ddl/submit`，由宿主校验后转发：
+
+```json
+{
+  "ddl_id": 7,
+  "course_id": "calculus-1",
+  "title": "演示作业",
+  "filename": "answer.pdf",
+  "filedata_b64": "<Base64>",
+  "submitted_at": "2026-12-14T15:00:00+08:00"
+}
+```
+
+- 只允许 `http(s)://` + 本机回环地址（`localhost` / 127.0.0.0/8 / ::1）；
+- 请求/响应均为 JSON，附件上限 25MB（原始字节）；
+- 钩子返回 `{ok:true, message}` 时界面用 `message` 作为投递回执；
+- 投递钩子本身不写 DDL 状态，是否登记附件由外部系统自行决定。
 
 ### 6.2 Web 控制台
 
@@ -1646,6 +1740,16 @@ registry/
 └─ bundles/<plugin_id>/ 官方安装包源
 ```
 
+工作区还可以声明**私有插件目录**（不进公开仓库、不参与目录分发）：
+
+```json
+"plugins": { "extra_dirs": ["private_plugins"] }
+```
+
+- 只接受工作区内的相对路径，绝对路径与 `..` 越界一律忽略；
+- 与主 `plugins/` 目录合并扫描，同 id 时主目录优先；
+- 私有插件与官方插件享有同一套清单 / 路由 / 健康探针能力。
+
 ### 7.1 清单字段 `plugin.json`
 
 | 字段 | 类型 | 说明 |
@@ -1660,7 +1764,7 @@ registry/
 | `api_handlers[]` | list | `{method,path,handler}`；Web / Gateway 动态注册的 HTTP 接口 |
 | `actions[]` | list | `{id,handler}`；接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
-| `gateway_commands[]` | list | `{name,handler,usage,summary}`；接入 `POST /api/bot/command` 的快捷指令 |
+| `gateway_commands[]` | list | `{name,handler,usage,summary,write?}`；接入 `POST /api/bot/command` 的快捷指令；`write:false` 表示只读，可被 Agent 直接当工具调用，缺省按写入（需确认）处理 |
 | `health_checks[]` | list | `{id,label,handler?}`；启用时参与动态健康监控；`handler(workspace) -> {status,summary,metrics}` 可选 |
 | `permissions[]` | list | 权限声明（只读元数据，如 `host.events.read` / `network.gist`），用于插件中心展示与审阅 |
 | `settings` | object | 可选配置面板 `{render,label,handler?}`；`render` 为相对插件目录的脚本，按需经 `/plugin-assets/` 加载 |
@@ -1995,6 +2099,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.17 | 8766 多轮对话 Agent：`session` 会话上下文（`state/agent_sessions.json`，12 轮 / 30 分钟）、chat / tool / confirm 三路路由、`/reset`、60 秒自然确认；`llm` 升级为双模式（`http` OpenAI 兼容 / `cli` 命令桥接，旧 `command`/`timeout` 自动迁移）并新增 `persona` / `confirm_writes` / 历史参数；新增 `POST /api/llm/test`、`GET/POST /api/llm/config`；插件 `gateway_commands[].write` 只读标记、`plugin_command` 待确认动作与插件 `confirm` 元数据；`workspace.json.plugins.extra_dirs` 私有插件目录；DDL 外部投递 `ddl.submit_webhook` 与 `POST /api/ddl/submit`；Web 助手抽屉复用网关会话并在气泡内渲染确认按钮 |
 | 2026-12-14 | 1.16 | `info_feed` 1.2：新增通用只读投递队列 `delivery_queue.json` 与 `GET/POST /api/info_feed/delivery-queue`（摘要 + 最近记录、状态/关键词过滤、「投递记录」面板）；`slot_grid` 改用单一可配置筛选框（`filter{label,mode}`，修复重复勾选框） |
 | 2026-12-14 | 1.15 | `info_feed` 1.1：学年校历（多学期、来源优先级防覆盖、照片转校历导入与本地 OCR 钩子）、已阅收纳（`feed_read.json` 与筛选计数）、订阅徽章点击直达、`slot_grid` / `occupancy_list` 快捷子视图（`feed_widgets/`、本机 webhook 刷新与冷却）；宿主插件注册表支持 `<param>` 动态路径并与 Web / Gateway 统一注入 query；Study Pack 合订本为含「习题」的 `compilation` 拆出 `习题汇编` 语义徽章 |
 | 2026-12-13 | 1.14 | 官方插件 `info_feed`（资讯与公告聚合）：`state/feed_*.json` 两级目录 / 条目 / 订阅 / 加待办去重契约；`GET /api/info_feed`、订阅、加待办与本地同步接口；`host_api.add_ddl` 通用待办写入与 `ddl.added` 广播；「资讯」标签页快捷入口、订阅树、时间轴卡片与一键加待办 |

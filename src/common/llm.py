@@ -1,0 +1,444 @@
+# -*- coding: utf-8 -*-
+"""双模式 LLM 后端：OpenAI 兼容 HTTP 与本机 CLI 命令桥接。
+
+``workspace.json`` 的 ``llm`` 旧版字段 ``{enabled, command, timeout}`` 会自动
+迁移到 ``cli`` 模式；缺失字段一律回填默认值，老工作区无需手工迁移。
+
+    "llm": {
+      "enabled": false,
+      "mode": "cli",              // cli | http
+      "persona": "",
+      "confirm_writes": true,
+      "history_turns": 12,
+      "history_ttl_min": 30,
+      "http": {"base_url": "", "api_key": "", "model": "",
+               "temperature": 0.7, "timeout": 60, "headers": {}},
+      "cli": {"command": [], "timeout": 60}
+    }
+
+http 走标准 ``POST {base_url}/chat/completions``（云端 API 或本地 Ollama 的
+``/v1`` 基址均可）；cli 把完整提示词经 stdin 交给任意命令，或替换命令模板里的
+``{prompt}`` 占位符。本模块不内置任何供应商 SDK，也不写死任何具体 CLI 名称。
+"""
+from __future__ import annotations
+
+import json
+import shlex
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from .atomic import atomic_write_json
+from .locking import FileLock
+from .textio import decode_bytes, utf8_child_env
+
+DEFAULT_TIMEOUT = 60.0
+DEFAULT_HISTORY_TURNS = 12
+DEFAULT_HISTORY_TTL_MIN = 30
+MAX_MESSAGES = 80
+
+DEFAULT_LLM_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "mode": "cli",
+    "persona": "",
+    "confirm_writes": True,
+    "history_turns": DEFAULT_HISTORY_TURNS,
+    "history_ttl_min": DEFAULT_HISTORY_TTL_MIN,
+    "http": {
+        "base_url": "",
+        "api_key": "",
+        "model": "",
+        "temperature": 0.7,
+        "timeout": DEFAULT_TIMEOUT,
+        "headers": {},
+    },
+    "cli": {
+        "command": [],
+        "timeout": DEFAULT_TIMEOUT,
+    },
+}
+
+
+class LLMError(RuntimeError):
+    """LLM 调用失败（消息可直接展示给用户，不含密钥原文）。"""
+
+
+class LLMClient(Protocol):
+    mode: str
+
+    def complete(self, prompt: str, *, system: str = "") -> str: ...
+
+    def complete_messages(self, messages: list[dict[str, Any]], *,
+                          system: str = "") -> str: ...
+
+
+def _bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    if text in ("1", "true", "yes", "on", "是"):
+        return True
+    if text in ("0", "false", "no", "off", "否"):
+        return False
+    return default
+
+
+def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _clamp_float(value: Any, default: float, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:  # NaN
+        return default
+    return max(low, min(high, number))
+
+
+def _clean_text(value: Any, limit: int = 4000) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _command_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        try:
+            return shlex.split(value, posix=True)
+        except ValueError:
+            return value.split()
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if str(item).strip()]
+    return []
+
+
+def normalize_llm_config(raw: Any) -> dict[str, Any]:
+    """回填默认值并兼容旧版字段，返回完整可写回的配置。"""
+    raw = raw if isinstance(raw, dict) else {}
+    http_raw = raw.get("http") if isinstance(raw.get("http"), dict) else {}
+    cli_raw = raw.get("cli") if isinstance(raw.get("cli"), dict) else {}
+
+    legacy_command = raw.get("command")
+    legacy_timeout = raw.get("timeout")
+    command = _command_list(cli_raw.get("command")) or _command_list(legacy_command)
+    cli_timeout = cli_raw.get("timeout")
+    if cli_timeout is None:
+        cli_timeout = legacy_timeout if legacy_timeout is not None else DEFAULT_TIMEOUT
+
+    headers_raw = http_raw.get("headers")
+    headers: dict[str, str] = {}
+    if isinstance(headers_raw, dict):
+        for key, value in headers_raw.items():
+            name = str(key or "").strip()
+            if name and "\n" not in name and "\r" not in name:
+                headers[name] = str(value or "")
+
+    base_url = _clean_text(http_raw.get("base_url"), 500)
+    mode = str(raw.get("mode") or "").strip().lower()
+    if mode not in ("cli", "http"):
+        mode = "http" if base_url else "cli"
+
+    return {
+        "enabled": _bool(raw.get("enabled"), False),
+        "mode": mode,
+        "persona": _clean_text(raw.get("persona"), 1200),
+        "confirm_writes": _bool(raw.get("confirm_writes"), True),
+        "history_turns": _clamp_int(raw.get("history_turns"),
+                                    DEFAULT_HISTORY_TURNS, 1, 40),
+        "history_ttl_min": _clamp_int(raw.get("history_ttl_min"),
+                                      DEFAULT_HISTORY_TTL_MIN, 5, 24 * 60),
+        "http": {
+            "base_url": base_url,
+            "api_key": _clean_text(http_raw.get("api_key"), 500),
+            "model": _clean_text(http_raw.get("model"), 200),
+            "temperature": _clamp_float(http_raw.get("temperature"), 0.7, 0.0, 2.0),
+            "timeout": _clamp_float(http_raw.get("timeout"), DEFAULT_TIMEOUT, 5.0, 600.0),
+            "headers": headers,
+        },
+        "cli": {
+            "command": command,
+            "timeout": _clamp_float(cli_timeout, DEFAULT_TIMEOUT, 5.0, 900.0),
+        },
+    }
+
+
+def mask_llm_config(config: dict[str, Any]) -> dict[str, Any]:
+    """接口回显用：密钥只露首尾，其余字段原样。"""
+    masked = normalize_llm_config(config)
+    key = masked["http"].pop("api_key", "")
+    masked["http"]["has_api_key"] = bool(key)
+    if key:
+        masked["http"]["api_key_hint"] = (
+            key[:3] + "…" + key[-2:] if len(key) > 8 else "…")
+    return masked
+
+
+def workspace_config_path(root: str | Path) -> Path:
+    return Path(root).expanduser().resolve() / "workspace.json"
+
+
+def read_workspace_config(root: str | Path) -> dict[str, Any]:
+    path = workspace_config_path(root)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def load_llm_config(source: Any) -> dict[str, Any]:
+    """接受 Workspace 实例或工作区根目录。"""
+    if hasattr(source, "workspace"):
+        raw = getattr(source, "workspace", None)
+        return normalize_llm_config(raw.get("llm") if isinstance(raw, dict) else None)
+    return normalize_llm_config(read_workspace_config(source).get("llm"))
+
+
+def with_kept_api_key(raw: Any, existing: Any) -> Any:
+    """表单只显示掩码时：``http.keep_api_key=true`` 且 key 为空则沿用旧密钥。"""
+    if not isinstance(raw, dict):
+        return raw
+    http = raw.get("http")
+    if not isinstance(http, dict) or not http.get("keep_api_key"):
+        return raw
+    if str(http.get("api_key") or "").strip():
+        return raw
+    old = normalize_llm_config(existing)["http"]["api_key"]
+    if not old:
+        return raw
+    merged = json.loads(json.dumps(raw, ensure_ascii=False))
+    merged["http"]["api_key"] = old
+    return merged
+
+
+def save_llm_config(root: str | Path, raw: Any) -> dict[str, Any]:
+    """原子写回 workspace.json 的 llm 段，保留其它字段。"""
+    root = Path(root).expanduser().resolve()
+    state_dir = root / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(state_dir / ".config.lock"), tag="workspace-config",
+                  timeout=10.0):
+        payload = read_workspace_config(root)
+        if not payload:
+            payload = {"schema_version": "1.0",
+                       "workspace_name": root.name or "study-workspace"}
+        raw = with_kept_api_key(raw, payload.get("llm"))
+        config = normalize_llm_config(raw)
+        payload["llm"] = config
+        payload["updated_at"] = datetime.now().astimezone().isoformat(
+            timespec="seconds")
+        atomic_write_json(workspace_config_path(root), payload)
+    return config
+
+
+# ------------------------------------------------------------ HTTP 模式 ----
+class HttpChatLLM:
+    mode = "http"
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        http = config.get("http") if isinstance(config.get("http"), dict) else {}
+        base_url = str(http.get("base_url") or "").strip().rstrip("/")
+        if not base_url:
+            raise LLMError("HTTP 模式缺少 base_url")
+        self.base_url = base_url
+        self.model = str(http.get("model") or "").strip()
+        self.api_key = str(http.get("api_key") or "").strip()
+        self.temperature = float(http.get("temperature") or 0.7)
+        self.timeout = float(http.get("timeout") or DEFAULT_TIMEOUT)
+        self.headers = dict(http.get("headers") or {})
+        self.endpoint = (base_url if base_url.endswith("/chat/completions")
+                         else base_url + "/chat/completions")
+
+    def _payload(self, messages: list[dict[str, Any]],
+                 system: str = "") -> dict[str, Any]:
+        rows: list[dict[str, str]] = []
+        if system:
+            rows.append({"role": "system", "content": system})
+        for item in messages[-MAX_MESSAGES:]:
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "")
+            if role in ("system", "user", "assistant") and content:
+                rows.append({"role": role, "content": content})
+        if self.model:
+            body: dict[str, Any] = {"model": self.model, "messages": rows}
+        else:
+            body = {"messages": rows}
+        body["temperature"] = self.temperature
+        return body
+
+    def complete_messages(self, messages: list[dict[str, Any]], *,
+                          system: str = "") -> str:
+        body = json.dumps(self._payload(messages, system),
+                          ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        headers.update(self.headers)
+        if self.api_key:
+            headers["Authorization"] = "Bearer " + self.api_key
+        request = urllib.request.Request(self.endpoint, data=body,
+                                         headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = decode_bytes(exc.read())[:300]
+            except Exception:  # noqa: BLE001
+                detail = ""
+            raise LLMError(
+                f"HTTP {exc.code}：{detail or exc.reason}") from exc
+        except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
+            raise LLMError(f"HTTP 请求失败：{exc}") from exc
+        try:
+            data = json.loads(decode_bytes(raw))
+        except json.JSONDecodeError as exc:
+            raise LLMError("HTTP 响应不是 JSON") from exc
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise LLMError("HTTP 响应缺少 choices")
+        message = (choices[0] or {}).get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in ("text", None):
+                    parts.append(str(item.get("text") or ""))
+                elif isinstance(item, str):
+                    parts.append(item)
+            content = "".join(parts)
+        text = str(content or "").strip()
+        if not text:
+            raise LLMError("HTTP 响应内容为空")
+        return text
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        return self.complete_messages([{"role": "user", "content": prompt}],
+                                      system=system)
+
+
+# ------------------------------------------------------------- CLI 模式 ----
+class CliChatLLM:
+    mode = "cli"
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        cli = config.get("cli") if isinstance(config.get("cli"), dict) else {}
+        command = _command_list(cli.get("command"))
+        if not command:
+            raise LLMError("CLI 模式缺少 command")
+        self.command = command
+        self.timeout = float(cli.get("timeout") or DEFAULT_TIMEOUT)
+
+    def complete_messages(self, messages: list[dict[str, Any]], *,
+                          system: str = "") -> str:
+        lines: list[str] = []
+        if system:
+            lines.append(system)
+            lines.append("")
+        for item in messages[-MAX_MESSAGES:]:
+            role = str(item.get("role") or "user").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            label = {"system": "系统", "assistant": "助手",
+                     "user": "用户"}.get(role, role)
+            lines.append(f"{label}：{content}")
+        prompt = "\n".join(lines).strip()
+        if not prompt:
+            raise LLMError("提示词为空")
+        use_placeholder = any("{prompt}" in token for token in self.command)
+        argv = [token.replace("{prompt}", prompt) for token in self.command] \
+            if use_placeholder else list(self.command)
+        try:
+            completed = subprocess.run(
+                argv,
+                input=None if use_placeholder else prompt.encode("utf-8"),
+                capture_output=True,
+                timeout=self.timeout,
+                env=utf8_child_env(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LLMError(f"CLI 命令超时（{self.timeout:.0f} 秒）") from exc
+        except OSError as exc:
+            raise LLMError(f"CLI 命令无法启动：{exc}") from exc
+        if completed.returncode != 0:
+            detail = decode_bytes(completed.stderr).strip()[:300]
+            raise LLMError(
+                f"CLI 命令返回码 {completed.returncode}：{detail or '无错误输出'}")
+        text = decode_bytes(completed.stdout).strip()
+        if not text:
+            raise LLMError("CLI 命令没有输出")
+        return text
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        return self.complete_messages([{"role": "user", "content": prompt}],
+                                      system=system)
+
+
+def create_client(config: Any, *, require_enabled: bool = True) -> LLMClient | None:
+    config = normalize_llm_config(config)
+    if require_enabled and not config.get("enabled"):
+        return None
+    try:
+        if config["mode"] == "http":
+            if not config["http"]["base_url"]:
+                return None
+            return HttpChatLLM(config)
+        return CliChatLLM(config)
+    except (LLMError, ValueError, TypeError):
+        return None
+
+
+def client_for(workspace_or_config: Any) -> LLMClient | None:
+    """Workspace 实例或已归一化配置 → 客户端；未启用返回 None。"""
+    if hasattr(workspace_or_config, "workspace"):
+        config = load_llm_config(workspace_or_config)
+    else:
+        config = normalize_llm_config(workspace_or_config)
+    return create_client(config)
+
+
+def is_enabled(workspace_or_config: Any) -> bool:
+    return client_for(workspace_or_config) is not None
+
+
+def test_llm(raw: Any, *, prompt: str = "这是一次连通性测试，请只回复 OK。") -> dict[str, Any]:
+    """对任意 llm 配置做一次真实调用；未启用也允许测试，便于向导先测后存。"""
+    config = normalize_llm_config(raw)
+    started = time.monotonic()
+    try:
+        client = create_client(config, require_enabled=False)
+        if client is None:
+            raise LLMError("配置不完整：请填写 HTTP 基址或 CLI 命令")
+        reply = client.complete(prompt)
+    except LLMError as exc:
+        return {"ok": False, "mode": config.get("mode") or "",
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "error": str(exc)[:400]}
+    except Exception as exc:  # noqa: BLE001 - 测试接口不崩溃
+        return {"ok": False, "mode": config.get("mode") or "",
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "error": f"{type(exc).__name__}: {exc}"[:400]}
+    display = {"mode": config.get("mode") or ""}
+    if config["mode"] == "http":
+        display["model"] = config["http"]["model"]
+        display["base_url"] = config["http"]["base_url"]
+    else:
+        display["command"] = " ".join(
+            Path(token).name if " " not in token else token
+            for token in config["cli"]["command"][:4])
+    return {
+        "ok": True,
+        "mode": config.get("mode") or "",
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "reply": reply.strip()[:200],
+        "detail": display,
+    }
