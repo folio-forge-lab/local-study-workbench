@@ -25,7 +25,8 @@ from src.common.workspace import Workspace  # noqa: E402
 from src.planner.ddl import load_items  # noqa: E402
 from src.plugins.health import HostApi  # noqa: E402
 from src.web.server import create_web_server  # noqa: E402
-from plugins.info_feed import calendar, routes, store, widgets  # noqa: E402
+from plugins.info_feed import (  # noqa: E402
+    calendar, delivery, routes, store, widgets)
 
 BUNDLE = ROOT / "registry" / "bundles" / "info_feed"
 LOOPBACK = ".".join(("127", "0", "0", "1"))
@@ -360,6 +361,77 @@ class FeedStoreTests(unittest.TestCase):
         self.assertTrue(third["ok"])
         self.assertEqual(len(requests), 2)
 
+    def test_delivery_queue_example_save_and_filters(self) -> None:
+        example = routes.get_delivery_queue(self.workspace)
+        self.assertTrue(example["ok"])
+        self.assertEqual(example["summary"]["total"], 4)
+        self.assertEqual(example["summary"]["dropped"], 1)
+        self.assertEqual(len(example["records"]), 4)
+        dropped = routes.get_delivery_queue(
+            self.workspace, query={"status": ["dropped"]})
+        self.assertEqual([row["status"] for row in dropped["records"]],
+                         ["dropped"])
+        self.assertIn("目标通道未绑定", dropped["records"][0]["detail"])
+        hit = routes.get_delivery_queue(self.workspace, query={"q": ["早报"]})
+        self.assertTrue(hit["records"])
+        self.assertTrue(all("早报" in row["title"]
+                            or "早报" in row["source"]
+                            for row in hit["records"]))
+        saved = routes.post_delivery_queue(self.workspace, {
+            "summary": {"total": 40, "pending": 5, "sent": 30, "dropped": 5},
+            "records": [{
+                "id": "rec-a", "source": "通知队列", "status": "sent",
+                "timestamp": "2026-12-14 08:00", "title": "早报",
+                "detail": "已送达",
+            }, {
+                "id": "rec-b", "source": "通知队列", "status": "dropped",
+                "timestamp": "2026-12-14 08:10", "title": "提醒",
+                "detail": "丢弃：通道未绑定",
+            }, {
+                "id": "rec-c", "source": "通知队列", "status": "queued",
+                "timestamp": "2026-12-14 08:20", "title": "补发",
+                "detail": "",
+            }, {
+                "id": "rec-d", "source": "通知队列", "status": "unknown",
+                "title": "非法状态",
+            }],
+        })
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["summary"]["total"], 40)
+        view = routes.get_delivery_queue(self.workspace)
+        self.assertEqual(len(view["records"]), 3)
+        self.assertEqual(view["records"][0]["id"], "rec-c")
+        self.assertEqual(view["records"][0]["status"], "pending")
+        self.assertEqual(view["summary"]["dropped"], 5)
+        self.assertTrue((self.wb / "state" / "delivery_queue.json").is_file())
+        computed = delivery.normalize_queue({"records": [
+            {"id": "x1", "status": "sent", "title": "a"},
+            {"id": "x2", "status": "dropped", "title": "b"},
+        ]})
+        self.assertEqual(computed["summary"],
+                         {"total": 2, "pending": 0, "sent": 1, "dropped": 1})
+
+    def test_widget_slot_filter_is_single_config(self) -> None:
+        default = widgets.normalize_widget("grid", {
+            "view": "slot_grid", "payload": {"rooms": []},
+        })
+        self.assertEqual(default["payload"]["filter"],
+                         {"label": "现在空的", "mode": "now"})
+        custom = widgets.normalize_widget("grid2", {
+            "view": "slot_grid",
+            "payload": {"filter": {"label": "剩余时段全空",
+                                   "mode": "rest"}, "rooms": []},
+        })
+        self.assertEqual(custom["payload"]["filter"],
+                         {"label": "剩余时段全空", "mode": "rest"})
+        fallback = widgets.normalize_widget("grid3", {
+            "view": "slot_grid",
+            "payload": {"filter": {"label": "", "mode": "bogus"},
+                        "rooms": []},
+        })
+        self.assertEqual(fallback["payload"]["filter"],
+                         {"label": "现在空的", "mode": "now"})
+
 
 class FeedWebTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -463,6 +535,26 @@ class FeedWebTests(unittest.TestCase):
             "/api/info_feed/widgets/local_grid/refresh", {})
         self.assertFalse(refresh["ok"])
         self.assertEqual(refresh["error"]["code"], "hook_unavailable")
+        queue = self._get(
+            "/api/info_feed/delivery-queue?semester=2026-fall")[1]
+        self.assertTrue(queue["ok"])
+        self.assertEqual(queue["summary"]["total"], 4)
+        pushed = self._post("/api/info_feed/delivery-queue", {
+            "summary": {"total": 3, "pending": 1, "sent": 1, "dropped": 1},
+            "records": [
+                {"id": "w1", "source": "网关", "status": "sent",
+                 "timestamp": "2026-12-14 08:00", "title": "早报",
+                 "detail": "已送达"},
+                {"id": "w2", "source": "网关", "status": "dropped",
+                 "timestamp": "2026-12-14 08:05", "title": "提醒",
+                 "detail": "丢弃：通道未绑定"},
+            ],
+        })
+        self.assertTrue(pushed["ok"])
+        dropped = self._get(
+            "/api/info_feed/delivery-queue?status=dropped&semester=2026-fall")[1]
+        self.assertEqual([row["id"] for row in dropped["records"]], ["w2"])
+        self.assertIn("通道未绑定", dropped["records"][0]["detail"])
 
 
 class FeedWiringTests(unittest.TestCase):
@@ -484,13 +576,15 @@ class FeedWiringTests(unittest.TestCase):
                      "/api/info_feed/catalog", "/api/info_feed/read",
                      "/api/info_feed/academic-calendar",
                      "/api/info_feed/academic-calendar/parse-image",
+                     "/api/info_feed/delivery-queue",
                      "/api/info_feed/widgets/<widget_id>",
                      "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
-        self.assertEqual(manifest["version"], "1.1.0")
+        self.assertEqual(manifest["version"], "1.2.0")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
         self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
         self.assertTrue((BUNDLE / "widgets.example.json").is_file())
+        self.assertTrue((BUNDLE / "delivery_queue.example.json").is_file())
         calendar_example = load_json(
             BUNDLE / "academic_calendar.example.json")
         self.assertEqual(len(calendar_example["semesters"]), 2)
@@ -498,10 +592,18 @@ class FeedWiringTests(unittest.TestCase):
         self.assertEqual(set(widget_example["widgets"]),
                          {"sample_grid", "sample_places"})
         self.assertEqual(
+            widget_example["widgets"]["sample_grid"]["payload"]["filter"],
+            {"label": "现在空的", "mode": "now"})
+        delivery_example = load_json(BUNDLE / "delivery_queue.example.json")
+        self.assertEqual(delivery_example["summary"]["total"], 4)
+        self.assertEqual(
+            {row["status"] for row in delivery_example["records"]},
+            {"sent", "pending", "dropped"})
+        self.assertEqual(
             {link["type"] for link in catalog["quick_links"]},
             {"calendar_widget", "widget"})
-        neutral = json.dumps([catalog, calendar_example, widget_example],
-                             ensure_ascii=False)
+        neutral = json.dumps([catalog, calendar_example, widget_example,
+                              delivery_example], ensure_ascii=False)
         for url in re.findall(r"https?://[^\s\"']+", neutral):
             self.assertTrue(url.startswith(("https://example.com",
                                             "http://example.com",
@@ -517,9 +619,14 @@ class FeedWiringTests(unittest.TestCase):
                       "parse-image", "照片转校历", "复制校历识别提示词",
                       "保存并应用", "slot_grid", "occupancy_list",
                       "现在空的", "当前可用", "返回资讯", "widgets/",
+                      "投递记录", "delivery-queue", "if-dq",
+                      "if-w-filter", "roomMatchesFilter",
                       'value="${esc(source.id)}"',
                       ".map(el=>el.dataset.source)"):
             self.assertIn(token, js, token)
+        self.assertEqual(js.count('id="if-w-filter"'), 1)
+        self.assertNotIn("if-w-now-free", js)
+        self.assertNotIn("if-w-all-free", js)
         self.assertNotIn(b"\r\n", js.encode("utf-8"))
 
 
@@ -562,6 +669,43 @@ process.stdout.write(JSON.stringify([
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout),
                          ["今天", "明天", "12月18日 周五", "日期待定"])
+
+    def test_slot_filter_single_checkbox(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        js = js_path.read_text(encoding="utf-8")
+        self.assertEqual(js.count('id="if-w-filter"'), 1)
+        self.assertNotIn("if-w-now-free", js)
+        self.assertNotIn("if-w-all-free", js)
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function grab(sig){
+  const start = src.indexOf(sig);
+  if(start < 0) throw new Error('missing ' + sig);
+  const end = src.indexOf('\n  }\n', start);
+  return src.slice(start, end + 4);
+}
+eval(grab('function roomMatchesFilter('));
+const periods = [{index: 1}, {index: 2}, {index: 3}];
+const room = {slots: {d: {'1': 'free', '2': 'free', '3': 'busy'}}};
+const allFree = {slots: {d: {'1': 'free', '2': 'free', '3': 'free'}}};
+process.stdout.write(JSON.stringify([
+  roomMatchesFilter(room, 'd', periods, 2, 'now'),
+  roomMatchesFilter(room, 'd', periods, 2, 'rest'),
+  roomMatchesFilter(allFree, 'd', periods, 2, 'rest'),
+  roomMatchesFilter(room, 'd', periods, 3, 'now'),
+]));
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "filter.js").write_text(harness, encoding="utf-8")
+        result = subprocess.run([NODE, str(tmp / "filter.js"),
+                                 str(js_path)],
+                                capture_output=True, text=True, timeout=60,
+                                encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         [True, False, True, False])
 
 
 if __name__ == "__main__":

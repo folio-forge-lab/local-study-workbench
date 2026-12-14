@@ -1,9 +1,9 @@
 {
   "id": "info_feed",
   "name": "资讯与公告聚合（Info Feed）",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "host_api": "1.6",
-  "description": "按机构 / 院系两级分组聚合网页、RSS 与本地推送的公告与活动：快捷入口、订阅树、关键词搜索、时间轴卡片、已阅收纳与一键加待办；内置多学期学年校历面板与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表等原生子视图；全部数据保存在本机 state/ 目录，不含任何学校或机构绑定。",
+  "description": "按机构 / 院系两级分组聚合网页、RSS 与本地推送的公告与活动：快捷入口、订阅树、关键词搜索、时间轴卡片、已阅收纳与一键加待办；内置多学期学年校历面板与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表等原生子视图，并提供通用的投递队列只读面板；全部数据保存在本机 state/ 目录，不含任何学校或机构绑定。",
   "default_enabled": false,
   "entry": "plugin.py",
   "builtin": true,
@@ -66,6 +66,16 @@
       "method": "POST",
       "path": "/api/info_feed/academic-calendar/parse-image",
       "handler": "post_calendar_parse_image"
+    },
+    {
+      "method": "GET",
+      "path": "/api/info_feed/delivery-queue",
+      "handler": "get_delivery_queue"
+    },
+    {
+      "method": "POST",
+      "path": "/api/info_feed/delivery-queue",
+      "handler": "post_delivery_queue"
     },
     {
       "method": "GET",

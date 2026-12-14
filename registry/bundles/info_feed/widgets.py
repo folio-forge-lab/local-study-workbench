@@ -187,6 +187,13 @@ def _normalize_slot_grid(payload: dict[str, Any]) -> dict[str, Any]:
             break
     current = payload.get("current") if isinstance(payload.get("current"),
                                                    dict) else {}
+    filter_raw = payload.get("filter") if isinstance(payload.get("filter"),
+                                                     dict) else {}
+    filter_mode = _clean(filter_raw.get("mode"), 12).lower()
+    if filter_mode not in ("now", "rest"):
+        filter_mode = "now"
+    filter_label = _clean(filter_raw.get("label"), 20) or (
+        "当前可用" if filter_mode == "rest" else "现在空的")
     return {
         "areas": areas,
         "days": _normalize_days(payload.get("days")),
@@ -197,6 +204,7 @@ def _normalize_slot_grid(payload: dict[str, Any]) -> dict[str, Any]:
             "label": _clean(current.get("label"), 40),
             "in_session": bool(current.get("in_session")),
         },
+        "filter": {"label": filter_label, "mode": filter_mode},
         "rooms": rooms,
     }
 

@@ -36,6 +36,7 @@
           {"index": 12, "time": "20:40-21:30"}
         ],
         "current": {"date": "2026-12-14", "period": 5, "label": "第 5 节", "in_session": true},
+        "filter": {"label": "现在空的", "mode": "now"},
         "rooms": [
           {
             "area": "east", "name": "A101（示例）", "seats": 120,

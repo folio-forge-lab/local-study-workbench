@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from src.common.workspace import Workspace
-from . import calendar, store, widgets
+from . import calendar, delivery, store, widgets
 
 FEED_USAGE = "用法：/feed <标题> | <链接>"
 
@@ -137,6 +137,25 @@ def post_calendar_parse_image(workspace: Workspace,
                            "message": result.get("message")
                            or "照片解析不可用。"}
     return result
+
+
+# ------------------------------------------------------------ 投递队列 ----
+def get_delivery_queue(workspace: Workspace,
+                       payload: dict[str, Any] | None = None,
+                       query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return delivery.view_queue(
+        workspace,
+        status=_query_value(query, "status"),
+        query=_query_value(query, "q"))
+
+
+def post_delivery_queue(workspace: Workspace,
+                        payload: dict[str, Any] | None = None,
+                        query: dict[str, Any] | None = None
+                        ) -> dict[str, Any]:
+    saved = delivery.save_queue(workspace, payload or {})
+    return {"ok": True, "summary": saved["summary"],
+            "records": saved["records"], "updated_at": saved["updated_at"]}
 
 
 # ------------------------------------------------------------ 快捷视图 ----

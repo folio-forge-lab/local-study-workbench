@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-14T09:00:00+08:00",
+  "summary": {
+    "total": 4,
+    "pending": 1,
+    "sent": 2,
+    "dropped": 1
+  },
+  "records": [
+    {
+      "id": "demo-rec-004",
+      "source": "通知队列（示例）",
+      "status": "dropped",
+      "timestamp": "2026-12-14 08:12",
+      "title": "早报投递（示例）",
+      "detail": "丢弃原因（示例）：目标通道未绑定"
+    },
+    {
+      "id": "demo-rec-003",
+      "source": "通知队列（示例）",
+      "status": "pending",
+      "timestamp": "2026-12-14 08:10",
+      "title": "日程提醒（示例）",
+      "detail": "等待解锁后补发"
+    },
+    {
+      "id": "demo-rec-002",
+      "source": "早报（示例）",
+      "status": "sent",
+      "timestamp": "2026-12-14 07:45",
+      "title": "每日早报（示例）",
+      "detail": "已送达"
+    },
+    {
+      "id": "demo-rec-001",
+      "source": "通知队列（示例）",
+      "status": "sent",
+      "timestamp": "2026-12-13 20:00",
+      "title": "队列补发（示例）",
+      "detail": "已送达"
+    }
+  ]
+}

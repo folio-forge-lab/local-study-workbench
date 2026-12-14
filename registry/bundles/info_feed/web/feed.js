@@ -37,7 +37,7 @@
     "不确定的字段请省略，不要编造。",
   ].join("\n");
   const EMPTY_WIDGET_UI = {
-    area: "", day: "", status: "", q: "", nowFree: false, allFree: false,
+    area: "", day: "", status: "", q: "", filterOn: false,
   };
 
   let DATA = null;
@@ -46,6 +46,7 @@
     view: "feed", widgetId: "", widget: null,
     widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
     calendar: null, calendarMode: "view", importImage: "", importCalendar: null,
+    deliveryStatus: "",
   };
   let PANEL = null;
   let searchTimer = null;
@@ -198,6 +199,25 @@
   .if-w-bar span{display:block;height:100%;background:#22c55e}
   .if-w-bar.warn span{background:#f59e0b}
   .if-w-count{font-size:11px;color:var(--muted)}
+  .if-dq-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    margin-bottom:10px}
+  .if-dq-pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .if-dq-pill{border:1px solid var(--line);background:#fff;border-radius:999px;
+    padding:4px 12px;font-size:12px;cursor:pointer;color:var(--text)}
+  .if-dq-pill.active{background:#eff6ff;border-color:#2563eb;color:#1d4ed8;
+    font-weight:650}
+  .if-dq-list{display:flex;flex-direction:column;gap:8px}
+  .if-dq-card{border:1px solid var(--line);border-left:4px solid #cbd5e1;
+    border-radius:10px;padding:9px 11px;background:#fff}
+  .if-dq-card.sent{border-left-color:#22c55e}
+  .if-dq-card.pending{border-left-color:#f59e0b}
+  .if-dq-card.dropped{border-left-color:#ef4444;background:#fff7f7}
+  .if-dq-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .if-dq-hd b{font-size:13px;color:var(--ink)}
+  .if-dq-hd .hint{margin-left:auto}
+  .if-dq-detail{font-size:12px;color:var(--text);margin-top:4px;
+    line-height:1.6;word-break:break-word}
+  .if-dq-card.dropped .if-dq-detail{color:#b91c1c}
   @media(max-width:720px){
     .if-toolbar input[type=search]{max-width:none;width:100%;flex:1 1 100%}
     .if-toolbar .if-quick{flex:1 1 100%}
@@ -609,13 +629,16 @@
       }
       return `<a class="btn small" href="${esc(link.url)}" target="_blank"
         rel="noreferrer">${esc(link.label)}</a>`;
-    }).join("");
+    }).join("") + `<button type="button" class="btn small" id="if-delivery-open">
+      📮 投递记录</button>`;
     box.querySelectorAll("[data-quick]").forEach(btn=>{
       btn.onclick = openAcademicCalendar;
     });
     box.querySelectorAll("[data-widget]").forEach(btn=>{
       btn.onclick = ()=>openWidget(btn.dataset.widget);
     });
+    const deliveryBtn = box.querySelector("#if-delivery-open");
+    if(deliveryBtn) deliveryBtn.onclick = openDeliveryQueue;
   }
 
   function renderCounts(panel){
@@ -822,6 +845,74 @@
     paintTree(mask);
   }
 
+  /* -------------------------------------------------- 投递记录 ---- */
+  function deliveryCard(record){
+    const tone = record.status === "sent" ? "green"
+      : (record.status === "dropped" ? "red" : "amber");
+    const label = record.status === "sent" ? "已发"
+      : (record.status === "dropped" ? "丢弃" : "待发");
+    return `<article class="if-dq-card ${esc(record.status)}">
+      <div class="if-dq-hd">
+        ${badge(tone, label)}
+        <b>${esc(record.title)}</b>
+        <span class="hint">${esc(record.source || "外部 Bot")}
+          · ${esc(F.fmtWhen(record.timestamp))}</span>
+      </div>
+      ${record.detail ? `<div class="if-dq-detail">${esc(record.detail)}</div>` : ""}
+    </article>`;
+  }
+
+  function deliveryBody(data){
+    const summary = data.summary || {};
+    const active = STATE.deliveryStatus || "";
+    const pills = [
+      ["", "总记录", summary.total || 0],
+      ["pending", "待发", summary.pending || 0],
+      ["sent", "已发", summary.sent || 0],
+      ["dropped", "丢弃", summary.dropped || 0],
+    ].map(([status, label, count])=>`<button type="button"
+      class="if-dq-pill ${status === active ? "active" : ""}"
+      data-dq-status="${status}">${label} ${count}</button>`).join("");
+    const records = (data.records || []).filter(record=>
+      !active || record.status === active);
+    const list = records.length
+      ? `<div class="if-dq-list">${records.map(deliveryCard).join("")}</div>`
+      : `<div class="empty">没有匹配的投递记录。</div>`;
+    return `<div class="if-dq-top">
+        <span class="hint">数据来自 <code>state/delivery_queue.json</code>（只读）；
+          丢弃记录会高亮原因</span>
+        <span class="spacer"></span>
+        <span class="hint">更新于 ${esc(F.fmtWhen(data.updated_at))}</span>
+        <button type="button" class="btn ghost small" id="if-dq-refresh">刷新</button>
+      </div>
+      <div class="if-dq-pills">${pills}</div>
+      ${list}`;
+  }
+
+  async function openDeliveryQueue(){
+    STATE.deliveryStatus = "";
+    const mask = openModal("投递记录",
+      `<div class="empty">加载中…</div>`, {wide: true});
+    const paint = async ()=>{
+      try{
+        const data = await F.api("/api/info_feed/delivery-queue");
+        mask.querySelector(".if-modal-body").innerHTML = deliveryBody(data);
+        mask.querySelectorAll("[data-dq-status]").forEach(btn=>{
+          btn.onclick = ()=>{
+            STATE.deliveryStatus = btn.dataset.dqStatus;
+            paint();
+          };
+        });
+        const refresh = mask.querySelector("#if-dq-refresh");
+        if(refresh) refresh.onclick = paint;
+      }catch(err){
+        mask.querySelector(".if-modal-body").innerHTML =
+          `<div class="empty">${esc(err.message)}</div>`;
+      }
+    };
+    await paint();
+  }
+
   /* -------------------------------------------------- 快捷子视图 ---- */
   function widgetBarHtml(widget){
     const updated = widget.updated_at ? `更新于 ${esc(F.fmtWhen(widget.updated_at))}` : "";
@@ -834,6 +925,20 @@
     </div>`;
   }
 
+  function roomMatchesFilter(room, day, periods, currentPeriod, mode){
+    const daySlots = (room.slots || {})[day] || {};
+    if(mode === "rest"){
+      let seen = false;
+      for(const period of periods){
+        if(Number(period.index) < currentPeriod) continue;
+        seen = true;
+        if(daySlots[String(period.index)] !== "free") return false;
+      }
+      return seen;
+    }
+    return daySlots[String(currentPeriod)] === "free";
+  }
+
   function slotGridHtml(widget){
     const payload = widget.payload || {};
     const days = payload.days || [];
@@ -841,6 +946,10 @@
     const rooms = payload.rooms || [];
     const areas = payload.areas || [];
     const current = payload.current || {};
+    const filterCfg = payload.filter || {};
+    const filterMode = filterCfg.mode === "rest" ? "rest" : "now";
+    const filterLabel = filterCfg.label || (filterMode === "rest"
+      ? "当前可用" : "现在空的");
     const ui = STATE.widgetUi;
     if(!ui.area && areas.length) ui.area = areas[0].id;
     if(!ui.day && days.length){
@@ -864,26 +973,10 @@
     }).join("");
     const dayInfo = days.find(day=>day.date === ui.day) || {};
     const dayRooms = rooms.filter(room=>!ui.area || room.area === ui.area);
-    const countNowFree = room=>{
-      const daySlots = (room.slots || {})[ui.day] || {};
-      return daySlots[String(currentPeriod)] === "free";
-    };
-    const countAllFree = room=>{
-      const daySlots = (room.slots || {})[ui.day] || {};
-      let seen = false;
-      for(const period of periods){
-        if(Number(period.index) < currentPeriod) continue;
-        seen = true;
-        if(daySlots[String(period.index)] !== "free") return false;
-      }
-      return seen;
-    };
     let filtered = dayRooms;
-    if(ui.nowFree && isCurrentDay){
-      filtered = filtered.filter(countNowFree);
-    }
-    if(ui.allFree && isCurrentDay){
-      filtered = filtered.filter(countAllFree);
+    if(ui.filterOn && isCurrentDay && currentPeriod){
+      filtered = filtered.filter(room=>roomMatchesFilter(
+        room, ui.day, periods, currentPeriod, filterMode));
     }
     const rows = filtered.map(room=>{
       const daySlots = (room.slots || {})[ui.day] || {};
@@ -902,10 +995,9 @@
     return `<div class="if-widget-panel">
       <div class="if-w-controls">
         <select id="if-w-area">${areaOptions}</select>
-        <label class="if-toggle"><input type="checkbox" id="if-w-now-free"
-          ${ui.nowFree ? "checked" : ""} ${isCurrentDay ? "" : "disabled"}> 现在空的</label>
-        <label class="if-toggle"><input type="checkbox" id="if-w-all-free"
-          ${ui.allFree ? "checked" : ""} ${isCurrentDay ? "" : "disabled"}> 当前可用</label>
+        <label class="if-toggle"><input type="checkbox" id="if-w-filter"
+          ${ui.filterOn ? "checked" : ""} ${isCurrentDay ? "" : "disabled"}>
+          ${esc(filterLabel)}</label>
         <span class="hint">${esc(widget.subtitle || "")}</span>
         <span class="spacer"></span>
         <span class="hint">${isCurrentDay && currentPeriod
@@ -1029,14 +1121,9 @@
         renderWidgetBody(widget);
       }, 220);
     };
-    const nowFree = body.querySelector("#if-w-now-free");
-    if(nowFree) nowFree.onchange = ()=>{
-      STATE.widgetUi.nowFree = nowFree.checked;
-      renderWidgetBody(widget);
-    };
-    const allFree = body.querySelector("#if-w-all-free");
-    if(allFree) allFree.onchange = ()=>{
-      STATE.widgetUi.allFree = allFree.checked;
+    const filterBox = body.querySelector("#if-w-filter");
+    if(filterBox) filterBox.onchange = ()=>{
+      STATE.widgetUi.filterOn = filterBox.checked;
       renderWidgetBody(widget);
     };
     body.querySelectorAll("[data-w-day]").forEach(btn=>{
@@ -1113,11 +1200,11 @@
         return;
       }
       if(data.started || data.running){
-        [4000, 9000, 15000].forEach(delay=>{
+        [5000, 15000, 30000, 50000].forEach(delay=>{
           setTimeout(()=>{ if(STATE.view === "widget") loadWidgetView(); }, delay);
         });
         btn.textContent = "刷新中…";
-        setTimeout(()=>{ btn.textContent = old; btn.disabled = false; }, 16000);
+        setTimeout(()=>{ btn.textContent = old; btn.disabled = false; }, 55000);
       }else{
         await loadWidgetView();
         btn.textContent = old;
@@ -1204,6 +1291,7 @@
       view: "feed", widgetId: "", widget: null,
       widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
       calendarMode: "view", importImage: "", importCalendar: null,
+      deliveryStatus: "",
     });
     skeleton(panel);
   }

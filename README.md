@@ -80,7 +80,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
-| **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 来源 / 地点搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，一键加进待办或收进「已阅」；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表；示例数据完全中性，不绑定任何学校或机构 |
+| **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 来源 / 地点搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，一键加进待办或收进「已阅」；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -264,11 +264,12 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 已阅收纳 | 点击「已阅」把条目收进 `state/feed_read.json` 并默认隐藏；筛选栏「显示已阅」开关可查看历史条目并「取消已阅」；顶部 `共 X 条 / 今天 X 条` 徽章随订阅、关键词与已阅筛选实时更新，增量同步不会重置已阅状态 | `POST /api/info_feed/read` |
 | 学年校历 | 顶部「校历 / 周期视图」打开完整学年面板：学年标题 + 当前周横幅、按学期展示开学 / 教学周卡片网格（每周一日期、本周高亮）/ 停课 / 照常上课 / 考试周 / 寒暑假；支持多学期 | `GET /api/info_feed/academic-calendar` |
 | 照片转校历 | 校历面板右上角「导入 / 照片转校历」：图片选择或 `Ctrl+V` 粘贴预览；配置本地视觉 / OCR 钩子时可直接识别，未配置时给出友好提示；内置「复制校历识别提示词（含 JSON Schema）」与「粘贴 JSON 生成预览」，确认后「保存并应用」；手动导入优先级高于自动同步，避免被定时同步误覆盖 | `POST /api/info_feed/academic-calendar`、`POST /api/info_feed/academic-calendar/parse-image` |
-| 快捷子视图 | 顶部快捷胶囊可进入两种通用子视图（带 `< 返回资讯` 面包屑与更新时间）：`slot_grid` 场所时段网格（区域下拉、7 日日期栏、1–N 时段网格、当前时段蓝色高亮、「现在空的 / 当前可用」过滤）与 `occupancy_list` 场所实时负载（日期栏、筛选面板、状态卡片与人数 / 容量进度条）；支持可选本地 webhook 按需刷新（60 秒冷却） | `GET/POST /api/info_feed/widgets/<widget_id>`、`POST /api/info_feed/widgets/<widget_id>/refresh` |
+| 快捷子视图 | 顶部快捷胶囊可进入两种通用子视图（带 `< 返回资讯` 面包屑与更新时间）：`slot_grid` 场所时段网格（区域下拉、7 日日期栏、1–N 时段网格、当前时段蓝色高亮、单一可配置筛选框，文案与 `now/rest` 语义由数据侧下发）与 `occupancy_list` 场所实时负载（日期栏、筛选面板、状态卡片与人数 / 容量进度条）；支持可选本地 webhook 按需刷新（60 秒冷却） | `GET/POST /api/info_feed/widgets/<widget_id>`、`POST /api/info_feed/widgets/<widget_id>/refresh` |
+| 投递记录 | 顶部快捷栏内置「投递记录」只读面板：展示外部 Bot 推送的 `总记录 / 待发 / 已发 / 丢弃` 状态胶囊与最近投递卡片（来源、时间、标题、详情），`dropped` 高亮并显示原因，便于排障 | `GET/POST /api/info_feed/delivery-queue` |
 | 一键加待办 | 经 `host_api.add_ddl` 写入工作台待办（标题、截止、摘要、原文链接），并广播 `ddl.added` 联动日历订阅；写入后按钮变为「已加待办」并持久化去重 | `POST /api/info_feed/add-ddl` |
 | 本地同步 | 外部脚本可整体更新目录（分组 / 信源 / quick_links）或推送条目（按 id 合并或替换）；`quick_links` 新增 `widget` 类型（`widget_id` 指向快捷视图） | `POST /api/info_feed/catalog`、`POST /api/info_feed/sync` |
 | 微信 / 网关 | `/feed <标题> \| <链接>` 把单篇转发写入第一条 `local_push` 信源，重复条目按 id 去重 | `POST /api/bot/command` |
-| 独立存储 | `<工作区>/state/feed_catalog.json`、`feed_items.json`、`feed_subscriptions.json`、`feed_added.json`、`feed_read.json`、`academic_calendar.json`、`feed_widgets/`；停用不删数据 | `state/` |
+| 独立存储 | `<工作区>/state/feed_catalog.json`、`feed_items.json`、`feed_subscriptions.json`、`feed_added.json`、`feed_read.json`、`academic_calendar.json`、`delivery_queue.json`、`feed_widgets/`；停用不删数据 | `state/` |
 
 数据契约与字段说明见 [docs/data-contracts.md](docs/data-contracts.md) §7.8。
 

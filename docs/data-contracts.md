@@ -1839,6 +1839,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | `feed_read.json` | `{items: {<item_id>: {read_at}}}` 已阅收纳；`POST /api/info_feed/sync` 与目录更新不会重置 |
 | `academic_calendar.json` | 多学期学年校历（§7.8.1），含 `source` 与 `source_priority` |
 | `academic_calendar_hook.json` | 可选本地视觉 / OCR 钩子 `{webhook, timeout_sec}`；只接受 `127.0.0.1` / `localhost` / `::1` |
+| `delivery_queue.json` | 外部 Bot 推送的投递队列摘要与最近记录（§7.8.4） |
 | `feed_widgets/<widget_id>.json` | 快捷子视图最新数据 `{schema_version, saved_at, widget}`（§7.8.3） |
 | `feed_widgets/webhooks.json` | 可选刷新钩子 `{widgets: {<id>: {webhook, cooldown_sec}}}`；只接受本机地址，默认冷却 60 秒 |
 | `feed_widgets/refresh_state.json` | 刷新冷却与上次结果（插件内部状态） |
@@ -1930,6 +1931,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 - `slot_grid.payload`：`areas[{id,label}]`、`days[{date,label,weekday,available}]`（≤14）、
   `periods[{index,label,time}]`（1–24）、`current{date,period,label,in_session}`、
+  `filter{label,mode}`（可选，单一筛选框：`mode` 为 `now` 只看当前节次空闲，
+  `rest` 看当前及剩余节次全空；`label` 为自定义文案，缺省 `现在空的` / `当前可用`）、
   `rooms[{area,name,seats,note,slots:{<date>:{<period>:"free"|"busy"}}}]`（≤2000）。
 - `occupancy_list.payload`：`days[...]`、`default_date`、
   `places[{name,area,open_periods,status,status_label,note,count,capacity,updated_at}]`
@@ -1946,6 +1949,38 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - 动态路径 `<widget_id>` 由宿主插件注册表统一匹配：命中的路径参数会并入
   handler 的 `query`（如 `query["widget_id"]`），Web 与 Gateway 行为一致。
 
+#### 7.8.4 投递队列：`delivery_queue.json`
+
+外部 Bot 把通知投递摘要与最近记录推送到工作台，工作台只负责存储、过滤与展示：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-14T09:00:00+08:00",
+  "summary": {"total": 40, "pending": 5, "sent": 30, "dropped": 5},
+  "records": [{
+    "id": "rec-001",
+    "source": "通知队列",
+    "status": "dropped",
+    "timestamp": "2026-12-14 08:12",
+    "title": "早报投递",
+    "detail": "丢弃原因：目标通道未绑定"
+  }]
+}
+```
+
+- `summary` 四个计数均为非负整数；缺省时按 `records` 计算，提供时以推送值为准
+  （`total` 可大于记录数——记录列表只保留最近一部分）。
+- `records[]` 字段固定为 `id/source/status/timestamp/title/detail`；`status` ∈
+  `sent` / `pending` / `dropped`，未知状态会被跳过，`queued/sending` 归一为 `pending`；
+  记录按 `timestamp` 倒序、按 `id` 去重，最多保留 300 条。
+- 接口：`GET /api/info_feed/delivery-queue?status=sent|pending|dropped&q=` 只读查询
+  （支持状态与关键词过滤）；`POST /api/info_feed/delivery-queue` 推送
+  `{summary?, records?, updated_at?}`，至少提供 `summary` 或 `records`。
+- 状态文案：`sent=已发` / `pending=待发` / `dropped=丢弃`；前端「投递记录」面板
+  用状态胶囊筛选并高亮 `dropped` 原因。
+- 示例：`plugins/info_feed/delivery_queue.example.json`（中性数据）。
+
 ---
 
 ## 8. 版本与兼容策略
@@ -1960,6 +1995,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.16 | `info_feed` 1.2：新增通用只读投递队列 `delivery_queue.json` 与 `GET/POST /api/info_feed/delivery-queue`（摘要 + 最近记录、状态/关键词过滤、「投递记录」面板）；`slot_grid` 改用单一可配置筛选框（`filter{label,mode}`，修复重复勾选框） |
 | 2026-12-14 | 1.15 | `info_feed` 1.1：学年校历（多学期、来源优先级防覆盖、照片转校历导入与本地 OCR 钩子）、已阅收纳（`feed_read.json` 与筛选计数）、订阅徽章点击直达、`slot_grid` / `occupancy_list` 快捷子视图（`feed_widgets/`、本机 webhook 刷新与冷却）；宿主插件注册表支持 `<param>` 动态路径并与 Web / Gateway 统一注入 query；Study Pack 合订本为含「习题」的 `compilation` 拆出 `习题汇编` 语义徽章 |
 | 2026-12-13 | 1.14 | 官方插件 `info_feed`（资讯与公告聚合）：`state/feed_*.json` 两级目录 / 条目 / 订阅 / 加待办去重契约；`GET /api/info_feed`、订阅、加待办与本地同步接口；`host_api.add_ddl` 通用待办写入与 `ddl.added` 广播；「资讯」标签页快捷入口、订阅树、时间轴卡片与一键加待办 |
 | 2026-12-13 | 1.13 | Study Pack 1.1「合订本与资料汇编」：`compendiums.json` 索引与课程 `compendiums/` 目录（§3.11）；`/api/compendiums` 列表、二进制上传、pypdf 装订（目录书签）与 reportlab 知识砖精选汇编、安全删除；宿主 `api_handlers` 新增 `binary` 标记（64 MB 上限），`/api/file` 新增 `compendiums` 根；笔记栏置顶分区、语义分色卡片与分屏 PDF 预览 |
