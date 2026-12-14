@@ -6,7 +6,8 @@
   let currentLecture = null;
   let currentCompendium = "";
   let currentLectureView = "";
-  let listCollapsed = false;
+  let listCollapsed = window.matchMedia
+    ? window.matchMedia("(max-width:767px)").matches : false;
   let fullscreenState = null;
   let searchTimer = null;
 

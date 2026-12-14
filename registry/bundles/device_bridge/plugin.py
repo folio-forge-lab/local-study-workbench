@@ -48,7 +48,7 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v2"
+_CACHE_VERSION = "folioforge-shell-v3"
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -429,12 +429,26 @@ def get_manifest(workspace, payload=None, query=None) -> dict[str, Any]:
         "name": "FolioForge 工作台",
         "short_name": "FolioForge",
         "description": "本地优先的个人事务、资料与复习工作台",
+        "id": "/",
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
-        "background_color": "#0f172a",
-        "theme_color": "#2563eb",
+        "display_override": ["standalone", "minimal-ui"],
+        "background_color": "#f5f7fb",
+        "theme_color": "#f5f7fb",
         "lang": "zh-CN",
+        "shortcuts": [
+            {
+                "name": "待办 DDL",
+                "short_name": "DDL",
+                "url": "/#affairs",
+            },
+            {
+                "name": "笔记与复习",
+                "short_name": "笔记",
+                "url": "/#notes",
+            },
+        ],
         "icons": [
             {
                 "src": "/plugin-assets/device_bridge/web/icons/icon-192.png",

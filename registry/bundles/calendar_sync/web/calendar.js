@@ -7,7 +7,7 @@
   const F = window.FolioForge;
   if(!F) return;
   const PLUGIN_ID = "calendar_sync";
-  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css";
+  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css?v=1.2.1";
   const DAY_START = 8;
   const DAY_END = 22;
   const HOUR_PX = 42;
@@ -263,7 +263,47 @@
         ${day.is_today ? `<div class="cal-now-line" data-cal-now></div>` : ""}
       </div>`).join("")}
     </div>`;
-    return `<div class="cal-week">${head}${allDay}${grid}</div>`;
+    return `<div class="cal-week">${head}${allDay}${grid}${agendaHtml(days)}</div>`;
+  }
+
+  function agendaCourseHtml(course){
+    if(!course.in_week && !SHOW_OFFWEEK) return "";
+    const color = colorFor(course.color_key || course.title);
+    return `<button type="button" class="cal-mobile-course"
+      data-course-key="${esc(course.color_key || course.title)}"
+      data-course-title="${esc(course.title)}"
+      data-course-start="${esc(course.start_time)}"
+      data-course-end="${esc(course.end_time)}"
+      data-course-loc="${esc(course.location || "")}"
+      data-course-weeks="${esc(course.weeks_text || "")}"
+      data-course-space="${esc(course.space_id || "")}"
+      data-course-inweek="${course.in_week ? "1" : "0"}"
+      style="--c-bg:${color.bg};--c-bd:${color.bd};--c-ink:${color.ink}">
+      <b>${esc(course.title)}</b>
+      <span>${esc(fmtClock(course.start_time))}–${esc(fmtClock(course.end_time))}${course.location ? " · " + esc(course.location) : ""}</span>
+    </button>`;
+  }
+
+  function agendaHtml(days){
+    const rows = days.map(day=>{
+      const courses=(day.courses || []).filter(course=>course.in_week || SHOW_OFFWEEK);
+      const ddls=day.ddls || [];
+      const exams=day.exams || [];
+      if(!courses.length && !ddls.length && !exams.length && !day.is_today) return "";
+      return `<section class="cal-mobile-day ${day.is_today ? "is-today" : ""}">
+        <header><b>${esc(day.weekday_label)}</b><span>${esc(String(day.date).slice(5).replace("-", "/"))}</span>
+          ${day.teaching_week ? `<span class="cal-wk">W${esc(day.teaching_week)}</span>` : ""}</header>
+        <div class="cal-mobile-items">
+          ${courses.map(agendaCourseHtml).join("")}
+          ${ddls.map(ddl=>`<button type="button" class="cal-mobile-ddl ${ddl.done?"is-done":""}"
+            data-ddl-id="${esc(ddl.id)}"><b>${esc(ddl.title)}</b>
+            <span>截止${ddl.time ? " " + esc(ddl.time) : ""}${ddl.done ? " · 已完成" : ""}</span></button>`).join("")}
+          ${exams.map(exam=>`<div class="cal-mobile-exam">▣ ${esc(exam.name)}</div>`).join("")}
+          ${(!courses.length && !ddls.length && !exams.length) ? `<div class="cal-mobile-empty">今日无课 · 无截止</div>` : ""}
+        </div>
+      </section>`;
+    }).filter(Boolean).join("");
+    return `<div class="cal-mobile-agenda">${rows || `<div class="cal-mobile-empty">本周暂无课程或截止事项</div>`}</div>`;
   }
 
   function courseBlockHtml(course){
@@ -316,11 +356,17 @@
         openCoursePopover(btn);
       });
     });
-    ROOT.querySelectorAll(".cal-ddl").forEach(btn => {
+    ROOT.querySelectorAll(".cal-ddl,.cal-mobile-ddl").forEach(btn => {
       btn.addEventListener("click", event => {
         event.stopPropagation();
         const ddl = findDdl(btn.dataset.ddlId);
         if(ddl) openDdlPopover(ddl, btn);
+      });
+    });
+    ROOT.querySelectorAll(".cal-mobile-course").forEach(btn => {
+      btn.addEventListener("click", event => {
+        event.stopPropagation();
+        openCoursePopover(btn);
       });
     });
   }

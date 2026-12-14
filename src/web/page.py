@@ -12,8 +12,11 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f7fb">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="FolioForge">
 <script>
 (function(){
   try{
@@ -1005,6 +1008,255 @@ body.nt-fs-open{overflow:hidden}
   .tablet-grid{grid-template-columns:1fr;height:auto}
   .tablet-pane{min-height:360px}
 }
+
+/* ---------- 移动端 Mobile-First（< 768px） ---------- */
+.mobile-only,.mobile-more-btn,.mobile-sheet,.mobile-sheet-mask,
+.mobile-aside-head,.mobile-aside-mask{display:none}
+@keyframes ffMobileIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@media(max-width:767px){
+  html,body{max-width:100%;overflow-x:clip}
+}
+.layout-mobile{overscroll-behavior-y:none}
+.layout-mobile .topbar{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;
+  gap:6px;min-width:0;flex-wrap:nowrap}
+.layout-mobile .brand{flex:none;gap:0}
+.layout-mobile .brand b,.layout-mobile .brand small{display:none}
+.layout-mobile .logo{width:30px;height:30px;border-radius:9px;font-size:12px}
+.layout-mobile .tabs{display:none}
+.layout-mobile .top-actions{flex:1;min-width:0;justify-content:flex-end;gap:6px}
+.layout-mobile .top-actions>*{display:none}
+.layout-mobile .top-actions>.semester-select{display:inline-block;max-width:124px;
+  min-width:0;height:44px;font-size:12px;padding:0 28px 0 9px}
+.layout-mobile .top-actions>#teaching-week{display:inline-flex;max-width:76px;
+  overflow:hidden;text-overflow:ellipsis;font-size:10.5px;padding:2px 7px}
+.layout-mobile .top-actions>.mobile-more-btn{display:inline-flex;width:44px;height:44px;
+  min-width:44px;padding:0;font-size:20px;line-height:1;background:var(--soft);
+  border-color:var(--line)}
+.layout-mobile main{padding:10px 10px calc(86px + env(safe-area-inset-bottom));
+  max-width:100%;min-width:0}
+.layout-mobile .panel,.layout-mobile .card,.layout-mobile .dash-col,
+.layout-mobile .affairs-main,.layout-mobile .notes-main{min-width:0;max-width:100%}
+.layout-mobile .panel.active{animation:ffMobileIn .18s ease both}
+.layout-mobile .card{padding:13px;border-radius:14px;margin-bottom:11px}
+.layout-mobile .card-hd{gap:6px;align-items:flex-start}
+.layout-mobile .card-hd .actions{margin-left:0;width:100%;justify-content:flex-start;
+  flex-wrap:wrap;gap:6px}
+.layout-mobile .hero{padding:14px;flex-direction:column;align-items:stretch;gap:10px}
+.layout-mobile .hero h1{font-size:19px;overflow-wrap:anywhere}
+.layout-mobile .hero .sub{font-size:12px}
+.layout-mobile .kpi-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:6px;width:100%;min-width:0;flex:0 0 auto;margin:0}
+.layout-mobile .kpi-pill{min-width:0;justify-content:center;padding:8px 6px;
+  white-space:normal;text-align:center;flex-wrap:wrap}
+.layout-mobile .kpi-pill b{font-size:15px}
+.layout-mobile .kpi-pill span{font-size:10.5px;white-space:normal}
+.layout-mobile .grid2,.layout-mobile .dash-grid,.layout-mobile .affairs-workspace,
+.layout-mobile .notes-layout,.layout-mobile .notes-split,.layout-mobile .form-grid,
+.layout-mobile .setup-grid,.layout-mobile .onboard-steps,.layout-mobile .tablet-grid,
+.layout-mobile .calendar-mode{grid-template-columns:minmax(0,1fr)!important}
+.layout-mobile .dash-col,.layout-mobile .notes-layout,.layout-mobile .notes-split{gap:10px}
+.layout-mobile .today-ddl-list{max-height:none;overflow:visible;padding-right:0}
+.layout-mobile .tt-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;
+  padding:10px 8px}
+.layout-mobile .tt-time{grid-column:1;grid-row:1}
+.layout-mobile .tt-title{grid-column:2;grid-row:1;overflow-wrap:anywhere}
+.layout-mobile .tt-loc{grid-column:1/-1;grid-row:2}
+.layout-mobile .ddl-line{display:grid;grid-template-columns:44px minmax(0,1fr);
+  gap:2px 9px;padding:10px 2px;align-items:start}
+.layout-mobile .ddl-check{grid-row:1/3;width:44px;height:44px;border-radius:12px;font-size:16px}
+.layout-mobile .ddl-line .d-main{grid-column:2}
+.layout-mobile .ddl-line .d-due{grid-column:2;grid-row:2;white-space:normal}
+.layout-mobile .ddl-card>summary{padding:12px 10px;gap:5px 7px}
+.layout-mobile .ddl-card .d-title{flex:1 1 calc(100% - 90px);font-size:14px;
+  overflow-wrap:anywhere}
+.layout-mobile .ddl-card .d-due{width:100%;grid-column:1/-1}
+.layout-mobile .ddl-card .d-body{padding:10px}
+.layout-mobile .meta-grid{grid-template-columns:minmax(0,1fr)}
+.layout-mobile .heat-row{grid-template-columns:minmax(0,1fr) repeat(4,34px);
+  gap:4px;font-size:11.5px}
+.layout-mobile .heat-cell{height:30px;min-width:0;font-size:11px}
+.layout-mobile .heat-label{min-width:0}
+.layout-mobile .item,.layout-mobile .nt-hit,.layout-mobile .nt-lecture{
+  overflow-wrap:anywhere;padding-top:10px;padding-bottom:10px}
+.layout-mobile .md table{display:block;width:100%;max-width:100%;overflow-x:auto}
+.layout-mobile .md img,.layout-mobile .md iframe{max-width:100%;height:auto}
+.layout-mobile .md pre{max-width:100%}
+.layout-mobile .toolbar{gap:7px}
+.layout-mobile .toolbar input[type=search]{flex:1 1 100%;min-width:0;width:100%}
+.layout-mobile .toolbar select{flex:1 1 calc(50% - 4px);min-width:0}
+.layout-mobile .actions{width:100%;justify-content:flex-start}
+.layout-mobile .actions .btn{flex:0 1 auto}
+.layout-mobile .mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:45;
+  background:rgba(255,255,255,.97);border-top:1px solid var(--line);
+  padding:5px max(6px,env(safe-area-inset-left)) calc(5px + env(safe-area-inset-bottom));
+  gap:2px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  box-shadow:0 -4px 18px rgba(15,23,42,.07)}
+.layout-mobile .mobile-nav button{flex:1;min-width:0;border:0;background:transparent;
+  color:var(--muted);display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:10.5px;
+  font-weight:600;border-radius:11px;transition:background .16s,color .16s,transform .12s}
+.layout-mobile .mobile-nav button i{font-style:normal;font-size:18px;line-height:1}
+.layout-mobile .mobile-nav button.active{color:var(--blue);background:var(--blue-soft)}
+.layout-mobile .mobile-nav button:active{transform:scale(.96)}
+.layout-mobile button{min-height:44px!important}
+.layout-mobile .btn,.layout-mobile .tab,.layout-mobile .seg button,
+.layout-mobile .menu-item,.layout-mobile summary,.layout-mobile .pm-tab,
+.layout-mobile .nt-course,.layout-mobile .nt-pin-btn{min-height:44px}
+.layout-mobile .nt-star{width:44px;height:44px;min-width:44px;display:inline-flex;
+  align-items:center;justify-content:center;padding:0;font-size:18px}
+.layout-mobile .nt-comp-fs{min-height:44px;padding:8px 10px;font-size:12.5px}
+.layout-mobile .btn{transition:background .15s,border-color .15s,color .15s}
+.layout-mobile .btn.small{padding:8px 12px;font-size:13px;min-height:44px}
+.layout-mobile input:not([type=checkbox]):not([type=radio]),
+.layout-mobile select{height:44px;font-size:14px}
+.layout-mobile input[type=checkbox]:not(.db-switch-input),
+.layout-mobile input[type=radio]{appearance:none;-webkit-appearance:none;position:relative;
+  width:44px;height:44px;min-height:44px;flex:none;margin:0;border:0;background:transparent;
+  cursor:pointer}
+.layout-mobile input[type=checkbox]:not(.db-switch-input)::before,
+.layout-mobile input[type=radio]::before{content:"";position:absolute;left:11px;top:11px;
+  width:22px;height:22px;border:1.5px solid var(--line-2);border-radius:6px;
+  background:#fff;box-sizing:border-box}
+.layout-mobile input[type=radio]::before{border-radius:50%}
+.layout-mobile input[type=checkbox]:not(.db-switch-input):checked::before,
+.layout-mobile input[type=radio]:checked::before{background:var(--blue);
+  border-color:var(--blue)}
+.layout-mobile input[type=checkbox]:not(.db-switch-input):checked::after{
+  content:"✓";position:absolute;left:11px;top:11px;width:22px;height:22px;
+  display:flex;align-items:center;justify-content:center;color:#fff;
+  font-size:14px;font-weight:700;line-height:1}
+.layout-mobile input[type=radio]:checked::after{content:"";position:absolute;
+  left:19px;top:19px;width:6px;height:6px;border-radius:50%;background:#fff}
+.layout-mobile input[type=checkbox]:focus-visible::before,
+.layout-mobile input[type=radio]:focus-visible::before{
+  box-shadow:0 0 0 3px var(--blue-ring)}
+.layout-mobile input[type=checkbox]:disabled,
+.layout-mobile input[type=radio]:disabled{opacity:.5;cursor:not-allowed}
+.layout-mobile textarea{min-height:96px;height:auto;padding:10px 12px;font-size:14px}
+.layout-mobile label.chk{min-height:44px}
+.layout-mobile .seg{padding:3px}
+.layout-mobile .seg button{font-size:12.5px;padding:7px 11px}
+.layout-mobile .menu-list .menu-item{display:flex;align-items:center;padding:10px 12px}
+.layout-mobile .plugin-row{flex-direction:column;gap:8px}
+.layout-mobile .plugin-row .plugin-main,.layout-mobile .plugin-row .actions{
+  width:100%;min-width:0}
+.layout-mobile .mobile-only{display:inline-flex!important}
+.layout-mobile .affairs-topbar{position:static;padding:10px}
+.layout-mobile .affairs-topbar .actions{width:100%;margin-left:0}
+.layout-mobile .affairs-topbar .view-switch{width:100%}
+.layout-mobile .affairs-topbar .view-switch button{flex:1}
+.layout-mobile #affairs-shortcuts,.layout-mobile #calendar-subscribe,
+.layout-mobile #affairs-more{display:none}
+.layout-mobile .affairs-side{display:flex;flex-direction:column;gap:10px;
+  position:fixed;left:0;right:0;bottom:0;top:auto;z-index:48;
+  max-height:86dvh;overflow:auto;background:var(--bg);
+  border-radius:18px 18px 0 0;box-shadow:var(--shadow-lg);
+  padding:0 12px calc(18px + env(safe-area-inset-bottom));
+  transform:translateY(105%);transition:transform .22s ease;
+  max-height:86dvh;-webkit-overflow-scrolling:touch}
+.layout-mobile.aside-open .affairs-side{transform:none}
+.layout-mobile .affairs-side .card{margin-bottom:0}
+.layout-mobile .mobile-aside-head{display:flex;align-items:center;gap:8px;
+  position:sticky;top:0;z-index:1;background:var(--bg);padding:10px 0 4px}
+.layout-mobile .mobile-aside-head b{font-size:14px}
+.layout-mobile .mobile-aside-mask{display:block;position:fixed;inset:0;z-index:47;
+  background:rgba(15,23,42,.42);opacity:0;pointer-events:none;
+  transition:opacity .2s}
+.layout-mobile.aside-open .mobile-aside-mask{opacity:1;pointer-events:auto}
+.layout-mobile .notes-side{position:static;padding:10px}
+.layout-mobile #nt-courses{display:flex;gap:6px;overflow-x:auto;padding:2px 0 5px;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.layout-mobile #nt-courses::-webkit-scrollbar{display:none}
+.layout-mobile #nt-courses .nt-course{min-width:150px;max-width:190px;margin:0}
+.layout-mobile .notes-split{position:relative}
+.layout-mobile .notes-split .nt-listcard{position:fixed;left:0;right:0;bottom:0;
+  z-index:48;max-height:78dvh;overflow:auto;margin:0;border-radius:18px 18px 0 0;
+  box-shadow:var(--shadow-lg);padding-bottom:calc(16px + env(safe-area-inset-bottom));
+  transform:translateY(105%);transition:transform .22s ease;-webkit-overflow-scrolling:touch}
+.layout-mobile .notes-split:not(.list-collapsed) .nt-listcard{transform:none}
+.layout-mobile .notes-split.list-collapsed .nt-listcard{display:none}
+.layout-mobile .notes-reader{min-height:0}
+.layout-mobile .nt-reader-body{height:calc(100dvh - 220px);min-height:360px}
+.layout-mobile #nt-reader-actions{width:100%;margin-left:0}
+.layout-mobile #nt-reader-actions a.btn,
+.layout-mobile #nt-reader-actions .nt-page-jump{display:none}
+.layout-mobile .nt-fs-bar{height:calc(44px + env(safe-area-inset-top));
+  padding:env(safe-area-inset-top) 10px 0;gap:4px}
+.layout-mobile .nt-fs-body{height:calc(100dvh - 44px - env(safe-area-inset-top))}
+.layout-mobile .drawer-mask{z-index:46}
+.layout-mobile .drawer{z-index:47;top:auto;left:0;right:0;bottom:0;width:100%;
+  height:auto;max-height:min(88dvh,calc(100dvh - env(safe-area-inset-top) - 8px));
+  border-left:0;border-top:1px solid var(--line);border-radius:18px 18px 0 0;
+  transform:translateY(103%);transition:transform .22s ease;box-shadow:var(--shadow-lg)}
+.layout-mobile .drawer::before{content:"";position:absolute;top:6px;left:50%;
+  width:38px;height:4px;margin-left:-19px;border-radius:999px;background:var(--line-2)}
+.layout-mobile .drawer.open{transform:none}
+.layout-mobile .drawer>header{padding-top:16px}
+.layout-mobile .drawer .drawer-body{padding-bottom:calc(22px + env(safe-area-inset-bottom))}
+.layout-mobile .drawer.pdf-immersive,.layout-mobile .drawer:fullscreen{
+  top:0;max-height:100dvh;height:100dvh;border-radius:0;border:0}
+.layout-mobile .drawer:fullscreen>header{display:none}
+.layout-mobile .drawer:fullscreen .drawer-body{height:100dvh;
+  padding-top:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+.layout-mobile .drawer:fullscreen .pdf-frame{height:calc(100dvh - 76px)}
+.layout-mobile .modal-mask{z-index:52}
+.layout-mobile .modal{z-index:53;left:0;right:0;bottom:0;top:auto;width:100%;
+  max-width:100%;max-height:88dvh;overflow:auto;border-radius:18px 18px 0 0;
+  border-left:0;border-right:0;border-bottom:0;visibility:hidden;
+  transform:translateY(103%);opacity:1;transition:transform .22s ease,visibility .22s}
+.layout-mobile .modal.open{transform:none;opacity:1;visibility:visible}
+.layout-mobile .modal>header{padding-top:16px}
+.layout-mobile .modal .modal-body{padding-bottom:calc(22px + env(safe-area-inset-bottom))}
+.layout-mobile #chat-panel{width:100vw;height:100dvh}
+.layout-mobile #chat-panel>header{padding-top:calc(10px + env(safe-area-inset-top))}
+.layout-mobile #chat-form{padding-bottom:calc(66px + env(safe-area-inset-bottom))}
+.layout-mobile .pdf-frame{height:calc(100dvh - 205px);min-height:300px}
+.layout-mobile .drawer.pdf-immersive .pdf-frame{height:calc(100dvh - 150px)}
+.layout-mobile .pdf-mobile-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+  margin-bottom:9px}
+.layout-mobile .pdf-mobile-tools .btn{flex:none}
+.layout-mobile .pdf-mobile-more{margin-left:auto}
+.layout-mobile .pdf-mobile-more>summary{list-style:none;cursor:pointer;display:inline-flex;
+  align-items:center;justify-content:center;min-height:44px;padding:0 12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--soft);
+  font-size:12.5px;font-weight:600}
+.layout-mobile .pdf-mobile-more>summary::-webkit-details-marker{display:none}
+.layout-mobile .pdf-mobile-more-body{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.layout-mobile #toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+.layout-mobile .mobile-sheet{display:flex;flex-direction:column;position:fixed;
+  left:0;right:0;bottom:0;z-index:56;max-height:86dvh;background:#fff;
+  border-radius:18px 18px 0 0;box-shadow:var(--shadow-lg);visibility:hidden;
+  transform:translateY(105%);transition:transform .22s ease,visibility .22s;
+  padding-bottom:env(safe-area-inset-bottom)}
+.layout-mobile .mobile-sheet.open{transform:none;visibility:visible}
+.layout-mobile .mobile-sheet-hd{display:flex;align-items:center;gap:8px;
+  padding:14px 14px 8px;border-bottom:1px solid var(--line)}
+.layout-mobile .mobile-sheet-hd b{font-size:15px}
+.layout-mobile .mobile-sheet-body{overflow:auto;padding:12px 14px 18px;
+  -webkit-overflow-scrolling:touch}
+.layout-mobile .mobile-sheet-mask{display:block;position:fixed;inset:0;z-index:55;
+  background:rgba(15,23,42,.42);opacity:0;pointer-events:none;transition:opacity .2s}
+.layout-mobile.sheet-open .mobile-sheet-mask{opacity:1;pointer-events:auto}
+.layout-mobile.sheet-open,.layout-mobile.aside-open{overflow:hidden}
+.layout-mobile.aside-open .mobile-nav,.layout-mobile.sheet-open .mobile-nav,
+.layout-mobile.drawer-open .mobile-nav,.layout-mobile.modal-open .mobile-nav{display:none}
+.mobile-sheet-section{font-size:11px;font-weight:700;letter-spacing:.08em;
+  color:var(--muted);text-transform:uppercase;margin:4px 0 7px}
+.mobile-sheet-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px;margin-bottom:14px}
+.mobile-sheet-item{display:flex;align-items:center;gap:8px;min-height:48px;
+  border:1px solid var(--line);border-radius:11px;background:#fff;color:var(--text);
+  padding:8px 10px;font-size:13px;font-weight:600;text-align:left;cursor:pointer}
+.mobile-sheet-item i{font-style:normal;font-size:17px;flex:none;color:var(--blue)}
+.mobile-sheet-item.active{border-color:var(--blue);background:var(--blue-soft);
+  color:var(--blue)}
+.mobile-sheet-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+@media(prefers-reduced-motion:reduce){
+  .layout-mobile .panel.active{animation:none}
+  .layout-mobile .drawer,.layout-mobile .modal,.layout-mobile .mobile-sheet,
+  .layout-mobile .affairs-side,.layout-mobile .mobile-nav button{transition:none}
+}
 </style>
 </head>
 <body>
@@ -1027,6 +1279,9 @@ body.nt-fs-open{overflow:hidden}
     <button class="btn ghost small" id="plugin-center">插件中心</button>
     <button class="btn ghost small" id="settings-toggle">设置</button>
     <button class="btn ghost small" id="chat-toggle">助手</button>
+    <button class="btn ghost small mobile-more-btn" id="mobile-more-toggle"
+      aria-label="全部功能" aria-controls="mobile-sheet"
+      aria-expanded="false">☰</button>
   </div>
 </header>
 <div class="readonly-banner" id="readonly-banner" style="display:none"></div>
@@ -1146,6 +1401,8 @@ body.nt-fs-open{overflow:hidden}
         </div>
         <div class="actions" style="margin-left:auto">
           <span id="affairs-shortcuts"></span>
+          <button class="btn ghost small mobile-only" id="affairs-aside-toggle"
+            aria-controls="affairs-side" aria-expanded="false">监控 / 课表</button>
           <button class="btn ghost" id="calendar-subscribe">日历订阅</button>
           <div class="menu" id="affairs-more">
             <button class="btn ghost" id="affairs-more-toggle"
@@ -1166,6 +1423,10 @@ body.nt-fs-open{overflow:hidden}
     <div class="affairs-workspace" id="affairs-list-mode">
       <div class="affairs-main" id="affairs-body"></div>
       <aside class="affairs-side" id="affairs-side">
+        <div class="mobile-aside-head">
+          <b>监控 / 课表 / 简报</b><span class="spacer"></span>
+          <button class="btn ghost small" id="affairs-aside-close">关闭</button>
+        </div>
         <div class="card side-card" id="monitor-sync-card">
           <div class="card-hd"><h2>外部采集 / 同步摘要</h2>
             <div class="actions" style="margin-left:auto"><span id="monitor-read-slot"></span></div>
@@ -1250,6 +1511,17 @@ body.nt-fs-open{overflow:hidden}
   <button data-mobile-go="chat"><i>✦</i>助手</button>
 </nav>
 
+<div class="mobile-sheet-mask" id="mobile-sheet-mask"></div>
+<aside class="mobile-sheet" id="mobile-sheet" role="dialog" aria-modal="true"
+  aria-labelledby="mobile-sheet-title">
+  <header class="mobile-sheet-hd">
+    <b id="mobile-sheet-title">全部功能</b><span class="spacer"></span>
+    <button class="btn ghost small" id="mobile-sheet-close">关闭</button>
+  </header>
+  <div class="mobile-sheet-body" id="mobile-sheet-body"></div>
+</aside>
+<div class="mobile-aside-mask" id="affairs-aside-mask"></div>
+
 <div class="drawer-mask" id="drawer-mask"></div>
 <aside class="drawer" id="drawer">
   <header>
@@ -1282,14 +1554,17 @@ body.nt-fs-open{overflow:hidden}
 <script>
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
+const LAYOUT_PARAM = (()=>{
+  try{
+    const value = new URLSearchParams(location.search || "").get("layout") || "";
+    return ["mobile", "tablet", "desktop"].includes(value) ? value : "";
+  }catch(e){ return ""; }
+})();
 const LAYOUT = (()=>{
+  if(LAYOUT_PARAM) return LAYOUT_PARAM;
   try{
-    const param = new URLSearchParams(location.search || "").get("layout");
-    if(param === "mobile" || param === "tablet" || param === "desktop") return param;
-  }catch(e){}
-  try{
-    if(window.matchMedia("(max-width:720px)").matches) return "mobile";
-    if(window.matchMedia("(pointer:coarse) and (min-width:721px) and (max-width:1366px)").matches) return "tablet";
+    if(window.matchMedia("(max-width:767px)").matches) return "mobile";
+    if(window.matchMedia("(pointer:coarse) and (min-width:768px) and (max-width:1366px)").matches) return "tablet";
   }catch(e){}
   return "desktop";
 })();
@@ -1816,6 +2091,7 @@ function showModal(title, html){
   $("#modal-body").innerHTML = html;
   $("#modal").classList.add("open");
   $("#modal-mask").classList.add("open");
+  document.body.classList.add("modal-open");
   renderMath($("#modal-body"));
   const first = $("#modal-body input, #modal-body select, #modal-body button");
   if(first) setTimeout(()=>first.focus(), 30);
@@ -1824,6 +2100,7 @@ function closeModal(){
   closeParseTimer();
   $("#modal").classList.remove("open");
   $("#modal-mask").classList.remove("open");
+  document.body.classList.remove("modal-open");
   $("#modal-body").innerHTML = "";
 }
 $("#modal-close").onclick = closeModal;
@@ -1835,21 +2112,77 @@ function openDrawer(title, html){
   $("#drawer-body").innerHTML = html;
   $("#drawer").classList.add("open");
   $("#drawer-mask").classList.add("open");
+  document.body.classList.add("drawer-open");
 }
 function closeDrawer(){
-  $("#drawer").classList.remove("open");
+  const drawer = $("#drawer");
+  document.body.classList.remove("drawer-open");
+  drawer.classList.remove("open", "pdf-immersive");
   $("#drawer-mask").classList.remove("open");
   $("#drawer-body").innerHTML = "";
+  if(document.fullscreenElement && drawer.contains(document.fullscreenElement)){
+    document.exitFullscreen().catch(()=>{});
+  }
 }
 $("#drawer-close").onclick = closeDrawer;
 $("#drawer-mask").onclick = closeDrawer;
 document.addEventListener("keydown", e=>{ if(e.key === "Escape") closeDrawer(); });
+function bindMobilePdfTools(){
+  const drawer = $("#drawer");
+  const button = $("#pdf-mobile-full");
+  if(!drawer || !button) return;
+  const update = ()=>{
+    const native = Boolean(document.fullscreenElement);
+    const immersive = drawer.classList.contains("pdf-immersive");
+    button.textContent = (native || immersive) ? "退出沉浸" : "⛶ 全屏阅读";
+  };
+  button.onclick = async ()=>{
+    try{
+      if(document.fullscreenElement){
+        await document.exitFullscreen();
+      }else if(drawer.requestFullscreen){
+        await drawer.requestFullscreen();
+      }else{
+        drawer.classList.toggle("pdf-immersive");
+      }
+    }catch(err){
+      drawer.classList.toggle("pdf-immersive");
+    }
+    update();
+  };
+  if(!drawer.dataset.pdfFsBound){
+    drawer.dataset.pdfFsBound = "1";
+    document.addEventListener("fullscreenchange", ()=>{
+      if($("#pdf-mobile-full")){
+        const native = Boolean(document.fullscreenElement);
+        $("#pdf-mobile-full").textContent = native ? "退出沉浸" : "⛶ 全屏阅读";
+      }
+    });
+  }
+  update();
+}
 function openPdf(url, title){
+  if(MOBILE_LAYOUT){
+    openDrawer(title || "PDF 预览", `
+      <div class="pdf-mobile-tools">
+        <button type="button" class="btn primary small" id="pdf-mobile-full">⛶ 全屏阅读</button>
+        <details class="pdf-mobile-more">
+          <summary>工具</summary>
+          <div class="pdf-mobile-more-body">
+            <a class="btn small" href="${esc(url)}" target="_blank" rel="noreferrer">新窗口</a>
+            <a class="btn small" href="${esc(url)}" download>下载</a>
+          </div>
+        </details>
+      </div>
+      <iframe class="pdf-frame" src="${esc(url)}" title="${esc(title||'PDF')}"></iframe>`);
+    bindMobilePdfTools();
+    return;
+  }
   openDrawer(title || "PDF 预览", `
     <div class="actions" style="margin:0 0 9px">
       <a class="btn small" href="${esc(url)}" target="_blank" rel="noreferrer">新窗口打开</a>
       <a class="btn small" href="${esc(url)}" download>下载 PDF</a>
-      <span class="meta">${MOBILE_LAYOUT ? "移动端如遇内嵌全屏，可用上方按钮在新窗口或下载后阅读" : "PDF 已内嵌，可直接滚动阅读"}</span>
+      <span class="meta">PDF 已内嵌，可直接滚动阅读</span>
     </div>
     <iframe class="pdf-frame" src="${esc(url)}" title="${esc(title||'PDF')}"></iframe>`);
 }
@@ -3620,7 +3953,8 @@ async function ensureCalendarRenderer(){
   const plugin = calendarPlugin();
   if(!plugin) return null;
   if(CALENDAR_RENDERERS[plugin.id]) return CALENDAR_RENDERERS[plugin.id];
-  const src = "/plugin-assets/" + plugin.id + "/" + plugin.calendar_view.render;
+  const src = "/plugin-assets/" + plugin.id + "/" + plugin.calendar_view.render
+    + "?v=" + encodeURIComponent(plugin.version || "0");
   try{
     if(!CALENDAR_SCRIPT) CALENDAR_SCRIPT = loadScript(src);
     await CALENDAR_SCRIPT;
@@ -4122,17 +4456,120 @@ window.FolioForge = {
 };
 
 /* ---------- 多端伴侣：手机/平板布局、PWA 与 SSE ---------- */
+function closeMobileMenu(){
+  document.body.classList.remove("sheet-open");
+  const sheet = $("#mobile-sheet");
+  if(sheet) sheet.classList.remove("open");
+  const toggle = $("#mobile-more-toggle");
+  if(toggle) toggle.setAttribute("aria-expanded", "false");
+}
+function closeAffairsAside(){
+  document.body.classList.remove("aside-open");
+  const toggle = $("#affairs-aside-toggle");
+  if(toggle) toggle.setAttribute("aria-expanded", "false");
+}
+function closeMobilePanels(){
+  closeMobileMenu();
+  closeAffairsAside();
+}
+function mobileMenuItems(){
+  const base = [
+    {id:"today", label:"今日概览", icon:"⌂"},
+    {id:"spaces", label:"空间与资料", icon:"▤"},
+    {id:"affairs", label:"事务与监控", icon:"☑"},
+  ];
+  const plugins = (PLUGIN_META.nav_tabs || []).map(tab=>({
+    id:tab.id, label:tab.label || tab.id, icon:tab.icon || "•",
+  }));
+  const seen = new Set();
+  return base.concat(plugins).filter(item=>{
+    if(seen.has(item.id)) return false;
+    seen.add(item.id); return true;
+  });
+}
+function openMobileMenu(){
+  const body = $("#mobile-sheet-body");
+  const sheet = $("#mobile-sheet");
+  if(!body || !sheet) return;
+  closeAffairsAside();
+  const active = (document.querySelector("#tabs .tab.active") || {}).dataset || {};
+  const activeId = active.tab || "today";
+  const nav = mobileMenuItems().map(item=>`
+    <button type="button" class="mobile-sheet-item ${item.id===activeId?"active":""}"
+      data-mobile-tab="${esc(item.id)}"><i>${esc(item.icon)}</i><span>${esc(item.label)}</span></button>`).join("");
+  body.innerHTML = `
+    <div class="mobile-sheet-section">页面</div>
+    <div class="mobile-sheet-grid">${nav}</div>
+    <div class="mobile-sheet-section">工具</div>
+    <div class="mobile-sheet-grid">
+      <button type="button" class="mobile-sheet-item" data-mobile-action="search"><i>⌕</i><span>搜索</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="plugins"><i>◎</i><span>插件中心</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="affairs-panel"><i>▤</i><span>监控 / 课表</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="calendar-subscribe"><i>▦</i><span>日历订阅</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="settings"><i>⚙</i><span>设置</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="desktop"><i>▣</i><span>电脑布局</span></button>
+    </div>
+    <div class="mobile-sheet-section">快捷操作</div>
+    <div class="mobile-sheet-grid">
+      <button type="button" class="mobile-sheet-item" data-mobile-action="smart-parse"><i>✎</i><span>智能解析待办</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="watch-run"><i>◎</i><span>预览监控</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="notify-preview"><i>✉</i><span>预览通知</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="brief-build"><i>☀</i><span>生成简报</span></button>
+    </div>`;
+  body.querySelectorAll("[data-mobile-tab]").forEach(btn=>{
+    btn.onclick = ()=>{
+      closeMobilePanels();
+      switchTab(btn.dataset.mobileTab);
+    };
+  });
+  body.querySelectorAll("[data-mobile-action]").forEach(btn=>{
+    btn.onclick = ()=>{
+      const action = btn.dataset.mobileAction;
+      closeMobilePanels();
+      if(action === "desktop"){
+        try{
+          const url = new URL(location.href);
+          url.searchParams.set("layout", "desktop");
+          location.href = url.href;
+        }catch(e){ location.href = "?layout=desktop"; }
+        return;
+      }
+      if(action === "affairs-panel"){
+        switchTab("affairs");
+        setTimeout(openAffairsAside, 40);
+        return;
+      }
+      const targets = {
+        "search":"#global-search", "plugins":"#plugin-center",
+        "settings":"#settings-toggle", "calendar-subscribe":"#calendar-subscribe",
+        "smart-parse":"#smart-parse-menu", "watch-run":"#watch-run",
+        "notify-preview":"#notify-preview", "brief-build":"#brief-build",
+      };
+      const target = targets[action] && $(targets[action]);
+      if(target) target.click();
+    };
+  });
+  document.body.classList.add("sheet-open");
+  sheet.classList.add("open");
+  const toggle = $("#mobile-more-toggle");
+  if(toggle) toggle.setAttribute("aria-expanded", "true");
+}
 function syncMobileNav(name){
   const map = {today:"today", affairs:"affairs", notes:"notes",
                recall:"recall", chat:"chat"};
   $$("#mobile-nav [data-mobile-go]").forEach(btn=>{
-    btn.classList.toggle("active", map[btn.dataset.mobileGo] === name);
+    const active = map[btn.dataset.mobileGo] === name;
+    btn.classList.toggle("active", active);
+    if(active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
   });
+  closeMobilePanels();
 }
 function mobileGo(target){
   const map = {today:"today", affairs:"affairs", notes:"notes", recall:"recall",
                chat:"chat"};
   const dest = map[target] || "today";
+  closeMobilePanels();
   if(dest === "chat"){
     chatPanel.classList.add("open");
     syncMobileNav("chat");
@@ -4146,6 +4583,30 @@ function mobileGo(target){
 }
 $$("#mobile-nav [data-mobile-go]").forEach(btn=>{
   btn.onclick = ()=>mobileGo(btn.dataset.mobileGo);
+});
+const mobileMoreToggle = $("#mobile-more-toggle");
+if(mobileMoreToggle) mobileMoreToggle.onclick = openMobileMenu;
+const mobileSheetClose = $("#mobile-sheet-close");
+if(mobileSheetClose) mobileSheetClose.onclick = closeMobileMenu;
+const mobileSheetMask = $("#mobile-sheet-mask");
+if(mobileSheetMask) mobileSheetMask.onclick = closeMobileMenu;
+const affairsAsideToggle = $("#affairs-aside-toggle");
+function openAffairsAside(){
+  closeMobileMenu();
+  if(typeof AFFAIRS_VIEW !== "undefined" && AFFAIRS_VIEW !== "list"){
+    setAffairsView("list");
+  }
+  document.body.classList.add("aside-open");
+  const toggle = $("#affairs-aside-toggle");
+  if(toggle) toggle.setAttribute("aria-expanded", "true");
+}
+if(affairsAsideToggle) affairsAsideToggle.onclick = openAffairsAside;
+const affairsAsideClose = $("#affairs-aside-close");
+if(affairsAsideClose) affairsAsideClose.onclick = closeAffairsAside;
+const affairsAsideMask = $("#affairs-aside-mask");
+if(affairsAsideMask) affairsAsideMask.onclick = closeAffairsAside;
+document.addEventListener("keydown", event=>{
+  if(event.key === "Escape") closeMobilePanels();
 });
 syncMobileNav("today");
 

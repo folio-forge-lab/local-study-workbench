@@ -621,14 +621,26 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   `/api/device-bridge/preflight`、`/api/device-bridge/fix-firewall` 与隧道启停
   对局域网返回 403；经 Cloudflare / 反向代理转发的请求也不能取得本机管理权限。
   8766 网关不暴露到局域网，手机/平板只访问 8765，AI 请求由 8765 内部代理。
-- 手机用 `?layout=mobile`（或窄屏自动）进入单栏卡片 + 底部快捷导航
-  （今日概览 / DDL / 合订本 / 闪卡 / 助手），触控目标不小于 44px；PDF 提供
-  「新窗口打开 / 下载」适配 iOS 全屏阅读。
+- 手机在 `< 768px` 自动进入 Mobile-First 布局，也可用 `?layout=mobile`
+  强制：隐藏桌面顶部模块导航，改为底部固定五入口（今日概览 / DDL / 合订本 /
+  闪卡 / 助手）；其余模块、搜索、插件中心、设置与快捷操作收进「☰ 全部功能」
+  底部抽屉。底部导航、顶栏、抽屉与聊天输入均适配
+  `env(safe-area-inset-top/bottom)`，刘海屏和 Home 指示条不遮挡操作。
+- 手机看板、课表、待办、资讯与资料列表自动重排为单列圆角卡片流；仅保留标题、
+  时间、状态等主信息，次要操作进入卡片展开区。可视化日历在手机切换为按天分组的
+  单列日程卡，桌面周网格保持不变。按钮、输入框、分段控件与摘要行触控高度
+  不小于 44px，弹窗与说明面板改为底部抽屉滑出。
+- 窄屏 PDF 阅读器默认只显示「全屏阅读」和折叠的「工具」菜单；资料中的笔记阅读器
+  默认收起左侧目录，通过「展开目录」底部抽屉选择讲次/合订本，支持沉浸式全屏阅读与
+  页码跳转。
 - 平板用 `?layout=tablet` 进入双栏：左侧 PDF 合订本 / 讲义，右侧到期闪卡与
   知识砖；`?layout=desktop` 可临时回电脑布局。
-- 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Service Worker 只缓存应用壳
-  与静态资源，**不缓存 `/api/*`**；PWA 安装与自动相机需要安全上下文
-  （HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读，但不承诺离线安装。
+- 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
+  浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
+  待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与
+  `viewport-fit=cover`，Safari「添加到主屏幕」后以独立全屏窗口运行。
+  Service Worker 只缓存应用壳与静态资源，**不缓存 `/api/*`**；PWA 安装与自动
+  相机需要安全上下文（HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读。
   临时公网隧道为 HTTPS，满足 PWA 与相机所需安全上下文。
 - SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到
   已连接的手机/平板，前端只做局部刷新；断线后回前台/重连时再拉取最新数据。

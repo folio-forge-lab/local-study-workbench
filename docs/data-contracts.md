@@ -2133,7 +2133,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：应用壳缓存 `folioforge-shell-v2`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册；SSE 多次失败时前端自动降级为 15 秒 HTTP 短轮询 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v3`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册；SSE 多次失败时前端自动降级为 15 秒 HTTP 短轮询 |
+| 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
 | 依赖 | 地址发现与 SSE 只用标准库；二维码使用可选的 `reportlab`（合订本已可选依赖），缺失时降级为可复制链接；`cloudflared` 由官方 Release 按平台自动准备 |
 | 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log}`（隧道状态与日志）；无额外数据库 |
 
@@ -2151,6 +2152,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.21 | Mobile-First PWA：`< 768px` 隐藏桌面顶栏模块导航，改为底部五入口 +「全部功能」底部抽屉；顶栏/底栏/抽屉/聊天适配 iOS 安全区域；看板、课表、DDL、资讯与资料重排为单列卡片，按钮与输入触控高度 ≥44px；监控侧栏与笔记目录改底部抽屉；PDF 阅读器默认折叠次要工具并提供全屏沉浸；PWA Manifest 主题改 `#f5f7fb`、增加 `display_override` 与快捷方式，应用壳缓存升级 `folioforge-shell-v3` |
 | 2026-12-14 | 1.20 | 临时隧道可靠性：启动前 `cloudflared --version` 校验缓存，损坏自动删除重下；下载与子进程读取环境变量或 Windows 用户系统代理；固定 `--protocol http2 --edge-ip-version 4`；失败状态新增 `error_detail`（最后 5 行 stderr，凭据打码）并在配对面板展示；SSE 连续失败自动降级为 15 秒短轮询 |
 | 2026-12-14 | 1.19 | 多端零配置：`device_bridge` 设置面板改为「同一 Wi-Fi 直连 / 外出 5G / 跨网访问」双标签，`network` 支持 `?address=` 选择 Tailscale 地址；新增 8766 `preflight` / `fix-firewall` 与 8765 本机转发（UAC 精确放行 `LocalSubnet,100.64.0.0/10` 到 8765/8766）；新增 Cloudflare Quick Tunnel 状态机（自动下载官方 `cloudflared`、90 秒启动超时、30 分钟无心跳回收、进程退出/插件停用清理）；外部设备页面每 5 分钟隧道心跳；`local_only` 增加 Cloudflare/反代头拒绝，防止隧道流量获取本机管理权限 |
 | 2026-12-14 | 1.18 | 多端互通：新增官方插件 `device_bridge`（LAN/Tailscale 地址发现、二维码配对、Token 热轮换、PWA Manifest/Service Worker、SSE 变更流）；Web 本机回环免 Token，外部设备强制 Token/Cookie，`?token=` 落地 localStorage 与 HttpOnly SameSite=Strict Cookie 并清理地址栏；新增 `Referrer-Policy` / `X-Content-Type-Options` 安全头；插件 `api_handlers` 支持 `local_only` / `stream:"sse"`；移动端单栏 + 底部导航、平板 PDF/闪卡双栏；移动/平板 `client_id` 派生 AI 会话，`pending_actions` 按 session 分文件隔离；`/api/chat` 支持 `client_id` 历史过滤 |

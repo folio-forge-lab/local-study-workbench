@@ -75,6 +75,16 @@ class CalendarSyncTests(unittest.TestCase):
         self.assertTrue(entry["verified"])
         self.assertTrue((ROOT / entry["bundle_path"] / "plugin.json").is_file())
 
+    def test_mobile_agenda_assets(self) -> None:
+        source = (BUNDLE / "web" / "calendar.js").read_text(encoding="utf-8")
+        styles = (BUNDLE / "web" / "calendar.css").read_text(encoding="utf-8")
+        self.assertIn("cal-mobile-agenda", source)
+        self.assertIn("agendaHtml", source)
+        self.assertIn("?v=1.2.1", source)
+        self.assertIn("@media(max-width:767px)", styles)
+        self.assertIn(".cal-mobile-agenda", styles)
+        self.assertIn(".cal-mobile-course", styles)
+
     def test_ics_rfc_vtimezone_valarm_and_escaping(self) -> None:
         config = self._config()
         config["events"]["alarm_minutes"] = 45

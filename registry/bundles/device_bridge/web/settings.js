@@ -101,7 +101,7 @@
     const running = TUNNEL && TUNNEL.status === "running" && TUNNEL.pairing_url;
     const busy = TUNNEL && ["downloading","starting"].includes(TUNNEL.status);
     const toggle = `<label class="db-switch" title="开启后生成临时公网链接">
-        <input type="checkbox" data-db-tunnel-toggle ${running?"checked":""} ${busy?"disabled":""}>
+        <input type="checkbox" class="db-switch-input" data-db-tunnel-toggle ${running?"checked":""} ${busy?"disabled":""}>
         <span class="db-switch-track" aria-hidden="true"></span>
         <b>开启临时公网链接（免配置）</b>
       </label>`;
