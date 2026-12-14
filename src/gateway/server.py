@@ -318,6 +318,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 try:
                     workspace = Workspace.open(data_dir)
                     query = parse_qs(parsed.query or "")
+                    for key, value in (route.get("params") or {}).items():
+                        query[key] = [value]
                     result = route["handler"](workspace, None, query)
                     if route.get("raw"):
                         self._send_raw(result)

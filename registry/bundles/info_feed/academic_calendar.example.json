@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "academic_year": "2026-2027",
+  "title": "2026–2027 学年校历（示例）",
+  "semesters": [
+    {
+      "id": "2026-2027-fall",
+      "name": "第一学期",
+      "start_date": "2026-09-01",
+      "teaching_weeks": 16,
+      "closures": [
+        {
+          "label": "公共假期（示例）",
+          "start": "2026-10-01",
+          "end": "2026-10-05"
+        }
+      ],
+      "makeups": [
+        {
+          "label": "照常上课（示例）",
+          "date": "2026-09-06"
+        }
+      ],
+      "exam_weeks": {
+        "label": "考试周",
+        "start": "2026-12-21",
+        "end": "2026-12-31"
+      },
+      "vacation": {
+        "label": "寒假",
+        "start": "2027-01-01",
+        "end": "2027-02-14"
+      }
+    },
+    {
+      "id": "2026-2027-spring",
+      "name": "第二学期",
+      "start_date": "2027-02-15",
+      "teaching_weeks": 16,
+      "closures": [
+        {
+          "label": "公共假期（示例）",
+          "start": "2027-05-01",
+          "end": "2027-05-03"
+        }
+      ],
+      "makeups": [
+        {
+          "label": "照常上课（示例）",
+          "date": "2027-05-08"
+        }
+      ],
+      "exam_weeks": {
+        "label": "考试周",
+        "start": "2027-06-07",
+        "end": "2027-06-20"
+      },
+      "vacation": {
+        "label": "暑假",
+        "start": "2027-06-21",
+        "end": ""
+      }
+    }
+  ]
+}

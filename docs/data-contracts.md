@@ -763,7 +763,7 @@ plugin_data/study_pack/compendiums.json             # 索引（唯一事实来�
 | `id` | `cp-` 前缀的稳定标识 |
 | `space_id` | 课程空间 slug |
 | `title` | 展示标题 |
-| `kind` | `compendium`（完整合订本）/ `cheatsheet`（精简速查表）/ `compilation`（背诵 / 讲义汇编） |
+| `kind` | `compendium`（完整合订本）/ `cheatsheet`（精简速查表）/ `compilation`（背诵 / 讲义汇编；标题或文件名含「习题」时展示为独立的 `习题汇编` 语义徽章，持久化 kind 不变） |
 | `source` | `uploaded`（本地上传）/ `bound`（用户装订）/ `generated`（智能汇编）/ `synced`（外部同步） |
 | `file_path` | 工作区相对路径，必须位于该课程 `compendiums/` 内 |
 | `page_count` / `size_bytes` | 页数与字节数 |
@@ -1827,28 +1827,124 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 ### 7.8 资讯与公告聚合：`info_feed`
 
 `info_feed`（默认关闭，完全与学校 / 机构无关）的状态文件统一位于
-`<工作区>/state/`，首次访问从插件目录的 `feed_*.example.json` 初始化：
+`<工作区>/state/`，首次访问从插件目录的 `feed_*.example.json` /
+`academic_calendar.example.json` / `widgets.example.json` 初始化：
 
 | 文件 | 说明 |
 | --- | --- |
-| `feed_catalog.json` | `groups[{id,name,sources[]}]` 与 `quick_links[{id,label,type,url}]`；信源字段 `id/name/type/default_subscribed`，类型 `web` / `rss` / `local_push` |
+| `feed_catalog.json` | `groups[{id,name,sources[]}]` 与 `quick_links[{id,label,type,url,widget_id?}]`；信源字段 `id/name/type/default_subscribed`，类型 `web` / `rss` / `local_push` |
 | `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/location/deadline/requires_signup/summary/url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
 | `feed_subscriptions.json` | `{source_ids: [...]}` 用户订阅勾选 |
 | `feed_added.json` | `{items: {<item_id>: {ddl_id, added_at}}}` 加待办去重映射 |
+| `feed_read.json` | `{items: {<item_id>: {read_at}}}` 已阅收纳；`POST /api/info_feed/sync` 与目录更新不会重置 |
+| `academic_calendar.json` | 多学期学年校历（§7.8.1），含 `source` 与 `source_priority` |
+| `academic_calendar_hook.json` | 可选本地视觉 / OCR 钩子 `{webhook, timeout_sec}`；只接受 `127.0.0.1` / `localhost` / `::1` |
+| `feed_widgets/<widget_id>.json` | 快捷子视图最新数据 `{schema_version, saved_at, widget}`（§7.8.3） |
+| `feed_widgets/webhooks.json` | 可选刷新钩子 `{widgets: {<id>: {webhook, cooldown_sec}}}`；只接受本机地址，默认冷却 60 秒 |
+| `feed_widgets/refresh_state.json` | 刷新冷却与上次结果（插件内部状态） |
 
-- `quick_links[].type`：`calendar_widget`（前端内置学期起始日 / 当前周数弹窗）
-  或 `link`（外链）；示例仅提供通用的「日程 / 周期视图」入口；
+- `quick_links[].type`：`calendar_widget`（前端内置学年校历面板）、
+  `widget`（`widget_id` 指向 `feed_widgets/` 中的原生子视图）或 `link`（外链）；
 - `POST /api/info_feed/catalog` 整体更新目录时保留仍有效的订阅；若旧信源
   全部失效，则按新目录的 `default_subscribed` 自动回填；
-- 接口：`GET /api/info_feed?filter=subscribed|all&q=`、`POST /api/info_feed/subscriptions`
+- 接口：`GET /api/info_feed?filter=subscribed|all&q=&show_read=0|1`、`POST /api/info_feed/subscriptions`
   （`source_ids` 或 `toggles`）、`POST /api/info_feed/add-ddl`（去重写入待办）、
   `POST /api/info_feed/sync`（`items` 按 id 合并，`replace` 可整体替换）、
-  `POST /api/info_feed/catalog`（整体更新目录，失效订阅自动清理）；
+  `POST /api/info_feed/catalog`（整体更新目录，失效订阅自动清理）、
+  `POST /api/info_feed/read`（`item_id` + `read`）；
+- 视图 `counts`：`total` 为全部条目，`visible` / `today` 按订阅、关键词与
+  已阅筛选后的结果实时计算，`read` 为已阅总数；
 - 网关指令：`/feed <标题> | <链接>` 写入第一条 `local_push` 信源，
   id 由标题 + 链接哈希生成，重复转发不会产生新条目；
 - 加待办截止时间优先取 `deadline`，其次 `event_time`、`published_at`；
   备注带入摘要、来源与地点，原文链接写入 `link`；
 - 示例数据仅使用 `org_main` / `dept_cs` 等中性分组与 `example.com` 链接。
+
+#### 7.8.1 学年校历：`academic_calendar.json`
+
+```json
+{
+  "schema_version": "1.0",
+  "academic_year": "2026-2027",
+  "title": "2026–2027 学年校历",
+  "source": "manual",
+  "source_priority": 100,
+  "saved_at": "2026-12-14T08:00:00+08:00",
+  "semesters": [{
+    "id": "2026-2027-fall",
+    "name": "第一学期",
+    "start_date": "2026-09-07",
+    "end_date": "2026-12-27",
+    "teaching_weeks": 16,
+    "closures": [{"label": "中秋节", "start": "2026-09-25", "end": "2026-09-25"}],
+    "makeups": [{"label": "照常上课", "date": "2026-09-26"}],
+    "exam_weeks": {"label": "考试周", "start": "2026-12-28", "end": "2027-01-10"},
+    "vacation": {"label": "寒假", "start": "2027-01-11", "end": "2027-02-21"}
+  }]
+}
+```
+
+- `start_date` 必填且为 `YYYY-MM-DD`；`teaching_weeks` 1–30（默认 16），
+  `end_date` 缺省按教学周推导；`closures` 停课区间、`makeups` 照常上课日期、
+  `exam_weeks` 考试周与 `vacation` 假期均可省略，`vacation.end` 允许为空
+  （如暑假「6月28日起」）。
+- 来源优先级：`sync` 10 / `image` 60 / `import` 90 / `manual` 100；
+  `POST /api/info_feed/academic-calendar` 写入 `{calendar, source, source_priority, force?}`，
+  低优先级来源不得覆盖高优先级，返回 `{ok:false, error:{code:"calendar_protected"}}`，
+  `force:true` 可强制替换。`source_priority >= 50` 视为受保护，自动同步应跳过。
+- `GET /api/info_feed/academic-calendar` 返回原样契约 + 派生字段：
+  每个学期 `weeks[{index, monday, label, is_current}]`，以及
+  `current{semester_id, semester_name, week, phase, banner}`；
+  `phase` ∈ `teaching` / `closure` / `makeup` / `exam` / `vacation` /
+  `before` / `after`。`banner` 形如「第一学期 · 第 15 周 · 12月14日 周一」。
+- `POST /api/info_feed/academic-calendar/parse-image`：`{image_base64, mime_type}`
+  只做预览不落盘；配置钩子时转发到本机 webhook 并归一化返回，未配置时返回
+  `{ok:false, error:{code:"hook_unavailable"}}` 并引导「复制提示词 + 粘贴 JSON」模式。
+  图片上限 1.6 MB，仅支持 PNG / JPEG / WEBP / GIF。
+
+#### 7.8.2 已阅收纳
+
+- `POST /api/info_feed/read`：`{item_id, read}`；`read=false` 即取消已阅。
+- `GET /api/info_feed` 默认隐藏已阅条目；`show_read=1` 时返回并带 `read/read_at`。
+- `feed_read.json` 与 `feed_items.json` 完全解耦：增量同步、目录更新、
+  订阅切换都不会重置已阅状态。
+
+#### 7.8.3 快捷子视图：`feed_widgets/`
+
+`widget` 统一信封（推送到 `POST /api/info_feed/widgets/<widget_id>`，
+正文 `{widget: {...}}`）：
+
+```json
+{
+  "schema_version": "1.0",
+  "id": "sample_grid",
+  "view": "slot_grid",
+  "title": "场所时段",
+  "subtitle": "",
+  "source_label": "示例推送",
+  "note": "",
+  "updated_at": "2026-12-14T09:00:00+08:00",
+  "payload": {}
+}
+```
+
+- `slot_grid.payload`：`areas[{id,label}]`、`days[{date,label,weekday,available}]`（≤14）、
+  `periods[{index,label,time}]`（1–24）、`current{date,period,label,in_session}`、
+  `rooms[{area,name,seats,note,slots:{<date>:{<period>:"free"|"busy"}}}]`（≤2000）。
+- `occupancy_list.payload`：`days[...]`、`default_date`、
+  `places[{name,area,open_periods,status,status_label,note,count,capacity,updated_at}]`
+  （≤500）；`status` ∈ `open` / `closed` / `planned` / `unknown`，
+  `count` 可为 `null` 表示当日无实时人数。
+- `GET /api/info_feed/widgets/<widget_id>`：优先读取 `feed_widgets/<id>.json`，
+  缺失时回退到 `widgets.example.json` 的中性示例并标记 `example:true`；
+  同时返回 `refresh{configured, cooldown_sec}`。
+- `POST /api/info_feed/widgets/<widget_id>/refresh`：读取 `webhooks.json`，
+  仅允许本机 webhook；冷却期内返回 `{ok:true, cooldown:true, retry_after}`，
+  触发成功返回 `{ok:true, started|running:true}`；未配置钩子返回
+  `{ok:false, error:{code:"hook_unavailable"}}`。状态持久化在
+  `feed_widgets/refresh_state.json`，重启后冷却仍然有效。
+- 动态路径 `<widget_id>` 由宿主插件注册表统一匹配：命中的路径参数会并入
+  handler 的 `query`（如 `query["widget_id"]`），Web 与 Gateway 行为一致。
 
 ---
 
@@ -1864,6 +1960,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.15 | `info_feed` 1.1：学年校历（多学期、来源优先级防覆盖、照片转校历导入与本地 OCR 钩子）、已阅收纳（`feed_read.json` 与筛选计数）、订阅徽章点击直达、`slot_grid` / `occupancy_list` 快捷子视图（`feed_widgets/`、本机 webhook 刷新与冷却）；宿主插件注册表支持 `<param>` 动态路径并与 Web / Gateway 统一注入 query；Study Pack 合订本为含「习题」的 `compilation` 拆出 `习题汇编` 语义徽章 |
 | 2026-12-13 | 1.14 | 官方插件 `info_feed`（资讯与公告聚合）：`state/feed_*.json` 两级目录 / 条目 / 订阅 / 加待办去重契约；`GET /api/info_feed`、订阅、加待办与本地同步接口；`host_api.add_ddl` 通用待办写入与 `ddl.added` 广播；「资讯」标签页快捷入口、订阅树、时间轴卡片与一键加待办 |
 | 2026-12-13 | 1.13 | Study Pack 1.1「合订本与资料汇编」：`compendiums.json` 索引与课程 `compendiums/` 目录（§3.11）；`/api/compendiums` 列表、二进制上传、pypdf 装订（目录书签）与 reportlab 知识砖精选汇编、安全删除；宿主 `api_handlers` 新增 `binary` 标记（64 MB 上限），`/api/file` 新增 `compendiums` 根；笔记栏置顶分区、语义分色卡片与分屏 PDF 预览 |
 | 2026-12-13 | 1.12 | 响应式双栏仪表盘：「概览」KPI 胶囊条 + 1.35fr / 1fr 驾驶舱（今日课表、紧急 DDL、冲刺与考试、健康简报），`/api/overview` 新增 `exams`；「事务与监控」固定工具栏 + 列表视图 1.6fr / 1fr（待办主区 + 吸顶监控侧栏，`/api/affairs` 新增 `completed_ddls`）与全宽日历视图；插件清单新增 `calendar_view` 挂载声明，`calendar_sync` 1.2 提供 `GET /api/plugins/calendar_sync/grid` 周 / 月聚合与 `web/calendar.js` 可视化日历（教学周翻页、课程分色、DDL / 考试分层、轻量增改与快速添加待办） |

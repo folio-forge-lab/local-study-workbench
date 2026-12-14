@@ -1,4 +1,4 @@
-/* Info Feed · 资讯与公告聚合：快捷入口、订阅树、时间轴卡片与一键加待办。 */
+/* Info Feed · 资讯与公告聚合：快捷入口、订阅树、时间轴卡片、已阅收纳、学年校历与快捷子视图。 */
 (function(){
   const F = window.FolioForge;
   if(!F) return;
@@ -8,21 +8,64 @@
     "教务": "blue", "学术": "violet", "就业": "teal",
     "活动": "amber", "通知": "slate", "其他": "slate",
   };
+  const STATUS_TONES = {
+    open: ["green", "开餐中"], closed: ["slate", "已闭餐"],
+    planned: ["blue", "按作息"], unknown: ["amber", "时段未配置"],
+  };
   const STYLE_ID = "info-feed-style";
+  const CALENDAR_PROMPT = [
+    "你是校历信息提取助手。请从图片中识别学年校历，只输出一个 JSON 对象，",
+    "不要输出解释、前言或 Markdown 代码块。JSON 结构如下：",
+    "{",
+    "  \"academic_year\": \"2026-2027\",",
+    "  \"title\": \"2026–2027 学年校历\",",
+    "  \"semesters\": [",
+    "    {",
+    "      \"id\": \"2026-2027-fall\",",
+    "      \"name\": \"第一学期\",",
+    "      \"start_date\": \"YYYY-MM-DD\",",
+    "      \"teaching_weeks\": 16,",
+    "      \"closures\": [{\"label\": \"停课名称\", \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"}],",
+    "      \"makeups\": [{\"label\": \"照常上课\", \"date\": \"YYYY-MM-DD\"}],",
+    "      \"exam_weeks\": {\"label\": \"考试周\", \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"},",
+    "      \"vacation\": {\"label\": \"寒假\", \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"}",
+    "    }",
+    "  ]",
+    "}",
+    "字段说明：日期一律 YYYY-MM-DD；teaching_weeks 为教学周数量；closures 记录停课，",
+    "makeups 记录周末照常上课；exam_weeks 与 vacation 可省略；暑假等无结束日期时 end 留空。",
+    "不确定的字段请省略，不要编造。",
+  ].join("\n");
+  const EMPTY_WIDGET_UI = {
+    area: "", day: "", status: "", q: "", nowFree: false, allFree: false,
+  };
 
   let DATA = null;
-  let STATE = {filter: "subscribed", q: ""};
+  let STATE = {
+    filter: "subscribed", q: "", showRead: false,
+    view: "feed", widgetId: "", widget: null,
+    widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
+    calendar: null, calendarMode: "view", importImage: "", importCalendar: null,
+  };
+  let PANEL = null;
   let searchTimer = null;
+  let jsonTimer = null;
 
   const esc = value => F.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
+  const pad2 = n => String(n).padStart(2, "0");
 
   const CSS = `
   .if-page{display:flex;flex-direction:column;gap:12px}
   .if-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px}
   .if-quick{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .if-toolbar input[type=search]{flex:1;min-width:200px;max-width:340px}
+  .if-toggle{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);
+    white-space:nowrap;cursor:pointer}
   .if-counts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 2px}
+  .if-subs-badge{cursor:pointer;border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8;
+    border-radius:999px;padding:2px 10px;font-size:11.5px;font-weight:650}
+  .if-subs-badge:hover{background:#dbeafe}
   .if-timeline{display:flex;flex-direction:column;gap:14px}
   .if-group{display:flex;flex-direction:column;gap:8px}
   .if-group-hd{display:flex;align-items:center;gap:8px;padding:2px 2px 0}
@@ -31,6 +74,7 @@
   .if-cards{display:flex;flex-direction:column;gap:8px}
   .if-card{background:var(--card);border:1px solid var(--line);border-radius:12px;
     padding:11px 13px;box-shadow:var(--shadow-1)}
+  .if-card.read{opacity:.82;background:#fbfcfe}
   .if-card-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .if-source{font-size:11.5px;color:var(--muted)}
   .if-group-name{font-size:11px;color:var(--faint);margin-left:auto}
@@ -49,18 +93,50 @@
   .if-modal{background:#fff;border-radius:16px;border:1px solid var(--line);
     box-shadow:var(--shadow-lg);width:min(720px,calc(100vw - 24px));
     max-height:86vh;display:flex;flex-direction:column}
+  .if-modal.wide{width:min(980px,calc(100vw - 20px))}
   .if-modal>header{display:flex;align-items:center;gap:8px;padding:11px 14px;
     border-bottom:1px solid var(--line)}
   .if-modal-body{padding:12px 14px 16px;overflow:auto}
-  .if-cal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
-    gap:8px;margin-bottom:10px}
-  .if-cal-grid div{background:var(--soft);border-radius:10px;padding:9px 11px}
-  .if-cal-grid b{display:block;font-size:10.5px;color:var(--muted);font-weight:550}
-  .if-cal-grid span{font-size:13px;font-weight:650;color:var(--ink)}
-  .if-cal-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
-  .if-cal-form label{font-size:12px;color:var(--muted)}
-  .if-cal-result{background:var(--blue-soft);border-radius:9px;padding:8px 10px;
-    font-size:12.5px;color:var(--ink)}
+  .if-cal-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    background:linear-gradient(135deg,#eff6ff,#f8fbff);border:1px solid #dbeafe;
+    border-radius:12px;padding:10px 12px;margin-bottom:12px}
+  .if-cal-top b{font-size:14px;color:var(--ink)}
+  .if-cal-top .if-cal-banner{font-size:13px;font-weight:700;color:#1d4ed8}
+  .if-cal-top .spacer{flex:1}
+  .if-cal-sem{border:1px solid var(--line);border-radius:12px;padding:10px 12px;
+    margin-bottom:12px}
+  .if-cal-sem-hd{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+    margin-bottom:8px}
+  .if-cal-sem-hd b{font-size:13.5px;color:var(--ink)}
+  .if-cal-sem-hd span{font-size:11.5px;color:var(--muted)}
+  .if-cal-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  .if-cal-chip{background:var(--soft);border-radius:8px;padding:3px 8px;
+    font-size:11.5px;color:var(--text)}
+  .if-cal-chip.amber{background:#fffbeb;color:#92400e}
+  .if-cal-chip.blue{background:#eff6ff;color:#1d4ed8}
+  .if-weeks{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));
+    gap:6px;margin:8px 0}
+  .if-week{background:var(--soft);border:1px solid transparent;border-radius:9px;
+    padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+  .if-week b{font-size:11.5px;color:var(--ink)}
+  .if-week span{font-size:10.5px;color:var(--muted)}
+  .if-week.now{background:#eff6ff;border-color:#2563eb;box-shadow:0 0 0 2px #bfdbfe inset}
+  .if-week.now b{color:#1d4ed8}
+  .if-cal-lines{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+  .if-cal-line{font-size:11.5px;color:var(--text);line-height:1.6}
+  .if-cal-line b{color:var(--ink);margin-right:4px}
+  .if-cal-import{border:1px dashed #c7d2fe;border-radius:12px;padding:10px 12px;
+    margin-bottom:10px;background:#f8faff}
+  .if-cal-drop{border:1px dashed #a5b4fc;border-radius:10px;padding:18px 12px;
+    text-align:center;color:var(--muted);font-size:12.5px;cursor:pointer;
+    background:#fff}
+  .if-cal-drop:hover{border-color:#6366f1;color:#4338ca}
+  .if-cal-img{max-width:100%;max-height:260px;border-radius:10px;margin-top:8px;
+    display:none;border:1px solid var(--line)}
+  .if-cal-json{width:100%;min-height:120px;border:1px solid var(--line);
+    border-radius:10px;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;
+    font-size:11.5px;line-height:1.55;resize:vertical}
+  .if-cal-preview{margin-top:10px}
   .if-tree{display:flex;flex-direction:column;gap:10px;margin-top:8px}
   .if-tree-group{border:1px solid var(--line);border-radius:11px;overflow:hidden}
   .if-tree-hd{display:flex;align-items:center;gap:8px;padding:8px 11px;
@@ -72,6 +148,56 @@
   .if-tree-row input{flex:none}
   .if-tree-name{font-weight:600;min-width:0;word-break:break-word}
   .if-tree-row .hint{margin-left:auto;white-space:nowrap}
+  .if-widget{display:flex;flex-direction:column;gap:10px}
+  .if-widget-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:9px 12px}
+  .if-widget-bar b{font-size:13.5px;color:var(--ink)}
+  .if-widget-bar .spacer{flex:1}
+  .if-widget-panel{background:var(--card);border:1px solid var(--line);
+    border-radius:12px;padding:12px}
+  .if-w-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    margin-bottom:10px}
+  .if-w-controls select,.if-w-controls input{border:1px solid var(--line);
+    border-radius:8px;padding:4px 8px;font-size:12px;background:#fff}
+  .if-w-days{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .if-w-day{border:1px solid var(--line);background:#fff;border-radius:9px;
+    padding:5px 10px;font-size:12px;cursor:pointer;display:flex;flex-direction:column;
+    align-items:center;gap:1px;min-width:64px}
+  .if-w-day span{font-size:10px;color:var(--muted)}
+  .if-w-day.active{background:#eff6ff;border-color:#2563eb;color:#1d4ed8;
+    font-weight:650}
+  .if-w-day[disabled]{opacity:.45;cursor:not-allowed}
+  .if-w-grid-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px}
+  .if-w-grid{border-collapse:collapse;width:100%;font-size:11.5px}
+  .if-w-grid th,.if-w-grid td{border-bottom:1px solid var(--line);
+    border-right:1px solid var(--line);padding:4px 5px;text-align:center;
+    white-space:nowrap}
+  .if-w-grid th{background:var(--soft);color:var(--muted);font-weight:600}
+  .if-w-grid th.now{border:2px solid #2563eb;color:#1d4ed8;background:#eff6ff}
+  .if-w-grid td.room{text-align:left;font-weight:600;color:var(--ink)}
+  .if-w-grid td.seats{color:var(--muted)}
+  .if-w-cell{width:26px;height:20px;border-radius:5px;display:inline-block}
+  .if-w-cell.free{background:rgba(76,175,80,.85)}
+  .if-w-cell.busy{background:#e5e7eb}
+  .if-w-cell.unknown{background:#f8fafc;border:1px dashed #e2e8f0}
+  .if-w-legend{display:flex;gap:12px;font-size:11px;color:var(--muted);margin-top:8px}
+  .if-w-legend i{display:inline-block;width:12px;height:12px;border-radius:4px;
+    margin-right:4px;vertical-align:-2px}
+  .if-w-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));
+    gap:8px}
+  .if-w-card{border:1px solid var(--line);border-radius:11px;padding:10px 11px;
+    display:flex;flex-direction:column;gap:5px;background:#fff}
+  .if-w-card.open{border-color:#bbf7d0;box-shadow:0 0 0 2px #dcfce7 inset}
+  .if-w-card-hd{display:flex;align-items:center;gap:6px}
+  .if-w-card-hd b{font-size:13px;color:var(--ink)}
+  .if-w-card-hd .hint{margin-left:auto}
+  .if-w-periods{font-size:11px;color:var(--muted)}
+  .if-w-note{font-size:11.5px;color:var(--text)}
+  .if-w-bar{height:8px;border-radius:99px;background:#eef2f7;overflow:hidden}
+  .if-w-bar span{display:block;height:100%;background:#22c55e}
+  .if-w-bar.warn span{background:#f59e0b}
+  .if-w-count{font-size:11px;color:var(--muted)}
   @media(max-width:720px){
     .if-toolbar input[type=search]{max-width:none;width:100%;flex:1 1 100%}
     .if-toolbar .if-quick{flex:1 1 100%}
@@ -109,8 +235,7 @@
 
   function fmtDate(day){
     if(!day) return "—";
-    const pad = n => String(n).padStart(2, "0");
-    return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+    return `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
   }
 
   function fmtClock(value){
@@ -118,17 +243,29 @@
     return match ? `${match[1]}:${match[2]}` : "";
   }
 
+  function fmtRange(item){
+    if(!item || !item.start) return "";
+    const start = parseFeedDate(item.start);
+    const end = parseFeedDate(item.end);
+    const head = start ? `${start.getMonth() + 1}月${start.getDate()}日` : item.start;
+    if(!end || item.end === item.start){
+      return `${head}${start ? " " + WEEKDAYS[start.getDay()] : ""}`;
+    }
+    return `${head}–${end.getMonth() + 1}月${end.getDate()}日`;
+  }
+
   function closeModal(){
     const mask = document.getElementById("if-modal-mask");
     if(mask) mask.remove();
   }
 
-  function openModal(title, html){
+  function openModal(title, html, opts){
     closeModal();
+    const wide = opts && opts.wide ? " wide" : "";
     const mask = document.createElement("div");
     mask.className = "if-modal-mask";
     mask.id = "if-modal-mask";
-    mask.innerHTML = `<div class="if-modal">
+    mask.innerHTML = `<div class="if-modal${wide}">
       <header><b>${esc(title)}</b><span class="spacer"></span>
         <button type="button" class="btn ghost small" id="if-modal-close">关闭</button></header>
       <div class="if-modal-body">${html}</div>
@@ -141,44 +278,323 @@
     return mask;
   }
 
-  function openCalendarWidget(){
-    const semester = (DATA && DATA.semester) || {};
-    const start = parseFeedDate(semester.start_date);
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const weekOf = day => start
-      ? Math.floor((day.getTime() - start.getTime()) / 86400000 / 7) + 1
-      : null;
-    const currentWeek = start ? weekOf(today) : null;
-    const mask = openModal("日程 / 周期视图", `
-      <div class="if-cal-grid">
-        <div><b>学期</b><span>${esc(semester.display_name || semester.id || "—")}</span></div>
-        <div><b>周期起始日</b><span>${start ? fmtDate(start) : "未配置"}</span></div>
-        <div><b>今天</b><span>${fmtDate(today)} ${WEEKDAYS[today.getDay()]}</span></div>
-        <div><b>当前周数</b><span>${start
-          ? (currentWeek > 0 ? `第 ${currentWeek} 周` : "未开学")
-          : "—"}</span></div>
-      </div>
-      <div class="if-cal-form">
-        <label>计算指定日期</label>
-        <input type="date" id="if-cal-date" value="${fmtDate(today)}">
-        <button type="button" class="btn primary small" id="if-cal-go">计算</button>
-      </div>
-      <div class="if-cal-result" id="if-cal-result"></div>`);
-    const compute = () => {
-      const box = mask.querySelector("#if-cal-result");
-      const day = parseFeedDate(mask.querySelector("#if-cal-date").value);
-      if(!start){ box.textContent = "当前学期未配置起始日，无法计算周数。"; return; }
-      if(!day){ box.textContent = "请选择有效日期。"; return; }
-      const week = weekOf(day);
-      box.textContent = week > 0
-        ? `${fmtDate(day)} 是第 ${week} 教学周 ${WEEKDAYS[day.getDay()]}（周期第 ${week} 周）`
-        : `${fmtDate(day)} 在周期起始日之前。`;
-    };
-    mask.querySelector("#if-cal-go").onclick = compute;
-    compute();
+  function modalTitle(mask, text){
+    const node = mask && mask.querySelector("header b");
+    if(node) node.textContent = text;
   }
 
+  function setFeedVisible(showFeed){
+    const feed = document.getElementById("if-feed-view");
+    const widget = document.getElementById("if-widget-view");
+    if(feed) feed.hidden = !showFeed;
+    if(widget) widget.hidden = showFeed;
+  }
+
+  /* -------------------------------------------------- 学年校历面板 ---- */
+  function fmtEventLine(label, items, rangeMode){
+    if(!items || !items.length) return "";
+    const text = items.map(item=>{
+      if(rangeMode && item.end && item.end !== item.start){
+        return `${fmtRange(item)} ${esc(item.label || label)}`;
+      }
+      return `${fmtRange(item)}${item.label ? " " + esc(item.label) : ""}`;
+    }).join("；");
+    return `<div class="if-cal-line"><b>${esc(label)}</b>${text}</div>`;
+  }
+
+  function calendarSemesterHtml(semester, compact){
+    const weeks = semester.weeks || [];
+    const weekCards = weeks.map(week=>`<div class="if-week ${week.is_current ? "now" : ""}">
+      <b>第 ${week.index} 周</b><span>${esc(week.label)}</span></div>`).join("");
+    const exam = semester.exam_weeks;
+    const vacation = semester.vacation;
+    const chips = [];
+    if(exam && exam.start){
+      chips.push(`<span class="if-cal-chip blue">${esc(exam.label || "考试周")} ${fmtRange(exam)}</span>`);
+    }
+    if(vacation && vacation.start){
+      chips.push(`<span class="if-cal-chip amber">${esc(vacation.label || "假期")} ${fmtRange(vacation)}${vacation.end ? "" : " 起"}</span>`);
+    }
+    return `<section class="if-cal-sem">
+      <div class="if-cal-sem-hd"><b>${esc(semester.name)}</b>
+        <span>开学 ${esc(semester.start_date)} · 教学周 1–${semester.teaching_weeks}</span></div>
+      <div class="if-cal-chips">${chips.join("")}</div>
+      <div class="if-weeks">${weekCards}</div>
+      <div class="if-cal-lines">
+        <div class="if-cal-line"><b>开学</b>${fmtRange({start: semester.start_date})}</div>
+        ${fmtEventLine("停课", semester.closures, true)}
+        ${fmtEventLine("照常上课", semester.makeups, false)}
+        ${!compact && exam && exam.start
+          ? `<div class="if-cal-line"><b>${esc(exam.label || "考试周")}</b>${fmtRange(exam)}</div>` : ""}
+        ${!compact && vacation && vacation.start
+          ? `<div class="if-cal-line"><b>${esc(vacation.label || "假期")}</b>${fmtRange(vacation)}${vacation.end ? "" : " 起"}</div>` : ""}
+      </div>
+    </section>`;
+  }
+
+  function calendarBodyHtml(view, compact){
+    const calendar = (view && view.calendar) || view || {};
+    const current = (view && view.current) || {};
+    const banner = current.banner
+      ? `<div class="if-cal-banner">${esc(current.banner)}</div>` : "";
+    const semesters = calendar.semesters || [];
+    if(!semesters.length){
+      return `<div class="empty">尚未配置校历。可点右上角「导入 / 照片转校历」，
+        或粘贴 JSON 生成预览后保存。</div>`;
+    }
+    const importButton = compact ? "" :
+      `<button type="button" class="btn primary small" id="if-cal-import-open">导入 / 照片转校历</button>`;
+    return `<div class="if-cal-top">
+        <b>${esc(calendar.title || "学年校历")}</b>${banner}
+        <span class="spacer"></span>${importButton}</div>
+      ${semesters.map(item=>calendarSemesterHtml(item, compact)).join("")}
+      ${compact ? "" : `<p class="hint">校历保存在 <code>state/academic_calendar.json</code>；
+        手动导入的优先级高于自动同步，不会被定时同步覆盖。</p>`}`;
+  }
+
+  async function openAcademicCalendar(){
+    STATE.calendarMode = "view";
+    const mask = openModal("校历 / 周期视图",
+      `<div class="empty">加载中…</div>`, {wide: true});
+    await fetchCalendar(mask);
+  }
+
+  async function fetchCalendar(mask){
+    try{
+      const data = await F.api("/api/info_feed/academic-calendar");
+      STATE.calendar = data;
+      STATE.calendarMode = "view";
+      modalTitle(mask, "校历 / 周期视图");
+      mask.querySelector(".if-modal-body").innerHTML = calendarBodyHtml(data);
+      const open = mask.querySelector("#if-cal-import-open");
+      if(open) open.onclick = ()=>renderCalendarImport(mask);
+    }catch(err){
+      mask.querySelector(".if-modal-body").innerHTML =
+        `<div class="empty">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderCalendarImport(mask){
+    STATE.calendarMode = "import";
+    STATE.importImage = "";
+    STATE.importCalendar = null;
+    modalTitle(mask, "导入 / 照片转校历");
+    mask.querySelector(".if-modal-body").innerHTML = `
+      <div class="if-cal-top">
+        <button type="button" class="btn ghost small" id="if-cal-back">‹ 返回校历</button>
+        <b>照片转校历</b><span class="spacer"></span>
+        <button type="button" class="btn small" id="if-cal-copy-prompt">复制校历识别提示词</button>
+      </div>
+      <div class="if-cal-import">
+        <div class="if-cal-drop" id="if-cal-drop">点击选择校历照片，或按 Ctrl+V 粘贴截图</div>
+        <input type="file" id="if-cal-file" accept="image/*" hidden>
+        <img class="if-cal-img" id="if-cal-img" alt="校历预览">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button type="button" class="btn primary small" id="if-cal-parse">解析图片</button>
+          <span class="hint" id="if-cal-parse-status">未配置本地解析钩子时，请走下方通用模式。</span>
+        </div>
+      </div>
+      <p class="hint">通用模式：复制上方提示词交给任意多模态助手识别，把返回的 JSON
+        粘贴到下方文本框，实时预览确认后保存。</p>
+      <textarea class="if-cal-json" id="if-cal-json"
+        placeholder="在此粘贴校历 JSON…"></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button type="button" class="btn small" id="if-cal-parse-json">生成预览</button>
+        <button type="button" class="btn primary small" id="if-cal-save" disabled>保存并应用</button>
+        <span class="hint" id="if-cal-import-status"></span>
+      </div>
+      <div class="if-cal-preview" id="if-cal-import-preview"></div>`;
+    bindCalendarImport(mask);
+  }
+
+  function setImportPreview(mask, calendar){
+    const box = mask.querySelector("#if-cal-import-preview");
+    if(!box) return;
+    if(!calendar){
+      box.innerHTML = "";
+      const save = mask.querySelector("#if-cal-save");
+      if(save) save.disabled = true;
+      return;
+    }
+    const today = new Date();
+    const fakeView = {
+      calendar, current: {
+        banner: `${calendar.title || "校历预览"} · 数据待保存`,
+      },
+    };
+    box.innerHTML = `<div class="if-cal-top"><b>预览</b>
+      <span class="hint">确认学期与周次无误后保存</span></div>
+      ${calendarBodyHtml(fakeView, true)}`;
+    const save = mask.querySelector("#if-cal-save");
+    if(save) save.disabled = false;
+  }
+
+  function parseCalendarJson(text){
+    let raw;
+    try{
+      raw = JSON.parse(text);
+    }catch(err){
+      throw new Error("JSON 解析失败：" + err.message);
+    }
+    if(raw && raw.calendar && !raw.semesters) raw = raw.calendar;
+    if(!raw || typeof raw !== "object") throw new Error("JSON 顶层必须是对象。");
+    const semesters = Array.isArray(raw.semesters) ? raw.semesters : [];
+    if(!semesters.length) throw new Error("semesters 至少需要一个学期。");
+    const cleaned = semesters.map((item, index)=>{
+      if(!item || typeof item !== "object") return null;
+      const start = String(item.start_date || "").trim();
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(start)){
+        throw new Error(`第 ${index + 1} 个学期缺少合法的 start_date。`);
+      }
+      const weeks = Math.max(1, Math.min(30,
+        Number(item.teaching_weeks || 16) || 16));
+      return {
+        id: String(item.id || `semester-${index + 1}`),
+        name: String(item.name || `第${index + 1}学期`),
+        start_date: start,
+        teaching_weeks: weeks,
+        closures: Array.isArray(item.closures) ? item.closures : [],
+        makeups: Array.isArray(item.makeups) ? item.makeups : [],
+        exam_weeks: item.exam_weeks || null,
+        vacation: item.vacation || null,
+      };
+    }).filter(Boolean);
+    return {
+      academic_year: String(raw.academic_year || ""),
+      title: String(raw.title || (raw.academic_year
+        ? raw.academic_year + " 学年校历" : "学年校历")),
+      semesters: cleaned,
+    };
+  }
+
+  function bindCalendarImport(mask){
+    const back = mask.querySelector("#if-cal-back");
+    if(back) back.onclick = ()=>{
+      STATE.calendarMode = "view";
+      STATE.importImage = "";
+      STATE.importCalendar = null;
+      modalTitle(mask, "校历 / 周期视图");
+      mask.querySelector(".if-modal-body").innerHTML =
+        calendarBodyHtml(STATE.calendar || {});
+      const open = mask.querySelector("#if-cal-import-open");
+      if(open) open.onclick = ()=>renderCalendarImport(mask);
+    };
+    const drop = mask.querySelector("#if-cal-drop");
+    const file = mask.querySelector("#if-cal-file");
+    const img = mask.querySelector("#if-cal-img");
+    const setImage = dataUrl =>{
+      STATE.importImage = dataUrl || "";
+      if(img){
+        img.src = STATE.importImage;
+        img.style.display = STATE.importImage ? "block" : "none";
+      }
+    };
+    drop.onclick = ()=>file.click();
+    file.onchange = ()=>{
+      const picked = file.files && file.files[0];
+      if(!picked) return;
+      const reader = new FileReader();
+      reader.onload = ()=>setImage(String(reader.result || ""));
+      reader.readAsDataURL(picked);
+    };
+    mask._setImage = setImage;
+
+    const copy = mask.querySelector("#if-cal-copy-prompt");
+    copy.onclick = async ()=>{
+      try{
+        await navigator.clipboard.writeText(CALENDAR_PROMPT);
+        F.toast("已复制校历识别提示词");
+      }catch(err){
+        const ta = document.createElement("textarea");
+        ta.value = CALENDAR_PROMPT;
+        document.body.appendChild(ta);
+        ta.select();
+        try{ document.execCommand("copy"); F.toast("已复制校历识别提示词"); }
+        catch(e){ F.toast("复制失败，请手动选中提示词"); }
+        ta.remove();
+      }
+    };
+
+    const status = mask.querySelector("#if-cal-parse-status");
+    mask.querySelector("#if-cal-parse").onclick = async ()=>{
+      const dataUrl = STATE.importImage;
+      if(!dataUrl){ F.toast("请先选择或粘贴校历照片"); return; }
+      status.textContent = "解析中…";
+      try{
+        const data = await F.api("/api/info_feed/academic-calendar/parse-image",
+          {method: "POST", body: JSON.stringify({
+            image_base64: dataUrl,
+            mime_type: (dataUrl.match(/^data:([^;]+)/) || [])[1] || "image/png",
+          })});
+        const calendar = data.calendar || data;
+        const text = JSON.stringify(calendar, null, 2);
+        mask.querySelector("#if-cal-json").value = text;
+        applyJsonPreview(mask, text);
+        status.textContent = "已解析，请核对预览。";
+      }catch(err){
+        status.textContent = err.message;
+        F.toast(err.message);
+      }
+    };
+
+    const applyJsonPreview = (target, text)=>{
+      const importStatus = target.querySelector("#if-cal-import-status");
+      try{
+        const calendar = parseCalendarJson(text);
+        STATE.importCalendar = calendar;
+        setImportPreview(target, calendar);
+        if(importStatus) importStatus.textContent = "预览已更新。";
+      }catch(err){
+        STATE.importCalendar = null;
+        setImportPreview(target, null);
+        if(importStatus) importStatus.textContent = err.message;
+      }
+    };
+    const textarea = mask.querySelector("#if-cal-json");
+    textarea.oninput = ()=>{
+      clearTimeout(jsonTimer);
+      jsonTimer = setTimeout(()=>applyJsonPreview(mask, textarea.value), 360);
+    };
+    mask.querySelector("#if-cal-parse-json").onclick =
+      ()=>applyJsonPreview(mask, textarea.value);
+    mask.querySelector("#if-cal-save").onclick = async ()=>{
+      const calendar = STATE.importCalendar;
+      if(!calendar){ F.toast("请先生成预览"); return; }
+      try{
+        await F.api("/api/info_feed/academic-calendar", {
+          method: "POST",
+          body: JSON.stringify({
+            calendar, source: "manual", source_priority: 100,
+          }),
+        });
+        F.toast("校历已保存并应用");
+        await fetchCalendar(mask);
+      }catch(err){
+        F.toast(err.message);
+      }
+    };
+  }
+
+  document.addEventListener("paste", event=>{
+    if(STATE.calendarMode !== "import") return;
+    const mask = document.getElementById("if-modal-mask");
+    if(!mask || typeof mask._setImage !== "function") return;
+    const items = (event.clipboardData && event.clipboardData.items) || [];
+    for(const item of items){
+      if(item.type && item.type.indexOf("image/") === 0){
+        const file = item.getAsFile();
+        if(!file) continue;
+        const reader = new FileReader();
+        reader.onload = ()=>mask._setImage(String(reader.result || ""));
+        reader.readAsDataURL(file);
+        event.preventDefault();
+        F.toast("已粘贴校历图片");
+        return;
+      }
+    }
+  });
+
+  /* -------------------------------------------------- 快捷入口 ---- */
   function renderQuick(panel){
     const box = panel.querySelector("#if-quick");
     const links = (DATA && DATA.quick_links) || [];
@@ -187,24 +603,35 @@
         return `<button type="button" class="btn small" data-quick="${esc(link.id)}">
           📅 ${esc(link.label)}</button>`;
       }
+      if(link.type === "widget"){
+        return `<button type="button" class="btn small" data-widget="${esc(link.widget_id)}">
+          ▦ ${esc(link.label)}</button>`;
+      }
       return `<a class="btn small" href="${esc(link.url)}" target="_blank"
         rel="noreferrer">${esc(link.label)}</a>`;
     }).join("");
     box.querySelectorAll("[data-quick]").forEach(btn=>{
-      btn.onclick = openCalendarWidget;
+      btn.onclick = openAcademicCalendar;
+    });
+    box.querySelectorAll("[data-widget]").forEach(btn=>{
+      btn.onclick = ()=>openWidget(btn.dataset.widget);
     });
   }
 
   function renderCounts(panel){
     const box = panel.querySelector("#if-counts");
     const counts = (DATA && DATA.counts) || {};
+    const scope = (DATA && DATA.filter) === "all" ? "全部来源" : "已订阅来源";
     box.innerHTML = [
       badge("blue", `共 ${counts.visible || 0} 条`),
-      badge("slate", `信源已订阅 ${counts.subscribed_sources || 0}/${counts.sources || 0}`),
+      `<button type="button" class="if-subs-badge" id="if-subs-badge"
+        title="点击管理订阅">信源已订阅 ${counts.subscribed_sources || 0}/${counts.sources || 0}</button>`,
       badge("amber", `今天 ${counts.today || 0} 条`),
-      `<span class="hint">${(DATA && DATA.filter) === "all"
-        ? "显示全部来源" : "仅显示已订阅来源"}</span>`,
+      `<span class="hint">${scope}${(DATA && DATA.show_read)
+        ? " · 含已阅" : " · 仅未读"}</span>`,
     ].join("");
+    const badgeBtn = box.querySelector("#if-subs-badge");
+    if(badgeBtn) badgeBtn.onclick = ()=>openSubscriptions(PANEL || panel);
   }
 
   function itemCard(item){
@@ -218,10 +645,11 @@
     if(item.deadline){
       meta.push(`<span class="if-deadline">报名截止 ${esc(F.fmtWhen(item.deadline))}</span>`);
     }
-    return `<article class="if-card">
+    return `<article class="if-card ${item.read ? "read" : ""}">
       <div class="if-card-top">
         ${badge(tone, item.category)}
         ${item.requires_signup ? badge("red", "要报名") : ""}
+        ${item.read ? badge("slate", "已阅") : ""}
         <span class="if-source">${esc(item.source_name)}</span>
         <span class="if-group-name">${esc(item.group_name)}</span>
       </div>
@@ -232,10 +660,15 @@
         <button type="button" class="btn small ${item.added ? "" : "primary"}"
           data-add="${esc(item.id)}" ${item.added ? "disabled" : ""}>
           ${item.added ? "已加待办" : "加进待办"}</button>
+        <button type="button" class="btn ghost small"
+          data-read-toggle="${esc(item.id)}" data-read-state="${item.read ? "1" : "0"}">
+          ${item.read ? "取消已阅" : "已阅"}</button>
         ${item.url ? `<a class="btn ghost small" href="${esc(item.url)}"
           target="_blank" rel="noreferrer">原文</a>` : ""}
         ${item.added && item.added_at
           ? `<span class="hint">已加于 ${esc(F.fmtWhen(item.added_at))}</span>` : ""}
+        ${item.read && item.read_at
+          ? `<span class="hint">已阅于 ${esc(F.fmtWhen(item.read_at))}</span>` : ""}
       </div>
     </article>`;
   }
@@ -244,8 +677,10 @@
     const box = panel.querySelector("#if-timeline");
     const items = (DATA && DATA.items) || [];
     if(!items.length){
+      const showRead = !!(DATA && DATA.show_read);
       box.innerHTML = `<div class="card"><div class="empty">
-        暂无匹配资讯；请调整关键词，或点右上角「+ 添加订阅」选择更多信源。</div></div>`;
+        暂无匹配资讯；请调整关键词，${showRead ? "" : "或打开「显示已阅」，"}
+        或点右上角「+ 添加订阅」选择更多信源。</div></div>`;
       return;
     }
     const order = [];
@@ -266,6 +701,9 @@
     </section>`).join("");
     box.querySelectorAll("[data-add]").forEach(btn=>{
       btn.onclick = ()=>addTodo(btn);
+    });
+    box.querySelectorAll("[data-read-toggle]").forEach(btn=>{
+      btn.onclick = ()=>toggleRead(btn);
     });
   }
 
@@ -293,12 +731,51 @@
     }
   }
 
+  async function toggleRead(btn){
+    const itemId = btn.dataset.readToggle;
+    const nextRead = btn.dataset.readState !== "1";
+    btn.disabled = true;
+    try{
+      await F.api("/api/info_feed/read", {
+        method: "POST",
+        body: JSON.stringify({item_id: itemId, read: nextRead}),
+      });
+      F.toast(nextRead ? "已收进「已阅」" : "已恢复为未读");
+      await load(PANEL);
+    }catch(err){
+      btn.disabled = false;
+      F.toast(err.message);
+    }
+  }
+
+  /* -------------------------------------------------- 订阅树 ---- */
   function paintTree(mask){
     const box = mask.querySelector("#if-tree");
     const groups = (DATA && DATA.groups) || [];
+    const subscribed = [];
+    groups.forEach(group=>{
+      (group.sources || []).forEach(source=>{
+        if(source.subscribed){
+          subscribed.push(Object.assign({group_name: group.name}, source));
+        }
+      });
+    });
+    const summary = `<section class="if-tree-group">
+      <div class="if-tree-hd"><b>当前已订阅（${subscribed.length}）</b>
+        <span class="hint">取消勾选立即生效</span></div>
+      ${subscribed.length ? subscribed.map(source=>`
+        <label class="if-tree-row">
+          <input type="checkbox" data-source="${esc(source.id)}"
+            value="${esc(source.id)}" checked>
+          <span class="if-tree-name">${esc(source.name)}</span>
+          ${badge("slate", source.group_name)}
+          <span class="hint">近期 ${source.recent_count} 条</span>
+        </label>`).join("") : `<div class="if-tree-row">
+          <span class="hint">还没有订阅任何信源</span></div>`}
+      </section>`;
     box.innerHTML = `<p class="meta">勾选后立即保存到本机
       <code>state/feed_subscriptions.json</code>；「已订阅」视图只展示勾选信源。</p>
-      <div class="if-tree">${groups.map(group=>`
+      <div class="if-tree">${summary}${groups.map(group=>`
         <section class="if-tree-group">
           <div class="if-tree-hd"><b>${esc(group.name)}</b>
             <span class="hint">已订阅 ${group.subscribed_count}/${group.source_count}</span></div>
@@ -313,9 +790,9 @@
         </section>`).join("")}</div>`;
     box.querySelectorAll("[data-source]").forEach(input=>{
       input.onchange = async ()=>{
-        const ids = Array.from(
+        const ids = Array.from(new Set(Array.from(
           box.querySelectorAll("[data-source]:checked"))
-          .map(el=>el.dataset.source);
+          .map(el=>el.dataset.source)));
         input.disabled = true;
         try{
           const data = await F.api("/api/info_feed/subscriptions", {
@@ -345,13 +822,323 @@
     paintTree(mask);
   }
 
+  /* -------------------------------------------------- 快捷子视图 ---- */
+  function widgetBarHtml(widget){
+    const updated = widget.updated_at ? `更新于 ${esc(F.fmtWhen(widget.updated_at))}` : "";
+    return `<div class="if-widget-bar">
+      <button type="button" class="btn ghost small" id="if-widget-back">‹ 返回资讯</button>
+      <b>${esc(widget.title)}</b>
+      <span class="hint">${updated}${widget.source_label ? " · " + esc(widget.source_label) : ""}</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn small" id="if-widget-refresh">刷新</button>
+    </div>`;
+  }
+
+  function slotGridHtml(widget){
+    const payload = widget.payload || {};
+    const days = payload.days || [];
+    const periods = payload.periods || [];
+    const rooms = payload.rooms || [];
+    const areas = payload.areas || [];
+    const current = payload.current || {};
+    const ui = STATE.widgetUi;
+    if(!ui.area && areas.length) ui.area = areas[0].id;
+    if(!ui.day && days.length){
+      const available = days.find(item=>item.available !== false);
+      ui.day = (available || days[0]).date;
+    }
+    const dayButtons = days.map(day=>{
+      const active = day.date === ui.day ? " active" : "";
+      const disabled = day.available === false ? " disabled" : "";
+      return `<button type="button" class="if-w-day${active}" data-w-day="${esc(day.date)}"
+        ${disabled}><b>${esc(day.label)}</b><span>${esc(day.weekday || "")}</span></button>`;
+    }).join("");
+    const areaOptions = areas.map(area=>`<option value="${esc(area.id)}"
+      ${area.id === ui.area ? "selected" : ""}>${esc(area.label)}</option>`).join("");
+    const currentPeriod = Number(current.period || 0);
+    const isCurrentDay = ui.day === current.date;
+    const head = periods.map(period=>{
+      const now = isCurrentDay && Number(period.index) === currentPeriod;
+      return `<th class="${now ? "now" : ""}" title="${esc(period.time || "")}">
+        ${esc(period.label)}</th>`;
+    }).join("");
+    const dayInfo = days.find(day=>day.date === ui.day) || {};
+    const dayRooms = rooms.filter(room=>!ui.area || room.area === ui.area);
+    const countNowFree = room=>{
+      const daySlots = (room.slots || {})[ui.day] || {};
+      return daySlots[String(currentPeriod)] === "free";
+    };
+    const countAllFree = room=>{
+      const daySlots = (room.slots || {})[ui.day] || {};
+      let seen = false;
+      for(const period of periods){
+        if(Number(period.index) < currentPeriod) continue;
+        seen = true;
+        if(daySlots[String(period.index)] !== "free") return false;
+      }
+      return seen;
+    };
+    let filtered = dayRooms;
+    if(ui.nowFree && isCurrentDay){
+      filtered = filtered.filter(countNowFree);
+    }
+    if(ui.allFree && isCurrentDay){
+      filtered = filtered.filter(countAllFree);
+    }
+    const rows = filtered.map(room=>{
+      const daySlots = (room.slots || {})[ui.day] || {};
+      const cells = periods.map(period=>{
+        const state = daySlots[String(period.index)];
+        const cls = state === "free" ? "free" : (state === "busy" ? "busy" : "unknown");
+        return `<td><span class="if-w-cell ${cls}" title="第 ${period.index} 节"></span></td>`;
+      }).join("");
+      return `<tr><td class="room">${esc(room.name)}</td>
+        <td class="seats">${room.seats || "—"}</td>${cells}</tr>`;
+    }).join("");
+    const note = widget.note ? `<p class="hint">${esc(widget.note)}</p>` : "";
+    const emptyHint = dayInfo.available === false
+      ? `<div class="empty">该日期暂无数据；上游只提供最近几天的时段。</div>`
+      : (filtered.length ? "" : `<div class="empty">当前筛选条件下没有可用场所。</div>`);
+    return `<div class="if-widget-panel">
+      <div class="if-w-controls">
+        <select id="if-w-area">${areaOptions}</select>
+        <label class="if-toggle"><input type="checkbox" id="if-w-now-free"
+          ${ui.nowFree ? "checked" : ""} ${isCurrentDay ? "" : "disabled"}> 现在空的</label>
+        <label class="if-toggle"><input type="checkbox" id="if-w-all-free"
+          ${ui.allFree ? "checked" : ""} ${isCurrentDay ? "" : "disabled"}> 当前可用</label>
+        <span class="hint">${esc(widget.subtitle || "")}</span>
+        <span class="spacer"></span>
+        <span class="hint">${isCurrentDay && currentPeriod
+          ? `当前第 ${currentPeriod} 节${current.in_session ? "" : "（即将开始）"}` : ""}</span>
+      </div>
+      ${note}
+      <div class="if-w-days">${dayButtons}</div>
+      ${dayInfo.available === false ? emptyHint :
+        `<div class="if-w-grid-wrap"><table class="if-w-grid">
+          <thead><tr><th>教室</th><th>座位</th>${head}</tr></thead>
+          <tbody>${rows}</tbody></table></div>
+         <div class="if-w-legend">
+           <span><i style="background:rgba(76,175,80,.85)"></i>空闲</span>
+           <span><i style="background:#e5e7eb"></i>占用</span>
+           <span><i style="background:#f8fafc;border:1px dashed #e2e8f0"></i>未知</span>
+         </div>${emptyHint}`}
+    </div>`;
+  }
+
+  function occupancyHtml(widget){
+    const payload = widget.payload || {};
+    const days = payload.days || [];
+    const places = payload.places || [];
+    const ui = STATE.widgetUi;
+    if(!ui.day && days.length){
+      ui.day = payload.default_date
+        || (days.find(day=>day.available !== false) || days[0]).date;
+    }
+    const dayButtons = days.map(day=>{
+      const active = day.date === ui.day ? " active" : "";
+      const disabled = day.available === false ? " disabled" : "";
+      return `<button type="button" class="if-w-day${active}" data-if-day="${esc(day.date)}"
+        ${disabled}><b>${esc(day.label)}</b><span>${esc(day.weekday || "")}</span></button>`;
+    }).join("");
+    const statusOptions = [
+      ["", "全部状态"], ["open", "开餐中"], ["closed", "已闭餐"],
+      ["planned", "按作息"], ["unknown", "时段未配置"],
+    ].map(([value, label])=>`<option value="${value}"
+      ${ui.status === value ? "selected" : ""}>${label}</option>`).join("");
+    const keyword = ui.q.trim().toLowerCase();
+    const filtered = places.filter(place=>{
+      if(ui.status && place.status !== ui.status) return false;
+      if(keyword){
+        const hay = [place.name, place.area, place.note, place.open_periods]
+          .join(" ").toLowerCase();
+        if(hay.indexOf(keyword) < 0) return false;
+      }
+      return true;
+    });
+    const cards = filtered.map(place=>{
+      const tone = STATUS_TONES[place.status] || STATUS_TONES.unknown;
+      const label = place.status_label || tone[1];
+      const capacity = Number(place.capacity || 0);
+      const count = place.count;
+      const ratio = capacity > 0 && count != null
+        ? Math.min(100, Math.round((count / capacity) * 100)) : null;
+      const bar = ratio == null ? "" : `<div class="if-w-bar ${ratio >= 85 ? "warn" : ""}">
+        <span style="width:${ratio}%"></span></div>
+        <div class="if-w-count">${count} / ${capacity} 人（${ratio}%）</div>`;
+      const updated = place.updated_at
+        ? `<span class="hint">${esc(F.fmtWhen(place.updated_at))}</span>` : "";
+      return `<article class="if-w-card ${place.status}">
+        <div class="if-w-card-hd"><b>${esc(place.name)}</b>
+          ${badge(tone[0], label)}${updated}</div>
+        ${place.area ? `<div class="if-w-periods">${esc(place.area)}</div>` : ""}
+        ${place.open_periods ? `<div class="if-w-periods">开放时段：${esc(place.open_periods)}</div>` : ""}
+        ${place.note ? `<div class="if-w-note">${esc(place.note)}</div>` : ""}
+        ${bar}
+      </article>`;
+    }).join("");
+    const dayInfo = days.find(day=>day.date === ui.day) || {};
+    const planHint = dayInfo.available === false
+      ? `<div class="empty">该日期暂无实时数据；可参考开餐时段。</div>` : "";
+    const note = widget.note ? `<p class="hint">${esc(widget.note)}</p>` : "";
+    return `<div class="if-widget-panel">
+      <div class="if-w-controls">
+        <select id="if-w-status">${statusOptions}</select>
+        <input type="search" id="if-w-search" placeholder="搜索场所 / 备注"
+          value="${esc(ui.q)}">
+        <span class="hint">${esc(widget.subtitle || "")}</span>
+      </div>
+      ${note}
+      <div class="if-w-days">${dayButtons}</div>
+      ${planHint}
+      <div class="if-w-cards">${cards || `<div class="empty">没有匹配的场所。</div>`}</div>
+    </div>`;
+  }
+
+  function renderWidgetBody(widget){
+    const body = document.getElementById("if-widget-body");
+    if(!body) return;
+    const viewHtml = widget.view === "slot_grid" ? slotGridHtml(widget)
+      : (widget.view === "occupancy_list" ? occupancyHtml(widget)
+        : `<div class="empty">未知快捷视图类型。</div>`);
+    body.innerHTML = widgetBarHtml(widget) + viewHtml;
+    const back = body.querySelector("#if-widget-back");
+    if(back) back.onclick = ()=>{
+      STATE.view = "feed";
+      STATE.widgetId = "";
+      STATE.widget = null;
+      setFeedVisible(true);
+      load(PANEL);
+    };
+    const refresh = body.querySelector("#if-widget-refresh");
+    if(refresh) refresh.onclick = ()=>refreshWidget(refresh);
+    const area = body.querySelector("#if-w-area");
+    if(area) area.onchange = ()=>{
+      STATE.widgetUi.area = area.value;
+      renderWidgetBody(widget);
+    };
+    const status = body.querySelector("#if-w-status");
+    if(status) status.onchange = ()=>{
+      STATE.widgetUi.status = status.value;
+      renderWidgetBody(widget);
+    };
+    const search = body.querySelector("#if-w-search");
+    if(search) search.oninput = ()=>{
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(()=>{
+        STATE.widgetUi.q = search.value.trim();
+        renderWidgetBody(widget);
+      }, 220);
+    };
+    const nowFree = body.querySelector("#if-w-now-free");
+    if(nowFree) nowFree.onchange = ()=>{
+      STATE.widgetUi.nowFree = nowFree.checked;
+      renderWidgetBody(widget);
+    };
+    const allFree = body.querySelector("#if-w-all-free");
+    if(allFree) allFree.onchange = ()=>{
+      STATE.widgetUi.allFree = allFree.checked;
+      renderWidgetBody(widget);
+    };
+    body.querySelectorAll("[data-w-day]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(btn.disabled) return;
+        STATE.widgetUi.day = btn.dataset.wDay;
+        renderWidgetBody(widget);
+      };
+    });
+    body.querySelectorAll("[data-if-day]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(btn.disabled) return;
+        STATE.widgetUi.day = btn.dataset.ifDay;
+        renderWidgetBody(widget);
+      };
+    });
+  }
+
+  async function loadWidgetView(){
+    const box = document.getElementById("if-widget-view");
+    if(!box || STATE.view !== "widget") return;
+    const widgetId = STATE.widgetId;
+    try{
+      const data = await F.api(`/api/info_feed/widgets/${encodeURIComponent(widgetId)}`);
+      if(STATE.view !== "widget" || STATE.widgetId !== widgetId) return;
+      STATE.widget = data.widget;
+      box.innerHTML = `<div id="if-widget-body"></div>`;
+      if(data.example){
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "当前展示的是中性示例数据；接入同步脚本后会自动切换为真实数据。";
+        box.querySelector("#if-widget-body").appendChild(note);
+      }
+      renderWidgetBody(data.widget);
+    }catch(err){
+      box.innerHTML = `<div class="card"><div class="empty">${esc(err.message)}
+        <div><button type="button" class="btn ghost small" id="if-widget-back2">
+        ‹ 返回资讯</button></div></div></div>`;
+      const back = box.querySelector("#if-widget-back2");
+      if(back) back.onclick = ()=>{
+        STATE.view = "feed";
+        setFeedVisible(true);
+        load(PANEL);
+      };
+    }
+  }
+
+  function openWidget(widgetId){
+    if(!widgetId) return;
+    STATE.view = "widget";
+    STATE.widgetId = widgetId;
+    STATE.widget = null;
+    STATE.widgetUi = Object.assign({}, EMPTY_WIDGET_UI);
+    setFeedVisible(false);
+    const box = document.getElementById("if-widget-view");
+    if(box) box.innerHTML = `<div class="empty">加载中…</div>`;
+    loadWidgetView();
+  }
+
+  async function refreshWidget(btn){
+    const widgetId = STATE.widgetId;
+    if(!widgetId) return;
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = "触发中…";
+    try{
+      const data = await F.api(
+        `/api/info_feed/widgets/${encodeURIComponent(widgetId)}/refresh`,
+        {method: "POST", body: JSON.stringify({})});
+      F.toast(data.message || "已触发刷新");
+      if(data.cooldown){
+        btn.textContent = old;
+        btn.disabled = false;
+        return;
+      }
+      if(data.started || data.running){
+        [4000, 9000, 15000].forEach(delay=>{
+          setTimeout(()=>{ if(STATE.view === "widget") loadWidgetView(); }, delay);
+        });
+        btn.textContent = "刷新中…";
+        setTimeout(()=>{ btn.textContent = old; btn.disabled = false; }, 16000);
+      }else{
+        await loadWidgetView();
+        btn.textContent = old;
+        btn.disabled = false;
+      }
+    }catch(err){
+      F.toast(err.message);
+      btn.textContent = old;
+      btn.disabled = false;
+    }
+  }
+
+  /* -------------------------------------------------- 主流程 ---- */
   async function load(panel){
-    const target = panel || document.getElementById("if-page-root");
+    const target = panel || PANEL || document.getElementById("if-page-root");
     if(!target) return;
     try{
       const data = await F.api(
         `/api/info_feed?filter=${encodeURIComponent(STATE.filter)}` +
-        `&q=${encodeURIComponent(STATE.q)}`);
+        `&q=${encodeURIComponent(STATE.q)}` +
+        `&show_read=${STATE.showRead ? 1 : 0}`);
       DATA = data;
       renderQuick(target);
       renderCounts(target);
@@ -364,20 +1151,26 @@
 
   function skeleton(panel){
     ensureStyle();
+    PANEL = panel;
     panel.innerHTML = `<div class="if-page" id="if-page-root">
-      <div class="card if-toolbar">
-        <div class="if-quick" id="if-quick"></div>
-        <span class="spacer"></span>
-        <div class="seg if-filter" id="if-filter">
-          <button type="button" data-filter="subscribed" class="active">已订阅</button>
-          <button type="button" data-filter="all">全部</button>
+      <div id="if-feed-view">
+        <div class="card if-toolbar">
+          <div class="if-quick" id="if-quick"></div>
+          <span class="spacer"></span>
+          <div class="seg if-filter" id="if-filter">
+            <button type="button" data-filter="subscribed" class="active">已订阅</button>
+            <button type="button" data-filter="all">全部</button>
+          </div>
+          <label class="if-toggle" title="已阅状态保存在 state/feed_read.json">
+            <input type="checkbox" id="if-show-read"> 显示已阅</label>
+          <input type="search" id="if-search" placeholder="搜索标题 / 来源 / 地点">
+          <button type="button" class="btn primary small" id="if-subscribe">+ 添加订阅</button>
         </div>
-        <input type="search" id="if-search" placeholder="搜索标题 / 来源 / 地点">
-        <button type="button" class="btn primary small" id="if-subscribe">+ 添加订阅</button>
+        <div class="if-counts" id="if-counts"></div>
+        <div class="if-timeline" id="if-timeline">
+          <div class="empty">加载中…</div></div>
       </div>
-      <div class="if-counts" id="if-counts"></div>
-      <div class="if-timeline" id="if-timeline">
-        <div class="empty">加载中…</div></div>
+      <div id="if-widget-view" hidden></div>
     </div>`;
     const root = panel.querySelector("#if-page-root");
     panel.querySelectorAll("[data-filter]").forEach(btn=>{
@@ -396,12 +1189,22 @@
         load(root);
       }, 260);
     };
+    panel.querySelector("#if-show-read").onchange = event=>{
+      STATE.showRead = event.target.checked;
+      load(root);
+    };
     panel.querySelector("#if-subscribe").onclick = ()=>openSubscriptions(root);
+    setFeedVisible(true);
     load(root);
   }
 
   function render(panel){
     closeModal();
+    STATE = Object.assign(STATE, {
+      view: "feed", widgetId: "", widget: null,
+      widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
+      calendarMode: "view", importImage: "", importCalendar: null,
+    });
     skeleton(panel);
   }
 

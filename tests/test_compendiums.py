@@ -90,6 +90,18 @@ class CompendiumCoreTests(unittest.TestCase):
         self.assertEqual(compendiums.list_entries(self.workspace, self.slug), [])
         self.assertFalse(file_path.exists())
 
+    def test_exercise_compilation_badge(self) -> None:
+        exercise = self._upload("course-exercises", 1, "课程习题_期末合订本",
+                                kind="compilation")
+        self.assertEqual(exercise["kind"], "compilation")
+        self.assertEqual(exercise["kind_label"], "习题汇编")
+        normal = self._upload("course-recite", 1, "核心考点与背诵汇编",
+                              kind="compilation")
+        self.assertEqual(normal["kind_label"], "背诵 / 讲义汇编")
+        rows = compendiums.list_entries(self.workspace, self.slug)
+        labels = {row["title"]: row["kind_label"] for row in rows}
+        self.assertEqual(labels["课程习题_期末合订本"], "习题汇编")
+
     def test_bind_pdfs_writes_clickable_outline(self) -> None:
         first = self._upload("bind-a", 2, "分册甲")
         second = self._upload("bind-b", 1, "分册乙")

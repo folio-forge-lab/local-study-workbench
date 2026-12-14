@@ -7,6 +7,7 @@
 * ``feed_items.json``         同步后的条目（首次从示例初始化）
 * ``feed_subscriptions.json`` 用户订阅勾选
 * ``feed_added.json``         已加待办的条目映射（去重）
+* ``feed_read.json``          已阅收纳（按条目 id 持久化，同步不覆盖）
 
 样例文件位于插件目录 ``feed_*.example.json``，只含中性示例数据。
 """
@@ -30,11 +31,12 @@ CATALOG_FILE = STATE_DIR / "feed_catalog.json"
 ITEMS_FILE = STATE_DIR / "feed_items.json"
 SUBS_FILE = STATE_DIR / "feed_subscriptions.json"
 ADDED_FILE = STATE_DIR / "feed_added.json"
+READ_FILE = STATE_DIR / "feed_read.json"
 EXAMPLE_CATALOG = "feed_catalog.example.json"
 EXAMPLE_ITEMS = "feed_items.example.json"
 CATEGORIES = ("教务", "学术", "就业", "活动", "通知", "其他")
 SOURCE_TYPES = {"web": "网页", "rss": "RSS", "local_push": "本地推送"}
-QUICK_TYPES = ("calendar_widget", "link")
+QUICK_TYPES = ("calendar_widget", "link", "widget")
 RECENT_DAYS = 14
 MAX_ITEMS = 5000
 MAX_TEXT = 2000
@@ -142,13 +144,17 @@ def normalize_catalog(raw: Any) -> dict[str, Any]:
             continue
         seen_links.add(link_id)
         url = _safe_url(raw_link.get("url"))
+        widget_id = _clean_text(raw_link.get("widget_id"), 40)
         if link_type == "link" and not url:
+            continue
+        if link_type == "widget" and not widget_id:
             continue
         quick_links.append({
             "id": link_id,
             "label": _clean_text(raw_link.get("label"), 60) or link_id,
             "type": link_type,
             "url": url,
+            "widget_id": widget_id,
         })
     return {
         "schema_version": SCHEMA_VERSION,
@@ -171,11 +177,12 @@ def _source_index(catalog: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 # ------------------------------------------------------------ 状态初始化 ----
 def ensure_state(workspace: Workspace) -> dict[str, Any]:
-    """首次访问时从示例文件初始化 state/ 下的四份状态文件。"""
+    """首次访问时从示例文件初始化 state/ 下的状态文件。"""
     catalog_path = state_path(workspace, CATALOG_FILE.name)
     items_path = state_path(workspace, ITEMS_FILE.name)
     subs_path = state_path(workspace, SUBS_FILE.name)
     added_path = state_path(workspace, ADDED_FILE.name)
+    read_path = state_path(workspace, READ_FILE.name)
     if not catalog_path.is_file():
         catalog = normalize_catalog(_example_payload(EXAMPLE_CATALOG))
         _write_json(workspace, catalog_path, catalog)
@@ -206,11 +213,18 @@ def ensure_state(workspace: Workspace) -> dict[str, Any]:
             "updated_at": _stamp(),
             "items": {},
         })
+    if not read_path.is_file():
+        _write_json(workspace, read_path, {
+            "schema_version": SCHEMA_VERSION,
+            "updated_at": _stamp(),
+            "items": {},
+        })
     return {
         "catalog": catalog_path,
         "items": items_path,
         "subscriptions": subs_path,
         "added": added_path,
+        "read": read_path,
     }
 
 
@@ -335,6 +349,43 @@ def save_subscriptions(workspace: Workspace,
     return wanted
 
 
+# ------------------------------------------------------------ 已阅收纳 ----
+def load_read(workspace: Workspace) -> dict[str, dict[str, Any]]:
+    ensure_state(workspace)
+    payload = _read_json(state_path(workspace, READ_FILE.name), {})
+    items = payload.get("items") if isinstance(payload, dict) else {}
+    if not isinstance(items, dict):
+        return {}
+    return {str(key): dict(value) for key, value in items.items()
+            if isinstance(value, dict)}
+
+
+def _save_read(workspace: Workspace, items: dict[str, Any]) -> None:
+    _write_json(workspace, state_path(workspace, READ_FILE.name), {
+        "schema_version": SCHEMA_VERSION,
+        "updated_at": _stamp(),
+        "items": items,
+    })
+
+
+def mark_read(workspace: Workspace, item_id: str, *, read: bool = True,
+              now: datetime | None = None) -> dict[str, Any]:
+    """标记 / 取消已阅；只写 feed_read.json，同步与目录更新不会重置。"""
+    wanted = _clean_text(item_id, 80)
+    if not wanted:
+        raise FeedError("缺少 item_id 参数。")
+    items = load_read(workspace)
+    if read:
+        if _find_item(workspace, wanted) is None:
+            raise FeedError("未找到对应的资讯条目。")
+        items[wanted] = {"read_at": _stamp(now)}
+    else:
+        items.pop(wanted, None)
+    _save_read(workspace, items)
+    return {"ok": True, "item_id": wanted, "read": bool(read),
+            "read_count": len(items)}
+
+
 # ------------------------------------------------------------ 待办映射 ----
 def load_added(workspace: Workspace) -> dict[str, dict[str, Any]]:
     ensure_state(workspace)
@@ -431,7 +482,8 @@ def semester_context(workspace: Workspace) -> dict[str, Any]:
 
 
 def view(workspace: Workspace, *, filter_mode: str = "subscribed",
-         query: str = "", now: datetime | None = None) -> dict[str, Any]:
+         query: str = "", show_read: bool = False,
+         now: datetime | None = None) -> dict[str, Any]:
     filter_mode = "all" if str(filter_mode).lower() == "all" else "subscribed"
     keyword = str(query or "").strip().casefold()
     moment = now or _now()
@@ -440,6 +492,7 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
     items = load_items(workspace)
     subscriptions = set(load_subscriptions(workspace))
     added = load_added(workspace)
+    read_map = load_read(workspace)
     sources = _source_index(catalog)
     recent_cutoff = (today - timedelta(days=RECENT_DAYS)).isoformat()
     recent_counts: dict[str, int] = {}
@@ -482,14 +535,18 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
         if source is None:
             continue
         subscribed = item["source_id"] in subscriptions
-        if item["date"] == today.isoformat():
-            today_count += 1
         if filter_mode == "subscribed" and not subscribed:
             continue
         haystack = " ".join((item["title"], item["source_name"],
                              item["location"])).casefold()
         if keyword and keyword not in haystack:
             continue
+        read_entry = read_map.get(item["id"]) or {}
+        is_read = item["id"] in read_map
+        if is_read and not show_read:
+            continue
+        if item["date"] == today.isoformat():
+            today_count += 1
         row = dict(item)
         row.update({
             "subscribed": subscribed,
@@ -498,6 +555,8 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
                                 or 0),
             "added_at": str((added.get(item["id"]) or {}).get("added_at")
                             or ""),
+            "read": is_read,
+            "read_at": str(read_entry.get("read_at") or ""),
         })
         visible.append(row)
 
@@ -519,12 +578,14 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
         "items": visible,
         "filter": filter_mode,
         "query": str(query or ""),
+        "show_read": bool(show_read),
         "source_types": SOURCE_TYPES,
         "categories": list(CATEGORIES),
         "counts": {
             "total": len(items),
             "visible": len(visible),
             "today": today_count,
+            "read": len(read_map),
             "subscribed_sources": subscribed_sources,
             "sources": total_sources,
         },

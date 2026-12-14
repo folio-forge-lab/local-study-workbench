@@ -48,7 +48,9 @@ def _write_probe_plugin(plugins_dir: Path) -> Path:
             "handler": "widget_probe", "tab": "probe"}],
         "api_handlers": [{
             "method": "GET", "path": "/api/probe/ping",
-            "handler": "get_ping"}],
+            "handler": "get_ping"}, {
+            "method": "GET", "path": "/api/probe/widgets/<widget_id>",
+            "handler": "get_widget_probe"}],
         "actions": [{"id": "probe.ping", "handler": "act_probe"}],
         "import_hooks": [{"id": "probe", "handler": "hook_probe"}],
     }, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -65,6 +67,10 @@ def _write_probe_plugin(plugins_dir: Path) -> Path:
         "def tab_probe(ctx=None):\n    return {'id': 'probe'}\n\n"
         "def get_ping(workspace, payload=None, query=None):\n"
         "    return {'ok': True, 'pong': True}\n\n"
+        "def get_widget_probe(workspace, payload=None, query=None):\n"
+        "    values = (query or {}).get('widget_id') or []\n"
+        "    return {'ok': True,"
+        " 'widget_id': values[0] if values else ''}\n\n"
         "def act_probe(workspace, args=None):\n"
         "    return {'ok': True, 'echo': (args or {}).get('value')}\n\n"
         "def widget_probe(workspace):\n"
@@ -170,6 +176,15 @@ class ProbePluginContractTests(unittest.TestCase):
         self.assertIsNotNone(route)
         workspace = Workspace.open(self.wb)
         self.assertTrue(route(workspace, None, {})["pong"])
+
+        dynamic = registry.find_route_entry("GET", "/api/probe/widgets/abc")
+        self.assertIsNotNone(dynamic)
+        self.assertEqual(dynamic["params"], {"widget_id": "abc"})
+        self.assertEqual(dynamic["handler"](workspace, None,
+                                           {"widget_id": ["abc"]})["widget_id"],
+                         "abc")
+        self.assertIsNone(registry.find_route_entry("GET",
+                                                    "/api/probe/widgets"))
 
         actions = registry.actions()
         self.assertEqual(actions["probe.ping"](workspace, {"value": 7}),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -22,11 +25,40 @@ from src.common.workspace import Workspace  # noqa: E402
 from src.planner.ddl import load_items  # noqa: E402
 from src.plugins.health import HostApi  # noqa: E402
 from src.web.server import create_web_server  # noqa: E402
-from plugins.info_feed import routes, store  # noqa: E402
+from plugins.info_feed import calendar, routes, store, widgets  # noqa: E402
 
 BUNDLE = ROOT / "registry" / "bundles" / "info_feed"
 LOOPBACK = ".".join(("127", "0", "0", "1"))
 NODE = shutil.which("node")
+
+
+def start_json_hook(response: dict):
+    """本机一次性 JSON webhook：返回 (base_url, requests, shutdown)。"""
+    requests: list[bytes] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: D102 - 测试静默
+            pass
+
+        def do_POST(self):  # noqa: N802 - http.server 约定
+            length = int(self.headers.get("Content-Length") or 0)
+            requests.append(self.rfile.read(length))
+            body = json.dumps(response, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer((LOOPBACK, 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def shutdown():
+        server.shutdown()
+        server.server_close()
+
+    return f"http://{LOOPBACK}:{server.server_address[1]}", requests, shutdown
 
 
 class FakeRegistry:
@@ -48,7 +80,8 @@ class FeedStoreTests(unittest.TestCase):
     def test_state_initializes_from_examples(self) -> None:
         store.ensure_state(self.workspace)
         for name in ("feed_catalog.json", "feed_items.json",
-                     "feed_subscriptions.json", "feed_added.json"):
+                     "feed_subscriptions.json", "feed_added.json",
+                     "feed_read.json"):
             self.assertTrue((self.wb / "state" / name).is_file(), name)
         catalog = store.load_catalog(self.workspace)
         self.assertEqual([group["id"] for group in catalog["groups"]],
@@ -183,6 +216,151 @@ class FeedStoreTests(unittest.TestCase):
         self.assertEqual(added_state["demo-001"]["ddl_id"], first["ddl_id"])
 
 
+    def test_read_state_filters_and_sync_keeps(self) -> None:
+        default = store.view(self.workspace, filter_mode="all")
+        self.assertEqual(default["counts"]["visible"], 8)
+        marked = routes.post_read(self.workspace, {"item_id": "demo-001"})
+        self.assertTrue(marked["ok"])
+        self.assertTrue((self.wb / "state" / "feed_read.json").is_file())
+        hidden = store.view(self.workspace, filter_mode="all")
+        self.assertEqual(hidden["counts"]["visible"], 7)
+        self.assertEqual(hidden["counts"]["read"], 1)
+        self.assertNotIn("demo-001", [row["id"] for row in hidden["items"]])
+        shown = store.view(self.workspace, filter_mode="all", show_read=True)
+        self.assertEqual(shown["counts"]["visible"], 8)
+        row = next(item for item in shown["items"] if item["id"] == "demo-001")
+        self.assertTrue(row["read"])
+        self.assertTrue(row["read_at"])
+        # 增量同步同一条目不得重置已阅状态
+        store.sync_items(self.workspace, [{
+            "id": "demo-001", "source_id": "org_notice",
+            "title": "春季学期选课安排（示例）",
+            "published_at": "2026-12-10 09:00",
+        }])
+        hidden = store.view(self.workspace, filter_mode="all")
+        self.assertNotIn("demo-001", [row["id"] for row in hidden["items"]])
+        restored = routes.post_read(self.workspace,
+                                    {"item_id": "demo-001", "read": False})
+        self.assertFalse(restored["read"])
+        self.assertEqual(
+            store.view(self.workspace, filter_mode="all")["counts"]["visible"],
+            8)
+
+    def test_calendar_priority_and_current_week(self) -> None:
+        payload = load_json(BUNDLE / "academic_calendar.example.json")
+        saved = routes.post_academic_calendar(self.workspace, {
+            "calendar": payload, "source": "manual", "source_priority": 100,
+        })
+        self.assertTrue(saved["ok"])
+        view = calendar.view_calendar(self.workspace,
+                                      now=datetime(2026, 12, 14, 12, 0))
+        self.assertEqual(view["current"]["week"], 15)
+        self.assertEqual(view["current"]["phase"], "teaching")
+        self.assertIn("第一学期 · 第 15 周", view["current"]["banner"])
+        spring = calendar.view_calendar(self.workspace,
+                                        now=datetime(2027, 3, 1, 9, 0))
+        self.assertEqual(spring["current"]["semester_name"], "第二学期")
+        self.assertEqual(spring["current"]["week"], 3)
+        self.assertEqual(spring["calendar"]["semesters"][0]["weeks"][0]["index"],
+                         1)
+        blocked = routes.post_academic_calendar(self.workspace, {
+            "calendar": payload, "source": "sync", "source_priority": 10,
+        })
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["error"]["code"], "calendar_protected")
+        forced = routes.post_academic_calendar(self.workspace, {
+            "calendar": payload, "source": "sync", "source_priority": 10,
+            "force": True,
+        })
+        self.assertTrue(forced["ok"])
+        self.assertEqual(calendar.load_calendar(
+            self.workspace)["source_priority"], 10)
+
+    def test_calendar_parse_image_requires_local_hook(self) -> None:
+        result = routes.post_calendar_parse_image(self.workspace, {
+            "image_base64": "data:image/png;base64,AAAA",
+        })
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "hook_unavailable")
+        self.assertIn("提示词", result["message"])
+
+    def test_calendar_parse_image_with_local_hook(self) -> None:
+        base, requests, shutdown = start_json_hook({
+            "ok": True,
+            "calendar": load_json(BUNDLE / "academic_calendar.example.json"),
+        })
+        self.addCleanup(shutdown)
+        hook_dir = self.wb / "state"
+        hook_dir.mkdir(parents=True, exist_ok=True)
+        save_json(hook_dir / "academic_calendar_hook.json",
+                  {"webhook": base + "/parse", "timeout_sec": 5})
+        result = routes.post_calendar_parse_image(self.workspace, {
+            "image_base64": "data:image/png;base64,AAAA",
+        })
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["calendar"]["semesters"]), 2)
+        self.assertEqual(len(requests), 1)
+        self.assertIn(b"image_base64", requests[0])
+
+    def test_widget_example_push_and_catalog_link(self) -> None:
+        example = routes.get_widget(self.workspace,
+                                    query={"widget_id": ["sample_grid"]})
+        self.assertTrue(example["example"])
+        self.assertEqual(example["widget"]["view"], "slot_grid")
+        self.assertEqual(len(example["widget"]["payload"]["rooms"]), 4)
+        saved = routes.post_widget(self.workspace, {
+            "view": "occupancy_list",
+            "title": "本地负载",
+            "payload": {
+                "days": [{"date": "2026-12-14", "label": "今天",
+                          "weekday": "周一"}],
+                "default_date": "2026-12-14",
+                "places": [{"name": "A 食堂", "status": "open",
+                            "status_label": "开餐中", "count": 3,
+                            "capacity": 10}],
+            },
+        }, query={"widget_id": ["local_places"]})
+        self.assertTrue(saved["ok"])
+        fetched = routes.get_widget(self.workspace,
+                                    query={"widget_id": ["local_places"]})
+        self.assertFalse(fetched["example"])
+        self.assertEqual(fetched["widget"]["payload"]["places"][0]["count"], 3)
+        catalog = load_json(BUNDLE / "feed_catalog.example.json")
+        catalog["quick_links"].append({
+            "id": "local", "label": "本地负载", "type": "widget",
+            "widget_id": "local_places", "url": ""})
+        catalog["quick_links"].append({
+            "id": "broken", "label": "缺少 id", "type": "widget",
+            "url": ""})
+        updated = routes.post_catalog(self.workspace, catalog)
+        self.assertIn("local",
+                      [link["id"] for link in updated["quick_links"]])
+        self.assertNotIn("broken",
+                         [link["id"] for link in updated["quick_links"]])
+
+    def test_widget_refresh_cooldown_with_hook(self) -> None:
+        base, requests, shutdown = start_json_hook({
+            "ok": True, "started": True, "message": "已开始拉取"})
+        self.addCleanup(shutdown)
+        widget_dir = self.wb / "state" / "feed_widgets"
+        widget_dir.mkdir(parents=True, exist_ok=True)
+        save_json(widget_dir / "webhooks.json", {"widgets": {
+            "sample_grid": {"webhook": base + "/refresh",
+                            "cooldown_sec": 60}}})
+        first = widgets.refresh_widget(
+            self.workspace, "sample_grid", now=datetime(2026, 12, 14, 12, 0))
+        self.assertTrue(first["ok"])
+        self.assertTrue(first["started"])
+        second = widgets.refresh_widget(
+            self.workspace, "sample_grid", now=datetime(2026, 12, 14, 12, 0, 10))
+        self.assertTrue(second["cooldown"])
+        self.assertGreater(second["retry_after"], 0)
+        third = widgets.refresh_widget(
+            self.workspace, "sample_grid", now=datetime(2026, 12, 14, 12, 2, 0))
+        self.assertTrue(third["ok"])
+        self.assertEqual(len(requests), 2)
+
+
 class FeedWebTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -246,6 +424,46 @@ class FeedWebTests(unittest.TestCase):
         self.assertIn("portal",
                       [link["id"] for link in updated["quick_links"]])
 
+    def test_calendar_read_widget_routes(self) -> None:
+        calendar_view = self._get(
+            "/api/info_feed/academic-calendar?semester=2026-fall")[1]
+        self.assertTrue(calendar_view["ok"])
+        self.assertTrue(calendar_view["calendar"]["semesters"])
+        self.assertIn("banner", calendar_view["current"])
+        marked = self._post("/api/info_feed/read", {"item_id": "demo-001"})
+        self.assertTrue(marked["ok"])
+        feed = self._get("/api/info_feed?filter=all")[1]
+        self.assertEqual(feed["counts"]["visible"], 7)
+        self.assertNotIn("demo-001", [row["id"] for row in feed["items"]])
+        shown = self._get("/api/info_feed?filter=all&show_read=1")[1]
+        self.assertEqual(shown["counts"]["visible"], 8)
+        self.assertTrue(shown["show_read"])
+        widget = self._get(
+            "/api/info_feed/widgets/sample_grid?semester=2026-fall")[1]
+        self.assertTrue(widget["ok"])
+        self.assertEqual(widget["widget"]["view"], "slot_grid")
+        self.assertTrue(widget["example"])
+        saved = self._post("/api/info_feed/widgets/local_grid", {
+            "view": "slot_grid",
+            "title": "本地时段",
+            "payload": {
+                "days": [{"date": "2026-12-14", "label": "今天",
+                          "weekday": "周一"}],
+                "periods": [1, 2, 3],
+                "rooms": [{"area": "east", "name": "A101", "seats": 30,
+                           "slots": {"2026-12-14": {"1": "free"}}}],
+            },
+        })
+        self.assertTrue(saved["ok"])
+        fetched = self._get(
+            "/api/info_feed/widgets/local_grid?semester=2026-fall")[1]
+        self.assertFalse(fetched["example"])
+        self.assertEqual(fetched["widget"]["payload"]["periods"][0]["index"], 1)
+        refresh = self._post(
+            "/api/info_feed/widgets/local_grid/refresh", {})
+        self.assertFalse(refresh["ok"])
+        self.assertEqual(refresh["error"]["code"], "hook_unavailable")
+
 
 class FeedWiringTests(unittest.TestCase):
     def test_examples_and_manifest_are_neutral(self) -> None:
@@ -263,14 +481,42 @@ class FeedWiringTests(unittest.TestCase):
         paths = [entry["path"] for entry in manifest["api_handlers"]]
         for path in ("/api/info_feed", "/api/info_feed/subscriptions",
                      "/api/info_feed/add-ddl", "/api/info_feed/sync",
-                     "/api/info_feed/catalog"):
+                     "/api/info_feed/catalog", "/api/info_feed/read",
+                     "/api/info_feed/academic-calendar",
+                     "/api/info_feed/academic-calendar/parse-image",
+                     "/api/info_feed/widgets/<widget_id>",
+                     "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
+        self.assertEqual(manifest["version"], "1.1.0")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
+        self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
+        self.assertTrue((BUNDLE / "widgets.example.json").is_file())
+        calendar_example = load_json(
+            BUNDLE / "academic_calendar.example.json")
+        self.assertEqual(len(calendar_example["semesters"]), 2)
+        widget_example = load_json(BUNDLE / "widgets.example.json")
+        self.assertEqual(set(widget_example["widgets"]),
+                         {"sample_grid", "sample_places"})
+        self.assertEqual(
+            {link["type"] for link in catalog["quick_links"]},
+            {"calendar_widget", "widget"})
+        neutral = json.dumps([catalog, calendar_example, widget_example],
+                             ensure_ascii=False)
+        for url in re.findall(r"https?://[^\s\"']+", neutral):
+            self.assertTrue(url.startswith(("https://example.com",
+                                            "http://example.com",
+                                            "https://example.org",
+                                            "http://example.org")), url)
+        self.assertNotIn("://localhost", neutral)
         js = (BUNDLE / "web" / "feed.js").read_text(encoding="utf-8")
         for token in ("quick_links", "calendar_widget", "+ 添加订阅",
                       "已订阅", "加进待办", "已加待办", "今天", "明天",
                       "feedDateLabel", "state/feed_subscriptions.json",
-                      "要报名", "报名截止",
+                      "要报名", "报名截止", "显示已阅", "取消已阅",
+                      "state/feed_read.json", "academic-calendar",
+                      "parse-image", "照片转校历", "复制校历识别提示词",
+                      "保存并应用", "slot_grid", "occupancy_list",
+                      "现在空的", "当前可用", "返回资讯", "widgets/",
                       'value="${esc(source.id)}"',
                       ".map(el=>el.dataset.source)"):
             self.assertIn(token, js, token)

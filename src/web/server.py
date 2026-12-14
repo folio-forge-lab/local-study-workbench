@@ -312,7 +312,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 if route is None:
                     self._json({"ok": False, "error": "Not Found"}, status=404)
                 else:
-                    result = route["handler"](workspace, None, query)
+                    media_query = dict(query)
+                    for key, value in (route.get("params") or {}).items():
+                        media_query[key] = [value]
+                    result = route["handler"](workspace, None, media_query)
                     if route.get("raw"):
                         self._send_raw(result)
                     else:
@@ -647,11 +650,15 @@ class WebHandler(BaseHTTPRequestHandler):
                                                       dict) else {},
                     registry))
             else:
-                handler = registry.find_route("POST", path)
-                if handler is None:
+                route = registry.find_route_entry("POST", path)
+                if route is None:
                     self._json({"ok": False, "error": "Not Found"}, status=404)
                 else:
-                    self._json(handler(workspace, payload, None))
+                    route_query = dict(query)
+                    for key, value in (route.get("params") or {}).items():
+                        route_query[key] = [value]
+                    self._json(route["handler"](workspace, payload,
+                                                route_query))
         except (WorkspaceError, ContractError, data.WebError, RegistryError,
                 RuntimeError, ValueError, OSError) as exc:
             self._json({"ok": False,

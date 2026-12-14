@@ -37,6 +37,8 @@ KIND_LABELS = {
     "cheatsheet": "精简速查表",
     "compilation": "背诵 / 讲义汇编",
 }
+EXERCISE_LABEL = "习题汇编"
+EXERCISE_HINTS = ("习题",)
 SOURCE_LABELS = {
     "uploaded": "本地上传",
     "bound": "自建合订",
@@ -184,6 +186,16 @@ def _pdf_url(binding_slug: str, rel_name: str) -> str:
         quote(binding_slug, safe=""), quote(rel_name, safe=""))
 
 
+def _kind_label(entry: dict[str, Any]) -> str:
+    """汇编类资料按文件名拆出「习题汇编」语义徽章，不改变持久化 kind。"""
+    if entry["kind"] == "compilation":
+        haystack = " ".join((entry["title"], entry["original_name"],
+                             entry["file_path"]))
+        if any(token in haystack for token in EXERCISE_HINTS):
+            return EXERCISE_LABEL
+    return KIND_LABELS[entry["kind"]]
+
+
 def _view_entry(workspace: Workspace, binding, entry: dict[str, Any]
                 ) -> dict[str, Any] | None:
     base = compendium_dir(workspace, binding.course_slug).resolve()
@@ -195,7 +207,7 @@ def _view_entry(workspace: Workspace, binding, entry: dict[str, Any]
     if not path.is_file():
         return None
     row = dict(entry)
-    row["kind_label"] = KIND_LABELS[entry["kind"]]
+    row["kind_label"] = _kind_label(entry)
     row["source_label"] = SOURCE_LABELS[entry["source"]]
     row["file_name"] = path.name
     row["pdf_url"] = _pdf_url(binding.course_slug, path.name)

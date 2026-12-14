@@ -42,8 +42,22 @@
   "quick_links": [
     {
       "id": "calendar",
-      "label": "日程 / 周期视图",
+      "label": "校历 / 周期视图",
       "type": "calendar_widget",
+      "url": ""
+    },
+    {
+      "id": "sample_grid",
+      "label": "场所时段（示例）",
+      "type": "widget",
+      "widget_id": "sample_grid",
+      "url": ""
+    },
+    {
+      "id": "sample_places",
+      "label": "场所负载（示例）",
+      "type": "widget",
+      "widget_id": "sample_places",
       "url": ""
     }
   ]

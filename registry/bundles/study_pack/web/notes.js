@@ -220,6 +220,7 @@
   /* ---------------------------------------------------- 合订本专区 ---- */
   function compCard(entry){
     const meta = COMPENDIUM_META[entry.kind] || {cls:"comp", label:entry.kind_label||"资料"};
+    const kindLabel = entry.kind_label || meta.label;
     const sourceLabel = SOURCE_LABELS[entry.source] || "";
     const pages = Number(entry.page_count || 0);
     return `<div class="nt-comp-card nt-kind-${meta.cls}
@@ -227,7 +228,7 @@
       ${entry.deletable?`<button type="button" class="nt-comp-del"
         data-del-comp="${esc(entry.id)}" title="删除该资料">×</button>`:""}
       <div class="nt-comp-hd">
-        <span class="nt-comp-kind">${esc(meta.label)}</span>
+        <span class="nt-comp-kind">${esc(kindLabel)}</span>
         ${sourceLabel?`<span class="nt-comp-src">${esc(sourceLabel)}</span>`:""}
       </div>
       <div class="nt-comp-title" title="${esc(entry.title)}">${esc(entry.title)}</div>

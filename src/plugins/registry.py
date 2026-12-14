@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +48,26 @@ STUDY_PLUGIN_ID = "study_pack"
 _LIFECYCLE_LOCK = threading.Lock()
 _LOAD_DONE: set[tuple[str, str]] = set()
 _ENABLE_DONE: set[tuple[str, str]] = set()
+_PATH_PARAM_RE = re.compile(r"^<([A-Za-z_][A-Za-z0-9_]*)>$")
+
+
+def _match_path_template(pattern: str, path: str) -> dict[str, str] | None:
+    """单段 ``<name>`` 模板匹配；段数不一致或含空段时返回 None。"""
+    wanted = pattern.split("/")
+    actual = path.split("/")
+    if len(wanted) != len(actual):
+        return None
+    params: dict[str, str] = {}
+    for part, value in zip(wanted, actual):
+        match = _PATH_PARAM_RE.match(part)
+        if match:
+            if not value:
+                return None
+            params[match.group(1)] = value
+            continue
+        if part != value:
+            return None
+    return params
 
 
 class RegistryError(RuntimeError):
@@ -429,10 +450,25 @@ class PluginRegistry:
 
     def find_route_entry(self, method: str, path: str
                          ) -> dict[str, Any] | None:
+        """按方法 + 路径查找插件路由；支持 ``<name>`` 单段动态参数。
+
+        返回的条目在命中动态模板时附带 ``params``（如 ``{"widget_id": "x"}``），
+        调用方需把它们并回 query 再交给 handler。
+        """
         method = method.upper()
-        for route in self.api_routes():
-            if route["method"] == method and route["path"] == path:
+        routes = [route for route in self.api_routes()
+                  if route["method"] == method]
+        for route in routes:
+            if route["path"] == path:
                 return route
+        for route in routes:
+            if "<" not in route["path"]:
+                continue
+            params = _match_path_template(route["path"], path)
+            if params is not None:
+                matched = dict(route)
+                matched["params"] = params
+                return matched
         return None
 
     def find_route(self, method: str, path: str):

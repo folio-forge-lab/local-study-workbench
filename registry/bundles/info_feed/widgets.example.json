@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.0",
+  "widgets": {
+    "sample_grid": {
+      "view": "slot_grid",
+      "title": "场所时段（示例）",
+      "subtitle": "按区域查看未来 7 天的时段占用（示例数据）",
+      "source_label": "示例推送",
+      "note": "示例只演示契约，真实数据由外部同步脚本推送到 state/feed_widgets/。",
+      "payload": {
+        "areas": [
+          {"id": "east", "label": "东区自习楼（示例）"},
+          {"id": "west", "label": "西区教学楼（示例）"}
+        ],
+        "days": [
+          {"date": "2026-12-14", "label": "12月14日", "weekday": "周一", "available": true},
+          {"date": "2026-12-15", "label": "12月15日", "weekday": "周二", "available": true},
+          {"date": "2026-12-16", "label": "12月16日", "weekday": "周三", "available": true},
+          {"date": "2026-12-17", "label": "12月17日", "weekday": "周四", "available": false},
+          {"date": "2026-12-18", "label": "12月18日", "weekday": "周五", "available": false},
+          {"date": "2026-12-19", "label": "12月19日", "weekday": "周六", "available": false},
+          {"date": "2026-12-20", "label": "12月20日", "weekday": "周日", "available": false}
+        ],
+        "periods": [
+          {"index": 1, "time": "08:00-08:50"},
+          {"index": 2, "time": "09:00-09:50"},
+          {"index": 3, "time": "10:10-11:00"},
+          {"index": 4, "time": "11:10-12:00"},
+          {"index": 5, "time": "13:00-13:50"},
+          {"index": 6, "time": "14:00-14:50"},
+          {"index": 7, "time": "15:10-16:00"},
+          {"index": 8, "time": "16:10-17:00"},
+          {"index": 9, "time": "17:10-18:00"},
+          {"index": 10, "time": "18:40-19:30"},
+          {"index": 11, "time": "19:40-20:30"},
+          {"index": 12, "time": "20:40-21:30"}
+        ],
+        "current": {"date": "2026-12-14", "period": 5, "label": "第 5 节", "in_session": true},
+        "rooms": [
+          {
+            "area": "east", "name": "A101（示例）", "seats": 120,
+            "slots": {
+              "2026-12-14": {"1": "free", "2": "free", "3": "busy", "4": "busy", "5": "free", "6": "free", "7": "busy", "8": "busy", "9": "free", "10": "busy", "11": "busy", "12": "busy"},
+              "2026-12-15": {"1": "busy", "2": "busy", "3": "free", "4": "free", "5": "free", "6": "busy", "7": "busy", "8": "free", "9": "free", "10": "free", "11": "busy", "12": "busy"},
+              "2026-12-16": {"1": "free", "2": "free", "3": "free", "4": "busy", "5": "busy", "6": "free", "7": "free", "8": "free", "9": "busy", "10": "busy", "11": "free", "12": "free"}
+            }
+          },
+          {
+            "area": "east", "name": "A203（示例）", "seats": 60,
+            "slots": {
+              "2026-12-14": {"1": "busy", "2": "busy", "3": "busy", "4": "busy", "5": "free", "6": "free", "7": "free", "8": "free", "9": "free", "10": "free", "11": "free", "12": "free"},
+              "2026-12-15": {"1": "free", "2": "free", "3": "free", "4": "free", "5": "busy", "6": "busy", "7": "free", "8": "free", "9": "free", "10": "busy", "11": "busy", "12": "free"},
+              "2026-12-16": {"1": "busy", "2": "busy", "3": "free", "4": "free", "5": "free", "6": "free", "7": "busy", "8": "busy", "9": "free", "10": "free", "11": "free", "12": "free"}
+            }
+          },
+          {
+            "area": "west", "name": "B105（示例）", "seats": 200,
+            "slots": {
+              "2026-12-14": {"1": "free", "2": "free", "3": "free", "4": "free", "5": "busy", "6": "busy", "7": "busy", "8": "busy", "9": "free", "10": "free", "11": "busy", "12": "busy"},
+              "2026-12-15": {"1": "busy", "2": "busy", "3": "busy", "4": "busy", "5": "free", "6": "free", "7": "free", "8": "free", "9": "free", "10": "free", "11": "free", "12": "free"},
+              "2026-12-16": {"1": "free", "2": "free", "3": "busy", "4": "busy", "5": "busy", "6": "free", "7": "free", "8": "busy", "9": "busy", "10": "free", "11": "free", "12": "free"}
+            }
+          },
+          {
+            "area": "west", "name": "B207（示例）", "seats": 45,
+            "slots": {
+              "2026-12-14": {"1": "busy", "2": "busy", "3": "free", "4": "free", "5": "free", "6": "free", "7": "free", "8": "free", "9": "free", "10": "free", "11": "free", "12": "free"},
+              "2026-12-15": {"1": "free", "2": "free", "3": "free", "4": "free", "5": "free", "6": "free", "7": "busy", "8": "busy", "9": "busy", "10": "busy", "11": "free", "12": "free"},
+              "2026-12-16": {"1": "busy", "2": "busy", "3": "busy", "4": "busy", "5": "free", "6": "free", "7": "free", "8": "free", "9": "free", "10": "free", "11": "busy", "12": "busy"}
+            }
+          }
+        ]
+      }
+    },
+    "sample_places": {
+      "view": "occupancy_list",
+      "title": "场所实时负载（示例）",
+      "subtitle": "开餐 / 开放时段与当前人数（示例数据）",
+      "source_label": "示例推送",
+      "note": "示例只演示契约，真实数据由外部同步脚本推送到 state/feed_widgets/。",
+      "payload": {
+        "days": [
+          {"date": "2026-12-14", "label": "今天", "weekday": "周一", "available": true},
+          {"date": "2026-12-15", "label": "明天", "weekday": "周二", "available": true},
+          {"date": "2026-12-16", "label": "后天", "weekday": "周三", "available": true},
+          {"date": "2026-12-17", "label": "12月17日", "weekday": "周四", "available": false},
+          {"date": "2026-12-18", "label": "12月18日", "weekday": "周五", "available": false},
+          {"date": "2026-12-19", "label": "12月19日", "weekday": "周六", "available": false},
+          {"date": "2026-12-20", "label": "12月20日", "weekday": "周日", "available": false}
+        ],
+        "default_date": "2026-12-14",
+        "places": [
+          {
+            "name": "第一食堂（示例）",
+            "area": "东区",
+            "open_periods": "早餐 07:00-09:00 · 午餐 11:00-13:00 · 晚餐 17:00-19:00",
+            "status": "open",
+            "status_label": "开餐中",
+            "note": "示例窗口：面食 / 清真",
+            "count": 126,
+            "capacity": 400,
+            "updated_at": "2026-12-14T12:05:00+08:00"
+          },
+          {
+            "name": "第二食堂二层（示例）",
+            "area": "西区",
+            "open_periods": "午餐 11:00-13:30 · 晚餐 17:00-19:30",
+            "status": "open",
+            "status_label": "开餐中",
+            "note": "示例备注：麻辣窗口排队较快",
+            "count": 88,
+            "capacity": 260,
+            "updated_at": "2026-12-14T12:05:00+08:00"
+          },
+          {
+            "name": "自习咖啡角（示例）",
+            "area": "图书馆",
+            "open_periods": "08:00-22:00",
+            "status": "closed",
+            "status_label": "未开放",
+            "note": "示例备注：周末开放时间可能调整",
+            "count": null,
+            "capacity": 60,
+            "updated_at": ""
+          },
+          {
+            "name": "风味餐厅（示例）",
+            "area": "南区",
+            "open_periods": "",
+            "status": "unknown",
+            "status_label": "时段未配置",
+            "note": "示例备注：等待本地配置开餐时段",
+            "count": null,
+            "capacity": 120,
+            "updated_at": ""
+          }
+        ]
+      }
+    }
+  }
+}

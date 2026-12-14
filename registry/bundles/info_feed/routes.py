@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from src.common.workspace import Workspace
-from . import store
+from . import calendar, store, widgets
 
 FEED_USAGE = "用法：/feed <标题> | <链接>"
 
@@ -17,12 +17,17 @@ def _query_value(query: dict[str, Any] | None, name: str) -> str:
     return str(values[0] if isinstance(values, list) else values).strip()
 
 
+def _truthy(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_feed(workspace: Workspace, payload: dict[str, Any] | None = None,
              query: dict[str, Any] | None = None) -> dict[str, Any]:
     return store.view(
         workspace,
         filter_mode=_query_value(query, "filter") or "subscribed",
-        query=_query_value(query, "q"))
+        query=_query_value(query, "q"),
+        show_read=_truthy(_query_value(query, "show_read")))
 
 
 def post_subscriptions(workspace: Workspace,
@@ -80,6 +85,98 @@ def post_catalog(workspace: Workspace,
     return {"ok": True, "groups": view["groups"],
             "quick_links": catalog["quick_links"],
             "counts": view["counts"], "source_types": view["source_types"]}
+
+
+def post_read(workspace: Workspace,
+              payload: dict[str, Any] | None = None,
+              query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    item_id = str(payload.get("item_id") or payload.get("id") or "").strip()
+    if not item_id:
+        raise store.FeedError("缺少 item_id 参数。")
+    return store.mark_read(workspace, item_id,
+                           read=payload.get("read") is not False)
+
+
+# ------------------------------------------------------------ 学年校历 ----
+def get_academic_calendar(workspace: Workspace,
+                          payload: dict[str, Any] | None = None,
+                          query: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    return calendar.view_calendar(workspace)
+
+
+def post_academic_calendar(workspace: Workspace,
+                           payload: dict[str, Any] | None = None,
+                           query: dict[str, Any] | None = None
+                           ) -> dict[str, Any]:
+    payload = payload or {}
+    source = str(payload.get("source") or "manual").strip().lower()
+    priority = payload.get("source_priority")
+    try:
+        priority = int(priority) if priority is not None else None
+    except (TypeError, ValueError):
+        raise calendar.CalendarError("source_priority 必须是 0–100 的整数。") \
+            from None
+    result = calendar.save_calendar(
+        workspace, payload, source=source, source_priority=priority,
+        force=payload.get("force") is True)
+    if not result.get("ok"):
+        result["error"] = {"code": result.get("code") or "calendar_protected",
+                           "message": result.get("message") or "校历保存被拒绝。"}
+    return result
+
+
+def post_calendar_parse_image(workspace: Workspace,
+                              payload: dict[str, Any] | None = None,
+                              query: dict[str, Any] | None = None
+                              ) -> dict[str, Any]:
+    result = calendar.parse_image(workspace, payload or {})
+    if not result.get("ok"):
+        result["error"] = {"code": result.get("code") or "hook_failed",
+                           "message": result.get("message")
+                           or "照片解析不可用。"}
+    return result
+
+
+# ------------------------------------------------------------ 快捷视图 ----
+def get_widget(workspace: Workspace, payload: dict[str, Any] | None = None,
+               query: dict[str, Any] | None = None) -> dict[str, Any]:
+    widget_id = _query_value(query, "widget_id")
+    widget = widgets.load_widget(workspace, widget_id)
+    hooks = widgets.load_webhooks(workspace)
+    hook = hooks.get(widget["id"]) or {}
+    return {
+        "ok": True,
+        "widget": widget,
+        "example": bool(widget.get("example")),
+        "refresh": {
+            "configured": bool(hook),
+            "cooldown_sec": int(hook.get("cooldown_sec")
+                                or widgets.DEFAULT_COOLDOWN_SEC),
+        },
+    }
+
+
+def post_widget(workspace: Workspace,
+                payload: dict[str, Any] | None = None,
+                query: dict[str, Any] | None = None) -> dict[str, Any]:
+    widget_id = _query_value(query, "widget_id")
+    widget = widgets.save_widget(workspace, widget_id, payload or {})
+    return {"ok": True, "widget": widget}
+
+
+def post_widget_refresh(workspace: Workspace,
+                        payload: dict[str, Any] | None = None,
+                        query: dict[str, Any] | None = None
+                        ) -> dict[str, Any]:
+    widget_id = _query_value(query, "widget_id")
+    result = widgets.refresh_widget(workspace, widget_id)
+    if not result.get("ok"):
+        result["error"] = {"code": result.get("code") or "refresh_failed",
+                           "message": result.get("message")
+                           or "刷新失败。"}
+    return result
 
 
 def gateway_feed(workspace: Workspace,
