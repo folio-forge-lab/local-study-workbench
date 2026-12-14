@@ -51,6 +51,7 @@ from ..plugins.health import (
     register_external_probes,
 )
 from ..plugins.loader import plugins_root
+from . import channel_bind
 from . import data
 from .page import PAGE
 
@@ -60,6 +61,12 @@ MAX_BINARY_BYTES = 64 * 1024 * 1024
 PREFLIGHT_PATH = "/api/device-bridge/preflight"
 FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
 BRIDGE_PING_PATH = "/api/bridge/ping"
+BIND_CODE_PATH = "/api/bridge/bind-code"
+WEB_PUSH_KEY_PATH = "/api/bridge/web-push/key"
+WEB_PUSH_SUBSCRIBE_PATH = "/api/bridge/web-push/subscribe"
+WEB_PUSH_VAPID_FILE = Path("state") / "web_push_vapid.json"
+WEB_PUSH_SUBSCRIPTIONS_FILE = Path("state") / "web_push_subscriptions.json"
+WEB_PUSH_MAX_SUBSCRIPTIONS = 20
 CORS_PING_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -491,6 +498,18 @@ class WebHandler(BaseHTTPRequestHandler):
             registry = self._registry()
             self._json(collect_health(workspace, registry))
             return
+        if path == WEB_PUSH_KEY_PATH:
+            target = self.server.data_dir / WEB_PUSH_VAPID_FILE
+            public_key = ""
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8-sig"))
+                if isinstance(payload, dict):
+                    public_key = str(payload.get("public_key") or "").strip()
+            except (OSError, json.JSONDecodeError):
+                public_key = ""
+            self._json({"ok": True, "key": public_key,
+                        "configured": bool(public_key)})
+            return
         if path == "/api/plugins":
             probe = (query.get("probe") or ["1"])[0] != "0"
             self._json(self._plugins_payload(probe=probe))
@@ -583,6 +602,52 @@ class WebHandler(BaseHTTPRequestHandler):
                         "error": {"code": "internal_error",
                                   "message": f"{type(exc).__name__}: {exc}"}},
                        status=500)
+
+    def _save_web_push_subscription(self, payload: dict[str, Any]) -> dict[str, Any]:
+        subscription = payload.get("subscription") if isinstance(
+            payload, dict) else None
+        if not isinstance(subscription, dict):
+            raise data.WebError("缺少 subscription 对象")
+        endpoint = str(subscription.get("endpoint") or "").strip()
+        if not re.match(r"^https?://", endpoint, re.I):
+            raise data.WebError("subscription.endpoint 必须是 http(s) URL")
+        keys = subscription.get("keys") if isinstance(
+            subscription.get("keys"), dict) else {}
+        p256dh = str(keys.get("p256dh") or "").strip()
+        auth = str(keys.get("auth") or "").strip()
+        if not p256dh or not auth:
+            raise data.WebError("subscription.keys 缺少 p256dh / auth")
+        target = self.server.data_dir / WEB_PUSH_SUBSCRIPTIONS_FILE
+        rows: list[dict[str, Any]] = []
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8-sig"))
+            raw_rows = existing.get("subscriptions") if isinstance(
+                existing, dict) else existing
+            if isinstance(raw_rows, list):
+                rows = [row for row in raw_rows
+                        if isinstance(row, dict) and row.get("endpoint")]
+        except (OSError, json.JSONDecodeError):
+            rows = []
+        rows = [row for row in rows if str(row.get("endpoint")) != endpoint]
+        import hashlib
+        device_id = str(payload.get("device_id") or hashlib.sha256(
+            endpoint.encode("utf-8")).hexdigest()[:12])
+        rows.append({
+            "endpoint": endpoint,
+            "keys": {"p256dh": p256dh, "auth": auth},
+            "expirationTime": subscription.get("expirationTime"),
+            "device_id": device_id[:64],
+            "user_agent": str(self.headers.get("User-Agent") or "")[:200],
+            "added_at": datetime.now().astimezone().isoformat(
+                timespec="seconds"),
+        })
+        rows = rows[-WEB_PUSH_MAX_SUBSCRIPTIONS:]
+        try:
+            atomic_write_json(target, {
+                "schema_version": "1.0", "subscriptions": rows})
+        except OSError as exc:
+            raise data.WebError(f"订阅保存失败：{exc}") from exc
+        return {"ok": True, "count": len(rows), "device_id": device_id[:64]}
 
     def _stream_sse(self, route: dict[str, Any], workspace: Workspace,
                     query: dict[str, Any]) -> None:
@@ -827,6 +892,20 @@ class WebHandler(BaseHTTPRequestHandler):
         path = parsed.path
         self._idem_active = (path, idem_key) if idem_key else None
         try:
+            if path == BIND_CODE_PATH:
+                if not self._is_local_request():
+                    self._json({"ok": False,
+                                "error": {"code": "local_only",
+                                          "message": "通道绑定码只允许在运行"
+                                                     "工作台的电脑本机生成"}},
+                               status=403)
+                    return
+                self._json(channel_bind.generate_bind_code(
+                    self.server.data_dir))
+                return
+            if path == WEB_PUSH_SUBSCRIBE_PATH:
+                self._json(self._save_web_push_subscription(payload))
+                return
             if path == FIX_FIREWALL_PATH:
                 self._proxy_gateway(parsed, payload)
                 return

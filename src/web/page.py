@@ -2712,17 +2712,76 @@ async function saveLlmForm(prefix){
   if(!cfg) return null;
   return api("/api/llm/config",{method:"POST",body:JSON.stringify({llm:cfg})});
 }
+function channelSettingsHtml(){
+  return `<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+    <h3 style="font-size:14px;margin-bottom:6px">消息通道</h3>
+    <p class="sub">6 位通道绑定码 5 分钟内有效：在飞书 / Telegram / 邮件 / 微信任意通道发送 <code>/bind 码</code> 即把该发送人写入白名单。手机锁屏通知需在 .env 配置 VAPID 密钥并开启 PWA。</p>
+    <div class="actions" style="margin-top:8px">
+      <button class="btn small" id="settings-bind-code" type="button">生成通道绑定码</button>
+      <button class="btn small" id="settings-push-enable" type="button">开启手机锁屏通知</button>
+    </div>
+    <div id="settings-bind-result" class="meta" style="margin-top:8px"></div>
+    <div id="settings-push-status" class="meta" style="margin-top:4px"></div>
+  </div>`;
+}
+function bindChannelSettings(){
+  const bindBtn = $("#settings-bind-code");
+  if(bindBtn) bindBtn.onclick = async ()=>{
+    const box = $("#settings-bind-result");
+    try{
+      const data = await api("/api/bridge/bind-code", {method:"POST", body:"{}"});
+      box.innerHTML = `${badge("blue", "绑定码 " + data.code)} <span class="meta">5 分钟内有效（至 ${esc(data.expires_at_text)}）· 在任意通道发送 <code>/bind ${esc(data.code)}</code></span>`;
+      toast("已生成通道绑定码（5 分钟有效）");
+    }catch(err){ box.textContent = err.message; toast(err.message); }
+  };
+  const pushBtn = $("#settings-push-enable");
+  if(pushBtn) pushBtn.onclick = async ()=>{
+    const statusEl = $("#settings-push-status");
+    const setStatus = text=>{ if(statusEl) statusEl.textContent = text; };
+    try{
+      setStatus("正在检查推送支持…");
+      if(!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
+        throw new Error("当前浏览器不支持 Web Push（需要 HTTPS / localhost 安全上下文）");
+      const keyData = await api("/api/bridge/web-push/key");
+      if(!keyData.key)
+        throw new Error("电脑端尚未配置 VAPID 密钥；请在 .env 写入 VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY 后在电脑端刷新通道状态");
+      const permission = await Notification.requestPermission();
+      if(permission !== "granted") throw new Error("未授予通知权限");
+      let registration = await navigator.serviceWorker.getRegistration();
+      if(!registration){
+        registration = await navigator.serviceWorker.register("/sw.js");
+      }
+      await Promise.race([navigator.serviceWorker.ready,
+        new Promise((_, rej)=>setTimeout(()=>rej(new Error("Service Worker 尚未就绪")), 6000))]);
+      let padded = keyData.key.replace(/-/g,"+").replace(/_/g,"/");
+      while(padded.length % 4) padded += "=";
+      const raw = atob(padded);
+      const keyBytes = new Uint8Array(raw.length);
+      for(let i = 0; i < raw.length; i++) keyBytes[i] = raw.charCodeAt(i);
+      let subscription = await registration.pushManager.getSubscription();
+      if(!subscription){
+        subscription = await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes});
+      }
+      const result = await api("/api/bridge/web-push/subscribe", {method:"POST",
+        body: JSON.stringify({subscription: subscription.toJSON()})});
+      setStatus("已开启：锁屏通知将直达本设备（订阅总数 " + result.count + "）");
+      toast("已开启手机锁屏通知");
+    }catch(err){ setStatus(err.message); toast(err.message); }
+  };
+}
 $("#settings-toggle").onclick = async ()=>{
   let payload = {llm:{}};
   try{ payload = await api("/api/llm/config"); }catch(err){ /* 配置读取失败时用空表单 */ }
-  showModal("设置 · AI 助手", `
+  showModal("设置 · AI 助手与消息通道", `
     <p class="sub">自然语言助手直接复用 8766 网关的多轮对话与确认机制；不启用时保持零依赖纯指令模式。</p>
     ${llmFormHtml("settings", payload.llm || {})}
     <div class="actions" style="margin-top:12px">
       <button class="btn primary" id="settings-llm-save">保存设置</button>
       <span class="meta">保存后即时生效，无需重启网关。</span>
-    </div>`);
+    </div>
+    ${channelSettingsHtml()}`);
   bindLlmForm("settings");
+  bindChannelSettings();
   $("#settings-llm-save").onclick = async ()=>{
     try{
       await saveLlmForm("settings");

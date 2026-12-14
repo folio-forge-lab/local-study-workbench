@@ -365,6 +365,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/llm/test` | LLM 连通性测试（可带临时配置覆盖）；Web 与网关同路径 |
 | GET / POST | `/api/llm/config` | 读取 / 保存 `workspace.json.llm`，读取时密钥打码 |
 | GET | `/api/bridge/ping` | device_bridge 插件：多链路健康探测与 `endpoints[]` 清单（`lan` / `mesh` / `tunnel_named` / `tunnel_quick`，按优先级排序）；支持跨源 CORS 与 `OPTIONS` 预检，供手机端 `BridgeRouter` 竞速与离线自诊断页探测 |
+| POST | `/api/bridge/bind-code` | 生成 5 分钟有效的 6 位消息通道绑定码（仅本机回环；写入 `state/channel_bind.json`，仅存哈希；工作台「设置 → 消息通道」与命令行共用） |
+| GET | `/api/bridge/web-push/key` | 读取 VAPID 公钥快照（`state/web_push_vapid.json`，供已配对 PWA 订阅锁屏通知） |
+| POST | `/api/bridge/web-push/subscribe` | 保存已授权手机 PWA 的 Web Push 订阅到 `state/web_push_subscriptions.json`（按 endpoint 幂等合并，最多 20 条） |
 | GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、`endpoints[]`、配对链接与内联 SVG 二维码；**仅本机回环可用** |
 | POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换 Web Token，旧手机/平板立即失效；**仅本机回环可用** |
 | GET | `/api/device_bridge/events` | device_bridge 插件：SSE 事件流（ready / DDL / 助手历史 / 投递队列 / 通知队列变更，含心跳与连接数上限） |
@@ -658,7 +661,10 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   Service Worker 只缓存应用壳与静态资源（含 `/offline-diag` 离线自诊断页），
   **不缓存 `/api/*`**；离线导航时返回可视化诊断卡片，按已保存链路逐条探测并区分
   「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」
-  「公网隧道触发 429 限流」与「PC 服务未启动/已休眠」。PWA 安装与自动
+  「公网隧道触发 429 限流」与「PC 服务未启动/已休眠」。Service Worker 同时监听
+  `push` / `notificationclick`：收到 VAPID 推送后显示系统通知，点击按 `deep_link`
+  聚焦或打开对应工作台页面/确认弹窗。工作台「设置 → 消息通道」提供「生成通道绑定码」
+  （6 位、5 分钟有效）与「开启手机锁屏通知」入口。PWA 安装与自动
   相机需要安全上下文（HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读。
   临时公网隧道为 HTTPS，满足 PWA 与相机所需安全上下文。
 - SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到

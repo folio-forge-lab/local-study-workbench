@@ -84,6 +84,10 @@
 │  ├─ web_token.txt                局域网 Web 访问 Token
 │  ├─ web_server.json              Web 绑定地址、端口、PID 与启动时间
 │  ├─ device_bridge/               隧道状态、日志与可选配置（tunnel.json / tunnel.log / config.json）
+│  ├─ channel_bind.json            6 位通道绑定码（仅哈希）与动态白名单（与私有消息网关共用）
+│  ├─ web_push_vapid.json          VAPID 公钥快照（供 PWA 订阅锁屏通知）
+│  ├─ web_push_subscriptions.json  已授权手机 PWA 的 Web Push 订阅
+│  ├─ pwa_inbox.json               silent 优先级消息的 PWA 收件箱
 │  └─ web_chat_history.json        隔离问答历史
 └─ courses/
    └─ <semester>/<course_slug>/    学期分桶；旧版 courses/<course_slug>/ 继续兼容读取
@@ -1566,6 +1570,9 @@ HTTP API（宿主）：
 | GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
 | GET / POST | `/api/chat` | 隔离问答（GET 读历史，可带 `client_id`；POST `{message, client_id}`） |
 | GET | `/api/bridge/ping` | device_bridge：多链路健康探测，返回 `service`、`port`、`heartbeat_sec` 与按优先级排序的 `endpoints[]`（`kind`/`label`/`url`/`priority`）；支持 CORS 与 OPTIONS 预检 |
+| POST | `/api/bridge/bind-code` | 生成 6 位通道绑定码（仅本机回环；`state/channel_bind.json` 仅存 `sha256(secret:code)`，默认 5 分钟有效） |
+| GET | `/api/bridge/web-push/key` | 返回 `state/web_push_vapid.json` 中的 VAPID 公钥（`configured` / `key`） |
+| POST | `/api/bridge/web-push/subscribe` | 保存手机 PWA 的 Web Push 订阅 `{subscription:{endpoint,keys:{p256dh,auth}}}` 到 `state/web_push_subscriptions.json` |
 | GET | `/api/device_bridge/network` | device_bridge：地址、`endpoints[]`、配对链接（含 `bridge=` 多链路参数）、内联 SVG 二维码（仅本机；`?address=` 指定地址） |
 | POST | `/api/device_bridge/rotate-token` | device_bridge：轮换 Web Token（仅本机） |
 | GET | `/api/device_bridge/events` | device_bridge：SSE 变更流 |
@@ -2150,10 +2157,11 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v4`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v5`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
 | 依赖 | 地址发现与 SSE 只用标准库；二维码使用可选的 `reportlab`（合订本已可选依赖），缺失时降级为可复制链接；`cloudflared` 由官方 Release 按平台自动准备 |
-| 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log,config.json}`（隧道状态、日志与可选 `named_tunnel_url` 配置）；无额外数据库（浏览器端另有 IndexedDB `folioforge_bridge` 的 `outbox`/`meta` 仓库） |
+| 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log,config.json}`（隧道状态、日志与可选 `named_tunnel_url` 配置）；`state/channel_bind.json`、`state/web_push_vapid.json`、`state/web_push_subscriptions.json`、`state/pwa_inbox.json`（通道绑定 / 锁屏推送 / 静默收件箱）；另浏览器端使用 IndexedDB `folioforge_bridge` 的 `outbox`/`meta` 仓库 |
 
 ---
 

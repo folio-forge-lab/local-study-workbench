@@ -49,7 +49,7 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v4"
+_CACHE_VERSION = "folioforge-shell-v5"
 ENDPOINT_KINDS = ("lan", "mesh", "tunnel_named", "tunnel_quick")
 ENDPOINT_LABELS = {
     "lan": "局域网直连",
@@ -891,6 +891,60 @@ self.addEventListener("fetch", event => {
         return response;
       })));
   }
+});
+self.addEventListener("push", event => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch (err) {
+    payload = {body: event.data ? event.data.text() : ""};
+  }
+  const rawActions = Array.isArray(payload.actions) ? payload.actions : [];
+  const actions = rawActions.slice(0, 2).map(item => ({
+    action: String(item.action || item.title || "open"),
+    title: String(item.title || "查看")
+  }));
+  const title = payload.title || "FolioForge";
+  const options = {
+    body: payload.body || "",
+    icon: "/plugin-assets/device_bridge/web/icons/icon-192.png",
+    badge: "/plugin-assets/device_bridge/web/icons/icon-192.png",
+    tag: payload.tag || payload.dedup_key || undefined,
+    renotify: false,
+    data: {
+      deep_link: payload.deep_link || "/",
+      actions: rawActions
+    },
+    actions: actions
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  let link = data.deep_link || "/";
+  if (event.action && Array.isArray(data.actions)) {
+    const hit = data.actions.find(item => String(item.action || item.title || "") === String(event.action));
+    if (hit && hit.url) link = hit.url;
+  }
+  try {
+    link = new URL(link, self.location.origin).href;
+  } catch (err) {
+    link = self.location.origin + "/";
+  }
+  event.waitUntil((async () => {
+    const all = await clients.matchAll({type: "window", includeUncontrolled: true});
+    for (const client of all) {
+      if ("focus" in client) {
+        try { await client.focus(); } catch (err) {}
+        if (client.navigate) {
+          try { await client.navigate(link); } catch (err) {}
+        }
+        return;
+      }
+    }
+    if (clients.openWindow) return clients.openWindow(link);
+  })());
 });
 """
     return (source.replace("__CACHE_VERSION__", json.dumps(_CACHE_VERSION))
