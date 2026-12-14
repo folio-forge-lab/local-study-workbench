@@ -306,10 +306,12 @@ class CalendarSyncTests(unittest.TestCase):
                 f"{base}/api/plugins/calendar_sync/feed.ics?token=bad",
                 timeout=20)
         self.assertEqual(wrong.exception.code, 403)
-        # 未带宿主 Token 的配置接口应被拒绝
+        # 外部设备未带宿主 Token 的配置接口应被拒绝（本机回环免 Token）
         with self.assertRaises(urllib.error.HTTPError) as denied:
-            urllib.request.urlopen(
-                f"{base}/api/plugins/calendar_sync/config", timeout=20)
+            request = urllib.request.Request(
+                f"{base}/api/plugins/calendar_sync/config",
+                headers={"X-Forwarded-For": "203.0.113.9"})
+            urllib.request.urlopen(request, timeout=20)
         self.assertEqual(denied.exception.code, 401)
         request = urllib.request.Request(
             f"{base}/api/plugins/calendar_sync/config",

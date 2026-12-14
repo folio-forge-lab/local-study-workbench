@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -115,20 +116,46 @@ class WebServer(ThreadingHTTPServer):
 
     def __init__(self, address, data_dir: Path, token: str = "",
                  require_token: bool = False,
-                 plugins_dir: Path | None = None) -> None:
+                 plugins_dir: Path | None = None,
+                 token_source: str = "explicit") -> None:
         super().__init__(address, WebHandler)
         self.data_dir = Path(data_dir)
         self.plugins_dir = (Path(plugins_dir) if plugins_dir
                             else plugins_root())
         self.token = token
         self.require_token = require_token
+        self.token_source = token_source
+        self.token_file = self.data_dir / "state" / "web_token.txt"
+        try:
+            self.token_mtime = self.token_file.stat().st_mtime_ns
+        except OSError:
+            self.token_mtime = 0
 
     def registry(self) -> PluginRegistry:
         return PluginRegistry(self.data_dir, plugins_dir=self.plugins_dir)
 
+    def refresh_token(self) -> None:
+        """Token 文件被插件轮换后热更新（显式 --token 不受影响）。"""
+        if self.token_source != "file":
+            return
+        try:
+            mtime = self.token_file.stat().st_mtime_ns
+        except OSError:
+            return
+        if mtime == self.token_mtime:
+            return
+        try:
+            token = self.token_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        if token:
+            self.token = token
+            self.token_mtime = mtime
+
 
 class WebHandler(BaseHTTPRequestHandler):
     server_version = "FolioForge-Web/1.1"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         pass
@@ -141,8 +168,10 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in (extra_headers or {}).items():
-            self.send_header(key, value)
+            self.send_header(str(key), str(value))
         self.end_headers()
         self.wfile.write(body)
 
@@ -158,10 +187,31 @@ class WebHandler(BaseHTTPRequestHandler):
     def _registry(self) -> PluginRegistry:
         return self.server.registry()
 
+    @staticmethod
+    def _chat_session(client_id: Any) -> str:
+        value = str(client_id or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+            return "web:" + value
+        return "web"
+
+    def _is_local_request(self) -> bool:
+        """回环客户端且未经过反向代理；用于 local_only 插件路由。"""
+        host = self.client_address[0] if self.client_address else ""
+        if host.lower().startswith("::ffff:"):
+            host = host[7:]
+        if not is_local_host(host):
+            return False
+        for name in ("Forwarded", "X-Forwarded-For", "X-Real-IP",
+                     "X-Forwarded-Host", "X-Forwarded-Proto"):
+            if (self.headers.get(name) or "").strip():
+                return False
+        return True
+
     def _plugins_payload(self, probe: bool = True) -> dict[str, Any]:
         payload = self._registry().describe()
         payload["ok"] = True
         payload["studio"] = studio_status(probe)
+        payload["local"] = self._is_local_request()
         return payload
 
     # ---------------------------------------------------------------- 鉴权 ----
@@ -186,6 +236,13 @@ class WebHandler(BaseHTTPRequestHandler):
     def _authorized(self, parsed) -> tuple[bool, bool]:
         if not self.server.require_token:
             return True, False
+        if self._is_local_request():
+            supplied, via_query = self._supplied_token(parsed)
+            if via_query and self.server.token and supplied and \
+                    secrets.compare_digest(supplied, self.server.token):
+                return True, True
+            return True, False
+        self.server.refresh_token()
         supplied, via_query = self._supplied_token(parsed)
         token = self.server.token
         if supplied and token and secrets.compare_digest(supplied, token):
@@ -196,7 +253,8 @@ class WebHandler(BaseHTTPRequestHandler):
         if not self.server.require_token or not self.server.token:
             return {}
         return {"Set-Cookie": f"{COOKIE_NAME}={self.server.token}; "
-                              "Path=/; HttpOnly; SameSite=Strict"}
+                              "Path=/; Max-Age=2592000; HttpOnly; "
+                              "SameSite=Strict"}
 
     # ------------------------------------------------------------ GET 路由 ----
     def do_GET(self):
@@ -235,6 +293,7 @@ class WebHandler(BaseHTTPRequestHandler):
                         "tabs": 3 + len(registry.nav_tabs()),
                         "llm_enabled": bool(llm.get("enabled")),
                         "llm_mode": llm.get("mode") or "",
+                        "local": self._is_local_request(),
                         "ddl_submit": data.submit_webhook_configured(
                             workspace.root),
                         "semester": {
@@ -322,8 +381,11 @@ class WebHandler(BaseHTTPRequestHandler):
                                "Content-Disposition":
                                    "inline; filename*=UTF-8''calendar.ics"})
             elif path == "/api/chat":
+                client_id = (query.get("client_id") or [""])[0]
                 self._json({"ok": True,
-                            "messages": data.load_chat(workspace.root)})
+                            "messages": data.load_chat(
+                                workspace.root,
+                                self._chat_session(client_id))})
             else:
                 route = public_route or self._registry().find_route_entry(
                     "GET", path)
@@ -333,6 +395,16 @@ class WebHandler(BaseHTTPRequestHandler):
                     media_query = dict(query)
                     for key, value in (route.get("params") or {}).items():
                         media_query[key] = [value]
+                    if route.get("local_only") and not self._is_local_request():
+                        self._json({"ok": False,
+                                    "error": {"code": "local_only",
+                                              "message":
+                                                  "该接口仅限本机访问"}},
+                                   status=403)
+                        return
+                    if route.get("stream") == "sse":
+                        self._stream_sse(route, workspace, media_query)
+                        return
                     result = route["handler"](workspace, None, media_query)
                     if route.get("raw"):
                         self._send_raw(result)
@@ -348,6 +420,43 @@ class WebHandler(BaseHTTPRequestHandler):
                         "error": {"code": "internal_error",
                                   "message": f"{type(exc).__name__}: {exc}"}},
                        status=500)
+
+    def _stream_sse(self, route: dict[str, Any], workspace: Workspace,
+                    query: dict[str, Any]) -> None:
+        """插件声明 ``stream: "sse"`` 时，处理器返回 SSE 文本迭代器。"""
+        try:
+            chunks = route["handler"](workspace, None, query)
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._json({"ok": False,
+                        "error": {"code": "stream_failed",
+                                  "message": str(exc)}}, status=400)
+            return
+        if not hasattr(chunks, "__iter__"):
+            self._json({"ok": False,
+                        "error": {"code": "plugin_bad_response",
+                                  "message": "SSE 处理器必须返回可迭代对象"}},
+                       status=500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            for chunk in chunks:
+                if isinstance(chunk, bytes):
+                    data = chunk
+                else:
+                    data = str(chunk).encode("utf-8")
+                self.wfile.write(data)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_raw(self, spec: dict[str, Any]) -> None:
         """插件 raw 响应：``{body, content_type, status?, headers?}``。"""
@@ -663,8 +772,9 @@ class WebHandler(BaseHTTPRequestHandler):
             elif path == "/api/ddl/submit":
                 self._json(data.submit_ddl_attachment(workspace, payload))
             elif path == "/api/chat":
-                self._json(data.chat(workspace,
-                                     str(payload.get("message") or "")))
+                self._json(data.chat(
+                    workspace, str(payload.get("message") or ""),
+                    session=self._chat_session(payload.get("client_id"))))
             elif path == "/api/v1/onboarding/demo/load":
                 self._json(load_demo(workspace, kind=payload.get("kind")))
             elif path == "/api/v1/onboarding/demo/clear":
@@ -688,6 +798,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 if route is None:
                     self._json({"ok": False, "error": "Not Found"}, status=404)
                 else:
+                    if route.get("local_only") and not self._is_local_request():
+                        self._json({"ok": False,
+                                    "error": {"code": "local_only",
+                                              "message":
+                                                  "该接口仅限本机访问"}},
+                                   status=403)
+                        return
                     route_query = dict(query)
                     for key, value in (route.get("params") or {}).items():
                         route_query[key] = [value]
@@ -714,18 +831,20 @@ def create_web_server(data_dir: str | Path, *, host: str = "localhost",
                    if plugins_dir else plugins_root())
     ensure_token_needed = require_token
     effective_token = ""
+    token_source = "explicit" if token else "file"
     if ensure_token_needed:
         effective_token = token or ensure_token(root)
     PluginRegistry(root, plugins_dir=plugin_root).bootstrap()
     return WebServer((host, int(port)), root,
                      token=effective_token, require_token=require_token,
-                     plugins_dir=plugin_root)
+                     plugins_dir=plugin_root, token_source=token_source)
 
 
 def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8765,
           lan: bool = False, plugins_dir: str | Path | None = None) -> int:
     if lan:
         host = "0.0.0.0"
+    os.environ["STUDY_WEB_LAN"] = "1" if lan else "0"
     require_token = lan or not is_local_host(host)
     server = create_web_server(data_dir, host=host, port=port,
                                require_token=require_token,

@@ -387,9 +387,15 @@ class TokenSecurityTests(unittest.TestCase):
         self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
 
     def test_token_required_and_cookie(self) -> None:
+        request = urllib.request.Request(
+            self.base + "/", headers={"X-Forwarded-For": "203.0.113.9"})
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(self.base + "/", timeout=10)
+            urllib.request.urlopen(request, timeout=10)
         self.assertEqual(ctx.exception.code, 401)
+
+        # 本机回环免 Token：桌面端不需要携带令牌。
+        with urllib.request.urlopen(self.base + "/", timeout=10) as response:
+            self.assertEqual(response.status, 200)
 
         request = urllib.request.Request(
             self.base + "/?token=demo-web-token")
@@ -400,7 +406,9 @@ class TokenSecurityTests(unittest.TestCase):
         cookie_value = cookie.split(";", 1)[0]
 
         request = urllib.request.Request(
-            self.base + "/api/overview", headers={"Cookie": cookie_value})
+            self.base + "/api/overview", headers={
+                "Cookie": cookie_value,
+                "X-Forwarded-For": "203.0.113.9"})
         with urllib.request.urlopen(request, timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
         self.assertTrue(payload["ok"])
@@ -410,7 +418,8 @@ class TokenSecurityTests(unittest.TestCase):
             data=json.dumps({"action": "watchers.run",
                              "args": {"dry_run": True}}).encode("utf-8"),
             headers={"Content-Type": "application/json",
-                     "Authorization": "Bearer demo-web-token"},
+                     "Authorization": "Bearer demo-web-token",
+                     "X-Forwarded-For": "203.0.113.9"},
             method="POST")
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))

@@ -1024,15 +1024,20 @@ def chat_path(root: Path) -> Path:
     return root / "state" / "web_chat_history.json"
 
 
-def load_chat(root: Path) -> list[dict[str, Any]]:
+def load_chat(root: Path, session: str | None = None) -> list[dict[str, Any]]:
     payload = _read_json(chat_path(root), {})
     messages = payload.get("messages") if isinstance(payload, dict) else []
-    return [dict(item) for item in messages or []
+    rows = [dict(item) for item in messages or []
             if isinstance(item, dict) and item.get("content")]
+    if session is not None:
+        rows = [item for item in rows
+                if str(item.get("session") or "web") == session]
+    return rows
 
 
 def append_chat(root: Path, user: str, assistant: str,
-                *, now: datetime | None = None) -> None:
+                *, now: datetime | None = None,
+                session: str = "web") -> None:
     stamp = _stamp(now)
     with FileLock(str(root / "state" / ".web.lock"), tag="web-chat",
                   timeout=10.0):
@@ -1040,8 +1045,10 @@ def append_chat(root: Path, user: str, assistant: str,
         messages = payload.get("messages") if isinstance(payload, dict) else []
         messages = [dict(item) for item in messages or []
                     if isinstance(item, dict)]
-        messages.append({"role": "user", "content": user, "at": stamp})
-        messages.append({"role": "assistant", "content": assistant, "at": stamp})
+        messages.append({"role": "user", "content": user, "at": stamp,
+                         "session": session})
+        messages.append({"role": "assistant", "content": assistant,
+                         "at": stamp, "session": session})
         atomic_write_json(chat_path(root), {
             "schema_version": "1.0",
             "updated_at": stamp,
@@ -1088,16 +1095,18 @@ def _post_json(url: str, payload: dict[str, Any], *, token: str = "",
     return data
 
 
-def chat(workspace: Workspace, message: str) -> dict[str, Any]:
+def chat(workspace: Workspace, message: str,
+         session: str = "web") -> dict[str, Any]:
     """网页助手：优先复用 8766 网关的多轮会话，网关离线时回退本地路由。"""
     text = str(message or "").strip()
     if not text:
         raise WebError("消息不能为空。")
+    session = session or "web"
     response: dict[str, Any] | None = None
     try:
         remote = _post_json(
             _gateway_base() + "/api/bot/command",
-            {"text": text, "session": "web"},
+            {"text": text, "session": session},
             token=_gateway_token(workspace.root))
         if isinstance(remote, dict):
             response = remote
@@ -1107,13 +1116,13 @@ def chat(workspace: Workspace, message: str) -> dict[str, Any]:
     if response is None:
         from ..gateway.router import CommandRouter
         response = CommandRouter(workspace).handle(
-            {"text": text, "session": "web"})
+            {"text": text, "session": session})
     reply = str(response.get("message") or "（无回复）")
-    append_chat(workspace.root, text, reply)
+    append_chat(workspace.root, text, reply, session=session)
     return {"ok": True, "reply": reply, "response": response,
             "confirm": response.get("confirm"),
-            "session": response.get("session") or "web",
-            "history": load_chat(workspace.root)[-20:]}
+            "session": response.get("session") or session,
+            "history": load_chat(workspace.root, session)[-20:]}
 
 
 def submit_webhook(root: Path) -> str:

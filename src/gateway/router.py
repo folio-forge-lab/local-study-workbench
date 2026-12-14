@@ -2,6 +2,7 @@
 """双层指令路由：确定性斜杠命令 + 可选自然语言确认状态机。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -178,9 +179,10 @@ class CommandRouter:
 
         word = _norm_word(raw)
         if word in CONFIRM_WORDS or word in CANCEL_WORDS:
-            if self._load_pending() is not None:
+            if self._load_pending(session_id) is not None:
                 return self._with_session(
-                    self._resolve_pending(word in CONFIRM_WORDS, request_id, raw),
+                    self._resolve_pending(word in CONFIRM_WORDS, request_id,
+                                          raw, session_id),
                     session_id)
             if word in STRICT_CONFIRM_WORDS or word in STRICT_CANCEL_WORDS:
                 return self._with_session(
@@ -276,7 +278,7 @@ class CommandRouter:
             plugin_command = self.registry.gateway_command(name)
             if plugin_command is not None:
                 return self._run_plugin_command(plugin_command, rest, text,
-                                                request_id)
+                                                request_id, session_id)
             if self.registry.known_gateway_command(name):
                 return self._plugin_disabled(text, request_id)
             return self._response(
@@ -292,7 +294,8 @@ class CommandRouter:
                 request_id=request_id)
 
     def _run_plugin_command(self, entry: dict[str, Any], argv: list[str],
-                            text: str, request_id: str) -> dict[str, Any]:
+                            text: str, request_id: str,
+                            session_id: str = "default") -> dict[str, Any]:
         handler = entry.get("handler")
         try:
             outcome = handler(self.workspace, list(argv))
@@ -327,7 +330,7 @@ class CommandRouter:
                  "argv": [str(item) for item in confirm_spec.get("argv") or []
                           if str(item).strip()][:20],
                  "token": str(confirm_spec.get("token") or "")},
-                summary)
+                summary, session_id)
             prompt = message or ""
             if "回复「确认" not in prompt:
                 prompt = (prompt + "\n\n" if prompt else "") + (
@@ -1057,15 +1060,28 @@ class CommandRouter:
         return data
 
     # ------------------------------------------------------------ 待确认 ----
-    def _pending_path(self) -> Path:
-        return self.workspace.root / "state" / "pending_actions.json"
+    @staticmethod
+    def _session_pending_key(session_id: str) -> str:
+        session_id = sanitize_session_id(session_id)
+        if session_id == "default":
+            return ""
+        return hashlib.sha256(
+            session_id.encode("utf-8")).hexdigest()[:16]
+
+    def _pending_path(self, session_id: str = "default") -> Path:
+        key = self._session_pending_key(session_id)
+        if not key:
+            return self.workspace.root / "state" / "pending_actions.json"
+        return (self.workspace.root / "state" / "pending_actions"
+                / (key + ".json"))
 
     def _pending_lock(self) -> FileLock:
         return FileLock(str(self.workspace.root / "state" / ".gateway.lock"),
                         tag="gateway", timeout=10.0)
 
-    def _load_pending(self) -> dict[str, Any] | None:
-        payload = _read_json(self._pending_path(), {})
+    def _load_pending(self, session_id: str = "default"
+                      ) -> dict[str, Any] | None:
+        payload = _read_json(self._pending_path(session_id), {})
         pending = payload.get("pending") if isinstance(payload, dict) else None
         if not isinstance(pending, dict) or not pending.get("action"):
             return None
@@ -1075,26 +1091,30 @@ class CommandRouter:
         except ValueError:
             return None
         if expires_dt <= self.now_provider():
-            self._clear_pending()
+            self._clear_pending(session_id)
             return None
         return pending
 
-    def _save_pending(self, pending: dict[str, Any] | None) -> None:
+    def _save_pending(self, pending: dict[str, Any] | None,
+                      session_id: str = "default") -> None:
         stamp = self.now_provider().isoformat(timespec="seconds")
-        atomic_write_json(self._pending_path(), {
+        path = self._pending_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(path, {
             "schema_version": "1.0",
             "updated_at": stamp,
             "pending": pending,
         })
 
-    def _clear_pending(self) -> None:
+    def _clear_pending(self, session_id: str = "default") -> None:
         try:
-            self._save_pending(None)
+            self._save_pending(None, session_id)
         except OSError:
             pass
 
     def _create_pending(self, action: str, args: dict[str, Any],
-                        reply: str) -> dict[str, Any]:
+                        reply: str, session_id: str = "default"
+                        ) -> dict[str, Any]:
         now = self.now_provider()
         summary = reply or self._summarize(action, args)
         pending = {
@@ -1107,7 +1127,7 @@ class CommandRouter:
                 seconds=self.confirmation_ttl_sec)).isoformat(timespec="seconds"),
         }
         with self._pending_lock():
-            self._save_pending(pending)
+            self._save_pending(pending, session_id)
         return pending
 
     @staticmethod
@@ -1131,14 +1151,15 @@ class CommandRouter:
         return action
 
     def _resolve_pending(self, approve: bool, request_id: str,
-                         raw: str) -> dict[str, Any]:
+                         raw: str, session_id: str = "default"
+                         ) -> dict[str, Any]:
         with self._pending_lock():
-            pending = self._load_pending()
+            pending = self._load_pending(session_id)
             if pending is None:
                 return self._response(
                     True, raw, "当前没有待确认操作（可能已过期）。",
                     {"pending": None}, request_id=request_id)
-            self._save_pending(None)
+            self._save_pending(None, session_id)
         if not approve:
             return self._response(True, raw,
                                   f"已取消：{pending.get('summary')}",

@@ -161,6 +161,12 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
             entry["raw"] = bool(entry.get("raw"))
             entry["public"] = bool(entry.get("public"))
             entry["binary"] = bool(entry.get("binary"))
+            entry["local_only"] = bool(entry.get("local_only"))
+            stream = str(entry.get("stream") or "").strip().lower()
+            if stream not in ("", "sse"):
+                raise PluginError(
+                    f"插件 {plugin_id} 的接口 {path} stream 只支持 sse。")
+            entry["stream"] = stream
         elif kind == "actions":
             action_id = str(entry.get("id") or "").strip()
             if not action_id:

@@ -68,7 +68,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 旧工作区如果已有知识砖、题库、掌握度或速查表等学习数据，`study_pack` 会在首次
 加载时自动启用并补齐安装，平滑迁移；全新空工作区保持干净底座。
 
-## 五款官方插件（按需下载）
+## 六款官方插件（按需下载）
 
 主仓库默认不内置插件代码：安装目录 `plugins/` 已被 `.gitignore` 忽略，克隆后为空；
 官方插件以安装包形式放在 `registry/bundles/`，目录清单见 `registry/catalog.json`。
@@ -81,6 +81,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
 | **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 来源 / 地点搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，一键加进待办或收进「已阅」；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
+| **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 本机网卡与 Tailscale 地址发现、二维码配对、Web Token 轮换；提供 PWA 应用壳（仅缓存应用壳，不缓存 `/api/*`）与 SSE 变更推送；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -276,6 +277,19 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 
 数据契约与字段说明见 [docs/data-contracts.md](docs/data-contracts.md) §7.8。
 
+### Device Bridge 插件（官方包源 `registry/bundles/device_bridge/`）
+
+手机 / 平板局域网伴侣，默认关闭；只在显式 `--lan` 的本机部署中启用：
+
+| 能力 | 说明 | 入口 |
+| --- | --- | --- |
+| 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale `100.64.0.0/10`，过滤 loopback / APIPA / Docker / WSL / Hyper-V 等虚拟网卡，优先默认出口地址 | `GET /api/device_bridge/network`（仅本机） |
+| 扫码配对 | 本机设置面板展示连接地址与内联 SVG 二维码，编码 `http://<IP>:8765/?token=...`；支持复制链接 | 「插件中心 → 多端伴侣 → 配置」 |
+| Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
+| PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
+| SSE 联动 | 推送 `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed`；2 秒轮询文件签名，15 秒心跳，最多 8 个连接；插件停用后不再建立连接 | `GET /api/device_bridge/events` |
+| 状态隔离 | 手机/平板自动生成 `client_id`，AI 会话为 `web:<client_id>`；`pending_actions` 按会话哈希分文件，避免多端互相确认 | `src/web/page.py`、`src/gateway/router.py` |
+
 插件开发与脚手架见 [docs/plugin-guide.md](docs/plugin-guide.md)；
 `python tools/create_plugin.py <plugin_id>` 可一键生成同类插件骨架。
 
@@ -340,6 +354,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/ddl/submit` | DDL 卡片「投递附件」：把 `course_id`、`ddl_id`、`title` 与 Base64 附件转发到 `workspace.json.ddl.submit_webhook`（只允许本机回环地址；未配置时界面不显示按钮） |
 | POST | `/api/llm/test` | LLM 连通性测试（可带临时配置覆盖）；Web 与网关同路径 |
 | GET / POST | `/api/llm/config` | 读取 / 保存 `workspace.json.llm`，读取时密钥打码 |
+| GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、配对链接与内联 SVG 二维码；**仅本机回环可用** |
+| POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换 Web Token，旧手机/平板立即失效；**仅本机回环可用** |
+| GET | `/api/device_bridge/events` | device_bridge 插件：SSE 事件流（ready / DDL / 助手历史 / 投递队列 / 通知队列变更，含心跳与连接数上限） |
 
 安全与隔离边界：
 
@@ -553,7 +570,36 @@ curl -s http://localhost:8766/api/bot/command \
 - 未配置 LLM 时，非斜杠输入返回斜杠指令引导并在帮助里提示启用入口，
   绝不阻断主流程。
 
-## 标准导入接口（笔记 / 知识砖 / 题库 / 空间元数据）
+## 手机 / 平板访问（可选）
+
+默认只监听本机；需要手机或平板访问时显式开启局域网模式，并启用
+`device_bridge` 插件：
+
+```bash
+python -m src.web --data-dir ./my-workbench --lan          # 0.0.0.0:8765，强制 Web Token
+python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听本机
+```
+
+- **本机回环免 Token**；外部设备必须携带 Token。首次用
+  `http://<局域网或 Tailscale 地址>:8765/?token=<TOKEN>` 打开后，页面会写入
+  `HttpOnly; SameSite=Strict` Cookie，并把 Token 备份到浏览器 `localStorage`，
+  再用 `history.replaceState` 清掉地址栏参数。Token 可随时在
+  「插件中心 → 多端伴侣」轮换，旧设备立即失效。
+- 「多端伴侣」只在本机显示配置面板：地址发现、二维码、Token 轮换；
+  `/api/device_bridge/network` 与 `/api/device_bridge/rotate-token` 对局域网返回 403。
+  8766 网关不暴露到局域网，手机/平板只访问 8765，AI 请求由 8765 内部代理。
+- 手机用 `?layout=mobile`（或窄屏自动）进入单栏卡片 + 底部快捷导航
+  （今日概览 / DDL / 合订本 / 闪卡 / 助手），触控目标不小于 44px；PDF 提供
+  「新窗口打开 / 下载」适配 iOS 全屏阅读。
+- 平板用 `?layout=tablet` 进入双栏：左侧 PDF 合订本 / 讲义，右侧到期闪卡与
+  知识砖；`?layout=desktop` 可临时回电脑布局。
+- 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Service Worker 只缓存应用壳
+  与静态资源，**不缓存 `/api/*`**；PWA 安装与自动相机需要安全上下文
+  （HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读，但不承诺离线安装。
+- SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到
+  已连接的手机/平板，前端只做局部刷新；断线后回前台/重连时再拉取最新数据。
+
+
 
 本地网关（8766）提供稳定导入契约，供 `local-study-core` 的 Note Studio
 或任意第三方笔记工具推送产物：

@@ -56,6 +56,17 @@
       "source_type": "official",
       "bundle_path": "registry/bundles/info_feed",
       "verified": true
+    },
+    {
+      "id": "device_bridge",
+      "name": "多端伴侣（Device Bridge）",
+      "version": "1.0.0",
+      "host_api": "1.6",
+      "category": "productivity",
+      "description": "手机 / 平板局域网伴侣：本机网卡与 Tailscale 地址发现、二维码配对、Web Token 轮换、PWA 应用壳与 SSE 变更推送。默认关闭；只在显式开启 --lan 的本机部署中使用。",
+      "source_type": "official",
+      "bundle_path": "registry/bundles/device_bridge",
+      "verified": true
     }
   ]
 }

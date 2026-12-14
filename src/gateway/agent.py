@@ -612,7 +612,8 @@ class AgentEngine:
                                      mode="confirm",
                                      result={"executed": ok,
                                              "error": error or {}})
-        pending = self.router._create_pending(action, action_args, summary)
+        pending = self.router._create_pending(action, action_args, summary,
+                                              session_id)
         reply = ("先跟你确认一下：%s\n回复「确认 / 发吧 / 行」在 %d 秒内执行，"
                  "回复「取消」放弃。" % (summary, self.router.confirmation_ttl_sec))
         self.store.append(session_id, text, reply, mode="confirm")

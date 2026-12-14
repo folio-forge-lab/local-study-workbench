@@ -1,0 +1,58 @@
+{
+  "id": "device_bridge",
+  "name": "多端伴侣（Device Bridge）",
+  "version": "1.0.0",
+  "host_api": "1.6",
+  "description": "手机 / 平板局域网伴侣：本机网卡与组网地址发现、二维码配对、Web Token 轮换、PWA 应用壳与 SSE 事件推送。默认关闭；仅在本机显式开启 --lan 后使用。",
+  "default_enabled": false,
+  "entry": "plugin.py",
+  "builtin": true,
+  "permissions": [
+    "workspace.state.read",
+    "workspace.state.write",
+    "network.local"
+  ],
+  "settings": {
+    "render": "web/settings.js",
+    "label": "多端连接与二维码"
+  },
+  "api_handlers": [
+    {
+      "method": "GET",
+      "path": "/api/device_bridge/network",
+      "handler": "get_network",
+      "local_only": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/device_bridge/rotate-token",
+      "handler": "post_rotate_token",
+      "local_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/device_bridge/events",
+      "handler": "get_events",
+      "stream": "sse"
+    },
+    {
+      "method": "GET",
+      "path": "/manifest.webmanifest",
+      "handler": "get_manifest",
+      "raw": true
+    },
+    {
+      "method": "GET",
+      "path": "/sw.js",
+      "handler": "get_service_worker",
+      "raw": true
+    }
+  ],
+  "health_checks": [
+    {
+      "id": "device_bridge.state",
+      "label": "多端伴侣",
+      "handler": "health_state"
+    }
+  ]
+}

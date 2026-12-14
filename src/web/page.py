@@ -14,6 +14,18 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<script>
+(function(){
+  try{
+    var url = new URL(window.location.href);
+    var token = url.searchParams.get("token");
+    if(!token) return;
+    try{ localStorage.setItem("folioforge_token", token); }catch(err){}
+    url.searchParams.delete("token");
+    history.replaceState(null, "", url.pathname + (url.search || "") + (url.hash || ""));
+  }catch(err){}
+})();
+</script>
 <title>FolioForge · 个人事务与空间工作台</title>
 <link rel="stylesheet" href="/assets/katex/katex.min.css">
 <style>
@@ -897,6 +909,61 @@ body.nt-fs-open{overflow:hidden}
   .hero h1{font-size:18px}
   .material{gap:6px}
 }
+
+/* ---------- 多端：手机单栏 / 平板双栏 ---------- */
+.mobile-nav{display:none}
+.tablet-workspace{display:none}
+.layout-mobile .mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:45;
+  background:rgba(255,255,255,.96);border-top:1px solid var(--line);
+  padding:4px max(6px,env(safe-area-inset-left)) calc(4px + env(safe-area-inset-bottom));
+  backdrop-filter:blur(12px)}
+.layout-mobile .mobile-nav button{flex:1;border:0;background:transparent;color:var(--muted);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  min-height:48px;font-size:11px;font-weight:600;border-radius:10px}
+.layout-mobile .mobile-nav button.active{color:var(--blue);background:var(--blue-soft)}
+.layout-mobile .mobile-nav button i{font-style:normal;font-size:17px;line-height:1}
+.layout-mobile main{padding-bottom:88px}
+.layout-mobile .btn,.layout-mobile .tab,.layout-mobile .top-actions .btn,
+.layout-mobile .ddl-card>summary,.layout-mobile .lecture>summary,
+.layout-mobile .space-hd>summary{min-height:44px}
+.layout-mobile .pdf-frame{height:70vh}
+.layout-mobile .top-actions{gap:4px}
+.layout-mobile .top-actions .btn{padding:4px 8px}
+.layout-mobile .hero h1{font-size:20px}
+.layout-mobile .drawer{width:100vw}
+.layout-mobile #chat-panel{width:100vw}
+.layout-tablet main{display:none!important}
+.layout-tablet #tabs{display:none!important}
+.layout-tablet .tablet-workspace{display:block;max-width:1500px;margin:0 auto;padding:14px 18px 28px}
+.tablet-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.tablet-head h1{font-size:19px;margin:0;letter-spacing:-.02em}
+.tablet-head .meta{flex:1;min-width:220px}
+.tablet-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);
+  gap:14px;height:calc(100dvh - 142px);min-height:420px}
+.tablet-pane{min-width:0;min-height:0;display:flex;flex-direction:column;
+  border:1px solid var(--line);border-radius:14px;background:#fff;overflow:hidden}
+.tablet-pane-hd{display:flex;align-items:center;gap:8px;padding:8px 12px;
+  border-bottom:1px solid var(--line);background:#fbfcff}
+.tablet-pane-hd b{font-size:13px}
+.tablet-pane-body{flex:1;min-height:0;overflow:auto;padding:10px 12px}
+.tablet-pdf-frame{width:100%;flex:1;min-height:0;border:0;background:#f8fafc}
+.tablet-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;margin-bottom:8px}
+.tablet-list button{text-align:left;border:1px solid var(--line);background:#fff;border-radius:9px;
+  padding:8px 10px;min-height:44px;font-size:12.5px;color:var(--text);cursor:pointer}
+.tablet-list button.active{border-color:var(--blue);background:var(--blue-soft)}
+.tablet-list button small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.tablet-actions{display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--line)}
+.tablet-card{border:1px solid var(--line);border-radius:11px;padding:9px 10px;margin:7px 0;background:#fcfdff}
+.tablet-card summary{list-style:none;cursor:pointer;min-height:44px;display:flex;flex-direction:column;
+  justify-content:center;gap:3px}
+.tablet-card summary::-webkit-details-marker{display:none}
+.tablet-card b{font-size:13px}
+.tablet-card .meta{font-size:11.5px}
+.tablet-card .md{font-size:12.5px;margin-top:7px;border-top:1px dashed var(--line);padding-top:7px}
+@media(max-width:900px){
+  .tablet-grid{grid-template-columns:1fr;height:auto}
+  .tablet-pane{min-height:360px}
+}
 </style>
 </head>
 <body>
@@ -1101,6 +1168,47 @@ body.nt-fs-open{overflow:hidden}
   </section>
 </main>
 
+<section class="tablet-workspace" id="tablet-workspace" aria-label="平板阅读工作区">
+  <div class="tablet-head">
+    <h1>平板阅读</h1>
+    <span class="meta" id="tablet-sub">左侧选择 PDF 合订本或讲义，右侧对照闪卡与知识砖。</span>
+    <span class="spacer" style="flex:1"></span>
+    <button class="btn ghost small" id="tablet-refresh">刷新</button>
+    <a class="btn ghost small" href="?layout=desktop">电脑布局</a>
+  </div>
+  <div class="tablet-grid">
+    <section class="tablet-pane" aria-label="PDF 阅读">
+      <div class="tablet-pane-hd"><b>PDF 合订本 / 讲义</b>
+        <span class="spacer" style="flex:1"></span>
+        <span class="meta" id="tablet-source">未选择</span></div>
+      <div class="tablet-actions" id="tablet-pdf-actions" style="display:none">
+        <a class="btn small" id="tablet-pdf-open" target="_blank" rel="noreferrer">新窗口打开</a>
+        <a class="btn small" id="tablet-pdf-download" download>下载</a>
+      </div>
+      <div class="tablet-pane-body" id="tablet-library" style="flex:none;max-height:34%">
+        <div class="empty">正在读取合订本与讲义…</div>
+      </div>
+      <iframe class="tablet-pdf-frame" id="tablet-pdf" title="PDF 阅读"></iframe>
+    </section>
+    <section class="tablet-pane" aria-label="闪卡与知识砖">
+      <div class="tablet-pane-hd"><b>闪卡与知识砖</b>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn ghost small" id="tablet-cards-refresh">刷新</button></div>
+      <div class="tablet-pane-body" id="tablet-cards">
+        <div class="empty">正在读取到期闪卡…</div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<nav class="mobile-nav" id="mobile-nav" aria-label="手机快捷导航">
+  <button data-mobile-go="today"><i>⌂</i>今日概览</button>
+  <button data-mobile-go="affairs"><i>☑</i>DDL</button>
+  <button data-mobile-go="notes"><i>▤</i>合订本</button>
+  <button data-mobile-go="recall"><i>↻</i>闪卡</button>
+  <button data-mobile-go="chat"><i>✦</i>助手</button>
+</nav>
+
 <div class="drawer-mask" id="drawer-mask"></div>
 <aside class="drawer" id="drawer">
   <header>
@@ -1133,6 +1241,38 @@ body.nt-fs-open{overflow:hidden}
 <script>
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
+const LAYOUT = (()=>{
+  try{
+    const param = new URLSearchParams(location.search || "").get("layout");
+    if(param === "mobile" || param === "tablet" || param === "desktop") return param;
+  }catch(e){}
+  try{
+    if(window.matchMedia("(max-width:720px)").matches) return "mobile";
+    if(window.matchMedia("(pointer:coarse) and (min-width:721px) and (max-width:1366px)").matches) return "tablet";
+  }catch(e){}
+  return "desktop";
+})();
+document.body.classList.add("layout-" + LAYOUT);
+const MOBILE_LAYOUT = LAYOUT === "mobile";
+const TABLET_LAYOUT = LAYOUT === "tablet";
+function ensureClientId(){
+  try{
+    let value = localStorage.getItem("folioforge_client_id");
+    if(!value){
+      value = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID().replace(/-/g, "")
+        : ("c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+      localStorage.setItem("folioforge_client_id", value);
+    }
+    return String(value).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  }catch(err){ return ""; }
+}
+const CLIENT_ID = LAYOUT === "desktop" ? "" : ensureClientId();
+let LOCAL_CLIENT = true;
+function chatSessionQuery(){
+  return CLIENT_ID ? ("?client_id=" + encodeURIComponent(CLIENT_ID)) : "";
+}
+
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const STATUS_CLS = s => s || "unrated";
@@ -1192,7 +1332,7 @@ async function api(path, options){
   options = options || {};
   const method = String(options.method || "GET").toUpperCase();
   if(READ_ONLY() && method === "POST" &&
-     !/^\/api\/(v1\/affairs\/parse|llm\/)/.test(path)){
+     !/^\/api\/(v1\/affairs\/parse|llm\/|device_bridge\/)/.test(path)){
     throw new Error("历史学期为只读视图：请先从顶栏切回当前活跃学期再写入。");
   }
   const res = await fetch(semesterized(path),
@@ -1666,7 +1806,8 @@ function openPdf(url, title){
   openDrawer(title || "PDF 预览", `
     <div class="actions" style="margin:0 0 9px">
       <a class="btn small" href="${esc(url)}" target="_blank" rel="noreferrer">新窗口打开</a>
-      <span class="meta">PDF 已内嵌，可直接滚动阅读</span>
+      <a class="btn small" href="${esc(url)}" download>下载 PDF</a>
+      <span class="meta">${MOBILE_LAYOUT ? "移动端如遇内嵌全屏，可用上方按钮在新窗口或下载后阅读" : "PDF 已内嵌，可直接滚动阅读"}</span>
     </div>
     <iframe class="pdf-frame" src="${esc(url)}" title="${esc(title||'PDF')}"></iframe>`);
 }
@@ -1749,8 +1890,11 @@ async function openStudio(btn){
 async function refreshPlugins(probe, rebuild){
   const data = await api("/api/plugins" + (probe ? "" : "?probe=0"));
   PLUGIN_META = data;
+  LOCAL_CLIENT = data.local !== false;
   if(rebuild) rebuildNav();
   renderAffairsShortcuts();
+  applyDeviceBridgeState();
+  if(TABLET_LAYOUT) loadTabletWorkspace();
   return data;
 }
 function loadScript(src){
@@ -1822,6 +1966,7 @@ function renderInstalledTab(body, data){
       </div>
       <div class="actions">
         ${plugin.enabled && plugin.settings && plugin.settings.render
+          && !(plugin.id === "device_bridge" && !LOCAL_CLIENT)
           ? `<button class="btn small" data-plugin-settings="${esc(plugin.id)}">配置</button>` : ""}
         ${plugin.broken?"":`<button class="btn ${plugin.enabled?"":"primary"} small"
           data-plugin-toggle="${esc(plugin.id)}">${plugin.enabled?"停用":"启用"}</button>`}
@@ -2301,7 +2446,12 @@ function switchTab(name){
   if(!isBase && !pluginTab) name = "today";
   $$("#tabs .tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
   $$("main > .panel").forEach(panel=>panel.classList.toggle("active",panel.id==="tab-"+name));
-  try{ history.replaceState(null,"", name === "affairs" ? affairsHash() : "#"+name); }catch(e){}
+  let layout = "";
+  try{ layout = new URLSearchParams(location.search || "").get("layout") || ""; }catch(e){}
+  const search = layout ? ("?layout=" + encodeURIComponent(layout)) : "";
+  const hash = name === "affairs" ? affairsHash() : "#"+name;
+  try{ history.replaceState(null,"", search + hash); }catch(e){}
+  syncMobileNav(name);
   if(BASE_TABS[name]){ BASE_TABS[name](); return; }
   loadPluginTab(name);
 }
@@ -3867,7 +4017,7 @@ function appendChatConfirm(log, confirm){
 }
 async function loadChat(){
   try{
-    const data = await api("/api/chat");
+    const data = await api("/api/chat" + chatSessionQuery());
     const log = $("#chat-log"); log.innerHTML = "";
     (data.messages||[]).forEach(msg=>{
       const div = document.createElement("div");
@@ -3883,7 +4033,7 @@ async function sendChatMessage(message){
   if(!text) return;
   try{
     const data = await api("/api/chat",{method:"POST",
-      body:JSON.stringify({message:text})});
+      body:JSON.stringify({message:text, client_id:CLIENT_ID})});
     await loadChat();
     const log = $("#chat-log");
     if(data.confirm) appendChatConfirm(log, data.confirm);
@@ -3928,7 +4078,223 @@ window.FolioForge = {
     `<button class="btn ${primary?"primary":""} small" data-empty="${esc(kind)}">${esc(label)}</button>`,
 };
 
-/* ---------- 启动 ---------- */
+/* ---------- 多端伴侣：手机/平板布局、PWA 与 SSE ---------- */
+function syncMobileNav(name){
+  const map = {today:"today", affairs:"affairs", notes:"notes",
+               recall:"recall", chat:"chat"};
+  $$("#mobile-nav [data-mobile-go]").forEach(btn=>{
+    btn.classList.toggle("active", map[btn.dataset.mobileGo] === name);
+  });
+}
+function mobileGo(target){
+  const map = {today:"today", affairs:"affairs", notes:"notes", recall:"recall",
+               chat:"chat"};
+  const dest = map[target] || "today";
+  if(dest === "chat"){
+    chatPanel.classList.add("open");
+    syncMobileNav("chat");
+    return;
+  }
+  if(dest !== "today" && dest !== "affairs" && !hasTab(dest)){
+    toast("该页面需要先在插件中心启用对应插件");
+    return;
+  }
+  switchTab(dest);
+}
+$$("#mobile-nav [data-mobile-go]").forEach(btn=>{
+  btn.onclick = ()=>mobileGo(btn.dataset.mobileGo);
+});
+syncMobileNav("today");
+
+let TABLET_PDF_URL = "";
+function selectTabletPdf(url, title){
+  TABLET_PDF_URL = String(url || "");
+  const frame = $("#tablet-pdf");
+  if(frame && TABLET_PDF_URL) frame.src = TABLET_PDF_URL;
+  const open = $("#tablet-pdf-open");
+  const download = $("#tablet-pdf-download");
+  if(open) open.href = TABLET_PDF_URL;
+  if(download) download.href = TABLET_PDF_URL;
+  const source = $("#tablet-source");
+  if(source) source.textContent = title || "已选择 PDF";
+  const actions = $("#tablet-pdf-actions");
+  if(actions) actions.style.display = TABLET_PDF_URL ? "flex" : "none";
+  $$("#tablet-library [data-tablet-pdf]").forEach(btn=>
+    btn.classList.toggle("active", btn.dataset.tabletPdf === TABLET_PDF_URL));
+}
+async function loadTabletLibrary(){
+  const wrap = $("#tablet-library");
+  if(!wrap) return;
+  wrap.innerHTML = `<div class="empty">正在读取合订本与讲义…</div>`;
+  const rows = [];
+  try{
+    const comp = await api("/api/compendiums");
+    (comp.entries || []).forEach(entry=>{
+      if(entry && entry.pdf_url){
+        rows.push({course: entry.space_id || "", title: entry.title || entry.file_name || "合订本",
+                   kind: entry.kind_label || "合订本", url: entry.pdf_url});
+      }
+    });
+  }catch(err){ /* 未启用学习插件时跳过 */ }
+  try{
+    const notes = await api("/api/notes");
+    (notes.courses || []).forEach(course=>{
+      (course.lectures || []).forEach(lecture=>{
+        if(lecture && lecture.pdf && lecture.pdf.url){
+          rows.push({course: course.name || course.slug || "",
+                     title: lecture.title || lecture.stem || "讲义",
+                     kind: lecture.kind_label || "讲义", url: lecture.pdf.url});
+        }
+      });
+    });
+  }catch(err){ /* 未启用学习插件时跳过 */ }
+  const seen = new Set();
+  const unique = rows.filter(row=>{
+    if(!row.url || seen.has(row.url)) return false;
+    seen.add(row.url); return true;
+  }).slice(0, 120);
+  if(!unique.length){
+    wrap.innerHTML = `<div class="empty">还没有可阅读的 PDF。先在「笔记」页上传合订本或生成讲义。</div>`;
+    return;
+  }
+  wrap.innerHTML = `<div class="tablet-list">${unique.map((row, index)=>`
+    <button type="button" data-tablet-pdf="${esc(row.url)}"
+      data-tablet-title="${esc(row.course + " · " + row.title)}">
+      <b>${esc(row.title)}</b><small>${esc(row.course)} · ${esc(row.kind)}</small>
+    </button>`).join("")}</div>`;
+  wrap.querySelectorAll("[data-tablet-pdf]").forEach(btn=>{
+    btn.onclick = ()=>selectTabletPdf(btn.dataset.tabletPdf, btn.dataset.tabletTitle);
+  });
+  const first = wrap.querySelector("[data-tablet-pdf]");
+  if(first && !TABLET_PDF_URL) selectTabletPdf(first.dataset.tabletPdf, first.dataset.tabletTitle);
+}
+async function loadTabletCards(){
+  const wrap = $("#tablet-cards");
+  if(!wrap) return;
+  wrap.innerHTML = `<div class="empty">正在读取闪卡…</div>`;
+  let rows = [];
+  try{
+    const recall = await api("/api/recall");
+    rows = [...(recall.due || []), ...(recall.upcoming || [])];
+  }catch(err){ /* 未启用学习插件时回退看板 */ }
+  if(!rows.length){
+    try{
+      const board = await api("/api/board");
+      rows = (board.bricks || []).slice(0, 20);
+    }catch(err){ /* 保持空状态 */ }
+  }
+  if(!rows.length){
+    wrap.innerHTML = `<div class="empty">今天没有到期闪卡；启用 Study Pack 后这里会显示知识砖。</div>`;
+    return;
+  }
+  wrap.innerHTML = rows.map(row=>`
+    <details class="tablet-card">
+      <summary><b>${esc(row.title || row.brick_id || "知识砖")}</b>
+        <span class="meta">${esc(row.course_name || row.course || "")} · ${esc(row.kind_label || row.status_label || "知识砖")}</span>
+      </summary>
+      <div class="md">${mdToHtml(String(row.body_md || "暂无正文，可在看板中查看详情。"))}</div>
+    </details>`).join("");
+  renderMath(wrap);
+}
+async function loadTabletWorkspace(){
+  if(!TABLET_LAYOUT) return;
+  const sub = $("#tablet-sub");
+  if(sub) sub.textContent = "左侧选择 PDF 合订本或讲义，右侧对照闪卡与知识砖。";
+  await Promise.all([loadTabletLibrary(), loadTabletCards()]);
+}
+const tabletRefresh = $("#tablet-refresh");
+if(tabletRefresh) tabletRefresh.onclick = ()=>loadTabletWorkspace();
+const tabletCardsRefresh = $("#tablet-cards-refresh");
+if(tabletCardsRefresh) tabletCardsRefresh.onclick = ()=>loadTabletCards();
+
+let deviceEventSource = null;
+let deviceEventRetries = 0;
+let deviceEventTimer = null;
+let pwaRegistration = null;
+function deviceBridgeEnabled(){
+  return (PLUGIN_META.plugins || []).some(
+    plugin=>plugin.id === "device_bridge" && plugin.enabled);
+}
+function disconnectDeviceEvents(){
+  if(deviceEventTimer){ clearTimeout(deviceEventTimer); deviceEventTimer = null; }
+  if(deviceEventSource){ try{ deviceEventSource.close(); }catch(err){} }
+  deviceEventSource = null;
+}
+function connectDeviceEvents(){
+  if(!window.EventSource || deviceEventSource || !deviceBridgeEnabled()) return;
+  try{
+    const source = new EventSource("/api/device_bridge/events");
+    deviceEventSource = source;
+    source.onopen = ()=>{ deviceEventRetries = 0; };
+    source.addEventListener("ddl_changed", ()=>{
+      loadToday();
+      if(LAST_AFFAIRS) loadAffairs();
+    });
+    source.addEventListener("chat_changed", ()=>{
+      if(chatPanel.classList.contains("open")) loadChat();
+    });
+    source.addEventListener("delivery_changed", ()=>{
+      if(LAST_AFFAIRS) loadAffairs();
+    });
+    source.addEventListener("notify_changed", ()=>{ loadHealth(); });
+    source.addEventListener("disabled", ()=>{
+      try{ source.close(); }catch(err){}
+      deviceEventSource = null;
+    });
+    source.addEventListener("busy", ()=>{
+      try{ source.close(); }catch(err){}
+      deviceEventSource = null;
+    });
+    source.onerror = ()=>{
+      try{ source.close(); }catch(err){}
+      deviceEventSource = null;
+      if(deviceEventRetries >= 3) return;
+      deviceEventRetries += 1;
+      deviceEventTimer = setTimeout(connectDeviceEvents, 2000 * deviceEventRetries);
+    };
+  }catch(err){ deviceEventSource = null; }
+}
+function applyDeviceBridgeState(){
+  const enabled = deviceBridgeEnabled();
+  let manifest = document.getElementById("folioforge-pwa-manifest");
+  if(enabled){
+    if(!manifest){
+      manifest = document.createElement("link");
+      manifest.id = "folioforge-pwa-manifest";
+      manifest.rel = "manifest";
+      manifest.href = "/manifest.webmanifest";
+      document.head.appendChild(manifest);
+    }
+    const apple = document.createElement("link");
+    apple.rel = "apple-touch-icon";
+    apple.href = "/plugin-assets/device_bridge/web/icons/icon-192.png";
+    if(!document.getElementById("folioforge-apple-icon")){
+      apple.id = "folioforge-apple-icon";
+      document.head.appendChild(apple);
+    }
+    if("serviceWorker" in navigator && window.isSecureContext && !pwaRegistration){
+      navigator.serviceWorker.register("/sw.js").then(reg=>{ pwaRegistration = reg; })
+        .catch(()=>{});
+    }
+    connectDeviceEvents();
+  }else{
+    if(manifest) manifest.remove();
+    const apple = document.getElementById("folioforge-apple-icon");
+    if(apple) apple.remove();
+    disconnectDeviceEvents();
+    if("serviceWorker" in navigator){
+      navigator.serviceWorker.getRegistrations().then(rows=>{
+        rows.forEach(row=>{
+          const script = row.active && row.active.scriptURL || "";
+          if(script.endsWith("/sw.js")) row.unregister().catch(()=>{});
+        });
+      }).catch(()=>{});
+      pwaRegistration = null;
+    }
+  }
+}
+
+
 async function checkService(){
   try{
     const health = await api("/api/health");

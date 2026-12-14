@@ -19,3 +19,6 @@ allow_text|src/web/assets/katex/*.js
 allow_text|src/web/assets/katex/*.css
 allow_text|src/web/assets/katex/*.mjs
 allow_text|src/web/assets/katex/*.md
+
+# device_bridge 的 PWA 图标（本仓原创、纯色几何图形，不含文字或元数据）：
+allow_binary|registry/bundles/device_bridge/web/icons/*.png

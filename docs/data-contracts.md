@@ -1,4 +1,4 @@
-# 数据契约（v2.2）
+# 数据契约（v2.3）
 
 本文件是 FolioForge **个人事务与空间工作台**的唯一事实来源。所有生成器、
 消费端与第三方工具都必须按本文件读写；字段语义变更必须先改本文件再改代码。
@@ -1514,9 +1514,26 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
 - 公式渲染复用仓库内 vendored KaTeX（`src/web/assets/katex/`），
   完全离线，不依赖任何 CDN；
 - 默认 `localhost` 无需 Token；`--lan` 监听 `0.0.0.0` 并强制校验
-  `state/web_token.txt`。Token 可通过 `?token=`、`Authorization: Bearer`、
-  `X-Web-Token` 或 Cookie `folioforge_token` 提供（首次带 `?token=` 访问
-  页面会自动写入 Cookie）。
+  `state/web_token.txt`。**本机回环请求免 Token**；外部设备可通过 `?token=`、
+  `Authorization: Bearer`、`X-Web-Token` 或 Cookie `folioforge_token` 提供。
+  首次带 `?token=` 访问页面会写入 `HttpOnly; SameSite=Strict; Max-Age=30d`
+  Cookie，前端同时备份到 `localStorage` 并用 `history.replaceState` 清除地址栏参数；
+  Token 可由 device_bridge 插件热轮换，服务端按 `state/web_token.txt` mtime 自动重载。
+- 所有响应带 `Referrer-Policy: no-referrer` 与 `X-Content-Type-Options: nosniff`；
+  SSE 流同样带安全头。
+- 移动端 / 平板：`?layout=mobile`（或窄屏自动）为单栏 + 底部快捷导航，
+  `?layout=tablet` 为 PDF/讲义 + 闪卡双栏，`?layout=desktop` 强制桌面布局；
+  不改变默认桌面布局。移动端/平板自动生成 `client_id`，AI 会话为
+  `web:<client_id>`；`/api/chat` 的 GET/POST 分别接受 `client_id` 查询/字段，
+  聊天历史按会话过滤；`pending_actions` 按 session 哈希拆分为
+  `state/pending_actions/<hash>.json`（`default` 会话仍用旧路径），
+  多端确认互不串线。
+- PWA：device_bridge 插件启用时提供 `/manifest.webmanifest` 与 `/sw.js`；
+  Service Worker 只缓存应用壳与 `/assets/`、`/plugin-assets/` 静态资源，
+  `/api/*` 与 `/ws/*` 永不缓存；仅在安全上下文注册。
+- SSE：`GET /api/device_bridge/events` 为 `text/event-stream`，事件包括
+  `ready` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed`
+  / `disabled` / `busy`；15 秒心跳、最多 8 个连接，插件停用后不再建立连接。
 
 HTTP API（宿主）：
 
@@ -1531,7 +1548,12 @@ HTTP API（宿主）：
 | GET | `/api/lecture?course=&stem=` | 只读笔记 Markdown |
 | GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
 | GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
-| GET / POST | `/api/chat` | 隔离问答（GET 读历史，POST `{message}`） |
+| GET / POST | `/api/chat` | 隔离问答（GET 读历史，可带 `client_id`；POST `{message, client_id}`） |
+| GET | `/api/device_bridge/network` | device_bridge：地址、配对链接、内联 SVG 二维码（仅本机） |
+| POST | `/api/device_bridge/rotate-token` | device_bridge：轮换 Web Token（仅本机） |
+| GET | `/api/device_bridge/events` | device_bridge：SSE 变更流 |
+| GET | `/manifest.webmanifest` | device_bridge 提供的 PWA Manifest |
+| GET | `/sw.js` | device_bridge 提供的 Service Worker（仅缓存应用壳） |
 | POST | `/api/action` | 控制台动作 `{action, args}`（宿主 + 已启用插件） |
 | POST | `/api/v1/studio/open` | 探测并静默唤醒 Note Studio |
 | POST | `/api/v1/onboarding/demo/load` | 加载内置演示数据（`{"kind": "life"\\|"study"}`，缺省按插件状态选择） |
@@ -1761,7 +1783,7 @@ registry/
 | `entry` | str | 入口模块文件名，默认 `plugin.py` |
 | `nav_tabs[]` | list | `{id,label,icon,render,handler}`；`render` 为相对插件目录的前端脚本 |
 | `overview_widgets[]` | list | `{id,title,handler,tab}`；handler 返回卡片数据 |
-| `api_handlers[]` | list | `{method,path,handler}`；Web / Gateway 动态注册的 HTTP 接口 |
+| `api_handlers[]` | list | `{method,path,handler,raw?,public?,binary?,local_only?,stream?}`；Web / Gateway 动态注册的 HTTP 接口 |
 | `actions[]` | list | `{id,handler}`；接入 `POST /api/action` 的动作 |
 | `import_hooks[]` | list | `{id,handler}`；按载荷键接入 `POST /api/v1/import/bundle` |
 | `gateway_commands[]` | list | `{name,handler,usage,summary,write?}`；接入 `POST /api/bot/command` 的快捷指令；`write:false` 表示只读，可被 Agent 直接当工具调用，缺省按写入（需确认）处理 |
@@ -1777,6 +1799,11 @@ registry/
 （如日历订阅源的 `?token=`）；`binary: true` 表示该 POST 路由接受
 `Content-Type: application/pdf` 的原始二进制体（上限 64 MB），handler
 收到 `{"body": bytes, "content_type": str}`（如本地 PDF 上传）。
+
+另外两个可选项：`local_only: true` 表示仅接受回环客户端且拒绝带
+`Forwarded` / `X-Forwarded-*` 头的请求，局域网请求返回 403；
+`stream: "sse"` 表示 GET handler 返回 SSE 文本迭代器，宿主直接写
+`text/event-stream`（自动带安全头，客户端断开即结束，不占后台连接）。
 
 ### 7.2 生命周期钩子与扩展点（均为可选）
 
@@ -2085,6 +2112,20 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   用状态胶囊筛选并高亮 `dropped` 原因。
 - 示例：`plugins/info_feed/delivery_queue.example.json`（中性数据）。
 
+#### 7.8.5 多端伴侣：`device_bridge`
+
+`registry/bundles/device_bridge/` 是官方插件，默认关闭。它只在本机
+`python -m src.web --lan` 部署中启用，接口与状态如下：
+
+| 项 | 契约 |
+| --- | --- |
+| 地址发现 | `GET /api/device_bridge/network?port=8765`（仅本机）：`lan_ips[]`、`tailscale_ips[]`、`urls[]`、`primary_url`、`token`、`pairing_url`、`qr_svg`、`lan_enabled` |
+| Token 轮换 | `POST /api/device_bridge/rotate-token?port=8765`（仅本机）：原子写入 `state/web_token.txt` 并返回同一结构；Web 服务按文件 mtime 热更新 |
+| 事件流 | `GET /api/device_bridge/events`：`text/event-stream`，事件 `ready` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` / `disabled` / `busy`；15 秒心跳，最多 8 连接 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：应用壳缓存 `folioforge-shell-v1`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册 |
+| 依赖 | 地址发现与 SSE 只用标准库；二维码使用可选的 `reportlab`（合订本已可选依赖），缺失时降级为可复制链接 |
+| 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；无额外数据库 |
+
 ---
 
 ## 8. 版本与兼容策略
@@ -2099,6 +2140,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-14 | 1.18 | 多端互通：新增官方插件 `device_bridge`（LAN/Tailscale 地址发现、二维码配对、Token 热轮换、PWA Manifest/Service Worker、SSE 变更流）；Web 本机回环免 Token，外部设备强制 Token/Cookie，`?token=` 落地 localStorage 与 HttpOnly SameSite=Strict Cookie 并清理地址栏；新增 `Referrer-Policy` / `X-Content-Type-Options` 安全头；插件 `api_handlers` 支持 `local_only` / `stream:"sse"`；移动端单栏 + 底部导航、平板 PDF/闪卡双栏；移动/平板 `client_id` 派生 AI 会话，`pending_actions` 按 session 分文件隔离；`/api/chat` 支持 `client_id` 历史过滤 |
 | 2026-12-14 | 1.17 | 8766 多轮对话 Agent：`session` 会话上下文（`state/agent_sessions.json`，12 轮 / 30 分钟）、chat / tool / confirm 三路路由、`/reset`、60 秒自然确认；`llm` 升级为双模式（`http` OpenAI 兼容 / `cli` 命令桥接，旧 `command`/`timeout` 自动迁移）并新增 `persona` / `confirm_writes` / 历史参数；新增 `POST /api/llm/test`、`GET/POST /api/llm/config`；插件 `gateway_commands[].write` 只读标记、`plugin_command` 待确认动作与插件 `confirm` 元数据；`workspace.json.plugins.extra_dirs` 私有插件目录；DDL 外部投递 `ddl.submit_webhook` 与 `POST /api/ddl/submit`；Web 助手抽屉复用网关会话并在气泡内渲染确认按钮 |
 | 2026-12-14 | 1.16 | `info_feed` 1.2：新增通用只读投递队列 `delivery_queue.json` 与 `GET/POST /api/info_feed/delivery-queue`（摘要 + 最近记录、状态/关键词过滤、「投递记录」面板）；`slot_grid` 改用单一可配置筛选框（`filter{label,mode}`，修复重复勾选框） |
 | 2026-12-14 | 1.15 | `info_feed` 1.1：学年校历（多学期、来源优先级防覆盖、照片转校历导入与本地 OCR 钩子）、已阅收纳（`feed_read.json` 与筛选计数）、订阅徽章点击直达、`slot_grid` / `occupancy_list` 快捷子视图（`feed_widgets/`、本机 webhook 刷新与冷却）；宿主插件注册表支持 `<param>` 动态路径并与 Web / Gateway 统一注入 query；Study Pack 合订本为含「习题」的 `compilation` 拆出 `习题汇编` 语义徽章 |
