@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import ipaddress
 import json
@@ -48,7 +49,21 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v3"
+_CACHE_VERSION = "folioforge-shell-v4"
+ENDPOINT_KINDS = ("lan", "mesh", "tunnel_named", "tunnel_quick")
+ENDPOINT_LABELS = {
+    "lan": "局域网直连",
+    "mesh": "Tailscale 组网",
+    "tunnel_named": "固定域名隧道",
+    "tunnel_quick": "临时公网隧道",
+}
+ENDPOINT_BASE_PRIORITY = {
+    "lan": 10,
+    "mesh": 30,
+    "tunnel_named": 40,
+    "tunnel_quick": 50,
+}
+NAMED_TUNNEL_ENV = "STUDY_TUNNEL_NAMED_URL"
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -245,6 +260,152 @@ def discover_addresses(rows: list[tuple[str, str]] | None = None,
     return {"lan": lan, "tailscale": tailscale}
 
 
+# ------------------------------------------------------------ 多链路清单 ----
+def _normalize_tunnel_url(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return ("%s://%s%s" % (parsed.scheme, parsed.netloc,
+                           parsed.path.rstrip("/"))).rstrip("/")
+
+
+def _named_tunnel_url(root: Path) -> str:
+    """固定域名隧道 URL：环境变量 > workspace.json > 插件状态目录配置。"""
+    env_value = _normalize_tunnel_url(os.environ.get(NAMED_TUNNEL_ENV))
+    if env_value:
+        return env_value
+    workspace = _read_json(Path(root) / "workspace.json", {})
+    if isinstance(workspace, dict):
+        bridge = workspace.get("device_bridge")
+        if isinstance(bridge, dict):
+            value = _normalize_tunnel_url(bridge.get("named_tunnel_url"))
+            if value:
+                return value
+        value = _normalize_tunnel_url(workspace.get("named_tunnel_url"))
+        if value:
+            return value
+    state = _read_json(Path(root) / "state" / "device_bridge" / "config.json",
+                       {})
+    if isinstance(state, dict):
+        value = _normalize_tunnel_url(state.get("named_tunnel_url"))
+        if value:
+            return value
+    return ""
+
+
+def build_endpoints(root: str | Path, port: int = DEFAULT_PORT, *,
+                    discovered: dict[str, Any] | None = None,
+                    tunnel_manager: Any = None,
+                    named_url: str | None = None
+                    ) -> list[dict[str, Any]]:
+    """按优先级返回多链路端点：lan → mesh → tunnel_named → tunnel_quick。"""
+    base = Path(root)
+    discovered = discover_addresses() if discovered is None else discovered
+    candidates: list[tuple[str, str]] = []
+    for ip in discovered.get("lan") or []:
+        candidates.append(("lan", "http://%s:%d" % (ip, int(port))))
+    for ip in discovered.get("tailscale") or []:
+        candidates.append(("mesh", "http://%s:%d" % (ip, int(port))))
+    named = _named_tunnel_url(base) if named_url is None else \
+        _normalize_tunnel_url(named_url)
+    if named:
+        candidates.append(("tunnel_named", named))
+    if tunnel_manager is not None:
+        try:
+            running = getattr(tunnel_manager, "status", "") == "running"
+            url = _normalize_tunnel_url(getattr(tunnel_manager, "url", ""))
+        except Exception:  # noqa: BLE001 - 状态读取失败只跳过该链路
+            running, url = False, ""
+        if running and url:
+            candidates.append(("tunnel_quick", url))
+    endpoints: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    counters: dict[str, int] = {}
+    for kind, url in candidates:
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        offset = counters.get(kind, 0)
+        counters[kind] = offset + 1
+        endpoints.append({
+            "kind": kind,
+            "label": ENDPOINT_LABELS.get(kind, kind),
+            "url": url,
+            "priority": ENDPOINT_BASE_PRIORITY.get(kind, 90) + offset,
+        })
+    endpoints.sort(key=lambda item: item["priority"])
+    return endpoints
+
+
+def encode_bridge_param(endpoints: list[dict[str, Any]]) -> str:
+    compact = [[item.get("kind") or "lan", item.get("url") or ""]
+               for item in endpoints if item.get("url")]
+    if not compact:
+        return ""
+    raw = json.dumps(compact, ensure_ascii=False,
+                     separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_bridge_param(value: str) -> list[dict[str, Any]]:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    try:
+        padded = text + "=" * (-len(text) % 4)
+        rows = json.loads(base64.urlsafe_b64decode(padded.encode("ascii"))
+                          .decode("utf-8"))
+    except (ValueError, OSError):
+        return []
+    endpoints: list[dict[str, Any]] = []
+    if not isinstance(rows, list):
+        return endpoints
+    seen: set[str] = set()
+    for index, row in enumerate(rows):
+        if isinstance(row, (list, tuple)) and len(row) >= 2:
+            kind, url = str(row[0]), str(row[1])
+        elif isinstance(row, dict):
+            kind = str(row.get("kind") or "lan")
+            url = str(row.get("url") or "")
+        else:
+            continue
+        url = _normalize_tunnel_url(url)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        endpoints.append({
+            "kind": kind,
+            "label": ENDPOINT_LABELS.get(kind, kind),
+            "url": url,
+            "priority": int(row.get("priority", index))
+            if isinstance(row, dict) and isinstance(row.get("priority"), int)
+            else index,
+        })
+    endpoints.sort(key=lambda item: item["priority"])
+    return endpoints
+
+
+def _pairing_url(base_url: str, token: str,
+                 endpoints: list[dict[str, Any]]) -> str:
+    if not base_url:
+        return ""
+    url = base_url.rstrip("/") + "/"
+    params: list[tuple[str, str]] = []
+    if token:
+        params.append(("token", token))
+    encoded = encode_bridge_param(endpoints)
+    if encoded:
+        params.append(("bridge", encoded))
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    return url
+
+
 def _token_path(root: Path) -> Path:
     return Path(root) / TOKEN_FILE
 
@@ -323,8 +484,14 @@ def _tunnel_for(workspace, query: dict[str, Any] | None = None
 def _tunnel_payload(workspace, query: dict[str, Any] | None = None
                     ) -> dict[str, Any]:
     manager = _tunnel_for(workspace, query)
-    token = _read_token(Path(workspace.root))
+    root = Path(workspace.root)
+    token = _read_token(root)
     payload = manager.status_payload(token=token)
+    endpoints = build_endpoints(root, getattr(manager, "port", DEFAULT_PORT),
+                                tunnel_manager=manager)
+    payload["endpoints"] = endpoints
+    if payload.get("url"):
+        payload["pairing_url"] = _pairing_url(payload["url"], token, endpoints)
     if payload.get("pairing_url"):
         qr_key = payload["pairing_url"]
         if qr_key not in _QR_CACHE:
@@ -390,14 +557,14 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
             requested = str(values[0] if values else "").strip()
         elif values:
             requested = str(values).strip()
+    endpoints = build_endpoints(root, port, discovered=discovered,
+                                tunnel_manager=_tunnel_for(workspace, query))
     all_ips = discovered["lan"] + discovered["tailscale"]
     chosen = requested if requested in all_ips else (
         discovered["lan"][0] if discovered["lan"] else (
             discovered["tailscale"][0] if discovered["tailscale"] else ""))
     selected_url = "http://%s:%d" % (chosen, port) if chosen else ""
-    pairing_url = ("%s/?token=%s" % (selected_url,
-                                      urllib.parse.quote(token))
-                   if selected_url else "")
+    pairing_url = _pairing_url(selected_url, token, endpoints)
     return {
         "ok": True,
         "lan_enabled": os.environ.get("STUDY_WEB_LAN") == "1",
@@ -407,6 +574,8 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
         "urls": urls,
         "primary_url": primary_url,
         "selected_url": selected_url,
+        "endpoints": endpoints,
+        "named_tunnel_url": _named_tunnel_url(root),
         "token": token,
         "pairing_url": pairing_url,
         "qr_svg": _qr_svg(pairing_url) if pairing_url else "",
@@ -418,6 +587,24 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
 # ------------------------------------------------------------ HTTP 端点 ----
 def get_network(workspace, payload=None, query=None) -> dict[str, Any]:
     return network_payload(workspace, query)
+
+
+def get_bridge_ping(workspace, payload=None, query=None) -> dict[str, Any]:
+    """多链路健康探测入口：返回按优先级排序的 endpoints 清单。"""
+    root = Path(workspace.root)
+    port = _web_port(root, query)
+    endpoints = build_endpoints(root, port,
+                                tunnel_manager=_tunnel_for(workspace, query))
+    return {
+        "ok": True,
+        "service": "folioforge-web",
+        "version": _CACHE_VERSION,
+        "port": port,
+        "server_time": datetime.now().astimezone().isoformat(
+            timespec="seconds"),
+        "heartbeat_sec": int(HEARTBEAT_SEC),
+        "endpoints": endpoints,
+    }
 
 
 def post_rotate_token(workspace, payload=None, query=None) -> dict[str, Any]:
@@ -471,20 +658,201 @@ def get_manifest(workspace, payload=None, query=None) -> dict[str, Any]:
     }
 
 
+_OFFLINE_DIAG_HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多端链路自诊断 · FolioForge</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:22px 14px;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  background:linear-gradient(160deg,#eef2ff 0%,#f8fafc 45%,#f0fdfa 100%);color:#1e293b}
+.wrap{max-width:560px;margin:0 auto}
+.hero{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#7c3aed);
+  color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;
+  box-shadow:0 6px 18px rgba(37,99,235,.28)}
+.hero b{font-size:16px;display:block}
+.hero small{color:#64748b;font-size:12px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:18px 18px 16px;
+  box-shadow:0 10px 34px -16px rgba(15,23,42,.22);margin-bottom:14px;border-top:5px solid #94a3b8}
+.card.ok{border-top-color:#16a34a}.card.warn{border-top-color:#d97706}.card.bad{border-top-color:#dc2626}
+.card h1{font-size:19px;margin:8px 0 6px;letter-spacing:-.01em;line-height:1.4}
+.card p{margin:0;color:#475569;font-size:13.5px}
+.card p.extra{margin-top:8px;padding:9px 11px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px}
+.card p.pending{margin-top:8px;color:#1d4ed8;font-size:12.5px}
+.pill{display:inline-flex;align-items:center;padding:2px 10px;border-radius:999px;font-size:11.5px;
+  font-weight:650;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}
+.pill.ok{background:#f0fdf4;color:#166534;border-color:#bbf7d0}
+.pill.warn{background:#fffbeb;color:#a16207;border-color:#f3dc9b}
+.pill.bad{background:#fef2f2;color:#b91c1c;border-color:#fecaca}
+.list{background:#fff;border:1px solid #e2e8f0;border-radius:18px;overflow:hidden;
+  box-shadow:0 10px 34px -18px rgba(15,23,42,.18)}
+.row{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid #f1f5f9;flex-wrap:wrap}
+.row:last-child{border-bottom:0}
+.row .k{font-size:12px;font-weight:650;color:#334155;flex:none}
+.row code{flex:1;min-width:150px;font-size:11.5px;color:#64748b;word-break:break-all}
+.state{font-size:11px;font-weight:650;padding:2px 8px;border-radius:999px;flex:none;background:#f1f5f9;color:#64748b}
+.state.ok{background:#f0fdf4;color:#166534}.state.auth{background:#eff6ff;color:#1d4ed8}
+.state.ratelimited{background:#fffbeb;color:#a16207}.state.down{background:#fef2f2;color:#b91c1c}
+.empty{padding:16px;color:#94a3b8;font-size:12.5px;text-align:center}
+.actions{display:flex;gap:10px;margin-top:14px}
+.btn{flex:1;display:inline-flex;align-items:center;justify-content:center;min-height:42px;border-radius:12px;
+  border:1px solid #e2e8f0;background:#fff;color:#1e293b;font:600 13.5px/1 inherit;cursor:pointer;text-decoration:none}
+.btn.primary{background:#2563eb;border-color:#2563eb;color:#fff;box-shadow:0 6px 16px -6px rgba(37,99,235,.55)}
+.hint{margin-top:10px;color:#94a3b8;font-size:11.5px;text-align:center}
+</style></head>
+<body><div class="wrap">
+  <div class="hero"><div class="logo">F</div><div><b>FolioForge · 离线自诊断</b>
+    <small>页面暂时无法连接工作台，正在逐条探测已保存的链路</small></div></div>
+  <div id="card" class="card checking"><div class="pill">正在诊断</div><h1>正在探测多条链路…</h1>
+    <p>稍候片刻，将自动区分局域网 / Tailscale、公网隧道与电脑端服务状态。</p></div>
+  <div id="list" class="list"></div>
+  <div class="actions"><button id="retry" class="btn primary" type="button">重新检测</button>
+    <a class="btn" href="/">打开工作台</a></div>
+  <div class="hint">局域网 / Tailscale 探测直接访问 8765；公网隧道 429 表示临时隧道被限流。</div>
+</div>
+<script>
+(function(){
+  var KIND_LABELS = {lan:"局域网直连", mesh:"Tailscale 组网", tunnel_named:"固定域名隧道", tunnel_quick:"临时公网隧道", current:"当前地址"};
+  var STATE_LABELS = {ok:"可用", auth:"可达·需重新配对", ratelimited:"429 限流", down:"不可达", checking:"检测中…"};
+  function trimSlash(u){ u = String(u || "").trim(); while(u.charAt(u.length - 1) === "/"){ u = u.slice(0, -1); } return u; }
+  function openDb(){
+    return new Promise(function(resolve){
+      try{
+        var req = indexedDB.open("folioforge_bridge", 1);
+        req.onupgradeneeded = function(){
+          var db = req.result;
+          if(!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox", {keyPath:"seq", autoIncrement:true});
+          if(!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", {keyPath:"key"});
+        };
+        req.onsuccess = function(){ resolve(req.result); };
+        req.onerror = function(){ resolve(null); };
+      }catch(err){ resolve(null); }
+    });
+  }
+  function readBridge(db){
+    return new Promise(function(resolve){
+      if(!db || !db.objectStoreNames.contains("meta")){ resolve({endpoints:[], token:""}); return; }
+      try{
+        var tx = db.transaction("meta", "readonly");
+        var req = tx.objectStore("meta").get("bridge");
+        req.onsuccess = function(){ resolve((req.result && req.result.value) || {endpoints:[], token:""}); };
+        req.onerror = function(){ resolve({endpoints:[], token:""}); };
+      }catch(err){ resolve({endpoints:[], token:""}); }
+    });
+  }
+  function countOutbox(db){
+    return new Promise(function(resolve){
+      if(!db || !db.objectStoreNames.contains("outbox")){ resolve(0); return; }
+      try{
+        var tx = db.transaction("outbox", "readonly");
+        var req = tx.objectStore("outbox").count();
+        req.onsuccess = function(){ resolve(Number(req.result || 0)); };
+        req.onerror = function(){ resolve(0); };
+      }catch(err){ resolve(0); }
+    });
+  }
+  function probe(ep, token){
+    return new Promise(function(resolve){
+      var done = false;
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = setTimeout(function(){
+        if(done) return; done = true;
+        if(ctrl){ try{ ctrl.abort(); }catch(err){} }
+        resolve({kind:ep.kind, url:ep.url, state:"down", status:0});
+      }, 3500);
+      var headers = {};
+      if(token) headers["Authorization"] = "Bearer " + token;
+      fetch(trimSlash(ep.url) + "/api/bridge/ping", {method:"GET", mode:"cors", cache:"no-store", headers:headers, signal: ctrl ? ctrl.signal : undefined})
+        .then(function(res){
+          if(done) return; done = true; clearTimeout(timer);
+          if(res.status === 429){ resolve({kind:ep.kind, url:ep.url, state:"ratelimited", status:429}); return; }
+          if(res.status === 401 || res.status === 403){ resolve({kind:ep.kind, url:ep.url, state:"auth", status:res.status}); return; }
+          if(res.ok){ resolve({kind:ep.kind, url:ep.url, state:"ok", status:res.status}); return; }
+          resolve({kind:ep.kind, url:ep.url, state:"down", status:res.status});
+        })
+        .catch(function(){ if(done) return; done = true; clearTimeout(timer); resolve({kind:ep.kind, url:ep.url, state:"down", status:0}); });
+    });
+  }
+  function pickPrimary(results){
+    var lan = results.filter(function(r){ return r.kind === "lan" || r.kind === "mesh"; });
+    var tunnel = results.filter(function(r){ return r.kind === "tunnel_named" || r.kind === "tunnel_quick"; });
+    var anyUp = results.some(function(r){ return r.state === "ok" || r.state === "auth"; });
+    var any429 = results.some(function(r){ return r.state === "ratelimited"; });
+    var lanDown = lan.length > 0 && lan.every(function(r){ return r.state === "down"; });
+    if(anyUp && !any429){
+      return {tone:"ok", title:"链路已恢复", detail:"已检测到可用链路，点击下方按钮重新打开工作台。", extra:""};
+    }
+    if(any429){
+      var extra = lanDown ? "局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）" : "";
+      return {tone:"warn", title:"公网隧道触发 429 限流", detail:"Cloudflare 临时隧道当前被限流，请稍后重试，或改用局域网 / Tailscale 直连。", extra:extra};
+    }
+    if(results.length === 0){
+      return {tone:"bad", title:"PC 服务未启动/已休眠", detail:"没有缓存的链路清单；请确认电脑端工作台已启动，并在已配对页面重新打开一次。", extra:""};
+    }
+    if(lanDown && tunnel.length > 0){
+      return {tone:"bad", title:"PC 服务未启动/已休眠", detail:"局域网与公网隧道均无响应。", extra:"若电脑端工作台仍在运行，可能是局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）。"};
+    }
+    if(lanDown && tunnel.length === 0){
+      return {tone:"warn", title:"局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）", detail:"当前清单只有局域网 / Tailscale 地址，且全部不可达。", extra:""};
+    }
+    return {tone:"bad", title:"PC 服务未启动/已休眠", detail:"所有链路均无响应；请确认电脑未休眠且工作台服务正在运行。", extra:""};
+  }
+  function render(results, pending){
+    var box = document.getElementById("card");
+    var list = document.getElementById("list");
+    var info = pickPrimary(results);
+    box.className = "card " + info.tone;
+    box.innerHTML = '<div class="pill ' + info.tone + '">诊断结果</div><h1>' + info.title + '</h1><p>' + info.detail + '</p>'
+      + (info.extra ? '<p class="extra">' + info.extra + '</p>' : '')
+      + (pending ? '<p class="pending">离线暂存队列：' + pending + ' 条写操作，联网恢复后自动回放。</p>' : '');
+    list.innerHTML = results.map(function(r){
+      return '<div class="row"><span class="k">' + (KIND_LABELS[r.kind] || r.kind) + '</span><code>' + r.url + '</code><span class="state ' + r.state + '">' + (STATE_LABELS[r.state] || r.state) + '</span></div>';
+    }).join("") || '<div class="empty">未找到已保存的链路地址</div>';
+  }
+  function run(){
+    var card = document.getElementById("card");
+    card.className = "card checking";
+    card.innerHTML = '<div class="pill">正在诊断</div><h1>正在探测多条链路…</h1><p>稍候片刻，将自动区分局域网 / Tailscale、公网隧道与电脑端服务状态。</p>';
+    document.getElementById("list").innerHTML = "";
+    openDb().then(function(db){
+      return Promise.all([readBridge(db), countOutbox(db)]).then(function(out){
+        var meta = out[0] || {endpoints:[], token:""};
+        var pending = out[1] || 0;
+        var endpoints = Array.isArray(meta.endpoints) ? meta.endpoints : [];
+        if(!endpoints.length){ render([], pending); return; }
+        Promise.all(endpoints.map(function(ep){ return probe(ep, meta.token || ""); })).then(function(results){
+          render(results, pending);
+        });
+      });
+    }).catch(function(){ render([], 0); });
+  }
+  document.getElementById("retry").onclick = run;
+  run();
+})();
+</script></body></html>"""
+
+
 def _service_worker_source() -> str:
-    return """/* generated by device_bridge: cache app shell only, never /api data */
-const CACHE = %r;
+    source = r"""/* generated by device_bridge: cache app shell only, never /api data */
+const CACHE = __CACHE_VERSION__;
 const SHELL = [
   "/",
   "/assets/katex/katex.min.css",
   "/assets/katex/katex.min.js",
   "/assets/katex/contrib/auto-render.min.js",
+  "/assets/bridge-router.js",
   "/plugin-assets/device_bridge/web/icons/icon-192.png",
   "/plugin-assets/device_bridge/web/icons/icon-512.png"
 ];
+const OFFLINE_DIAG = __OFFLINE_DIAG__;
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL))
-    .then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache => Promise.all([
+    cache.addAll(SHELL),
+    cache.put("/offline-diag", new Response(OFFLINE_DIAG, {
+      headers: {"Content-Type": "text/html; charset=utf-8"}
+    }))
+  ])).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(
@@ -504,7 +872,13 @@ self.addEventListener("fetch", event => {
         caches.open(CACHE).then(cache => cache.put("/", copy)).catch(() => {});
       }
       return response;
-    }).catch(() => caches.match("/")));
+    }).catch(() => {
+      return caches.match("/offline-diag").then(hit => {
+        return hit || new Response(OFFLINE_DIAG, {
+          headers: {"Content-Type": "text/html; charset=utf-8"}
+        });
+      });
+    }));
     return;
   }
   if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/plugin-assets/")) {
@@ -518,7 +892,10 @@ self.addEventListener("fetch", event => {
       })));
   }
 });
-""" % _CACHE_VERSION
+"""
+    return (source.replace("__CACHE_VERSION__", json.dumps(_CACHE_VERSION))
+            .replace("__OFFLINE_DIAG__", json.dumps(_OFFLINE_DIAG_HTML,
+                                                    ensure_ascii=False)))
 
 
 def get_service_worker(workspace, payload=None, query=None) -> dict[str, Any]:
@@ -569,6 +946,7 @@ def _event_stream(root: Path, interval: float = EVENT_INTERVAL_SEC
         }
         signatures = {key: _signature(path) for key, path in paths.items()}
         yield _sse("ready", {"interval_sec": interval,
+                             "heartbeat_sec": HEARTBEAT_SEC,
                              "max_clients": MAX_SSE_CLIENTS})
         last_beat = time.monotonic()
         while True:
@@ -584,7 +962,11 @@ def _event_stream(root: Path, interval: float = EVENT_INTERVAL_SEC
                                        .isoformat(timespec="seconds")})
             if time.monotonic() - last_beat >= HEARTBEAT_SEC:
                 last_beat = time.monotonic()
-                yield ": ping\n\n"
+                yield ": ping\n\n" + _sse(
+                    "heartbeat",
+                    {"at": datetime.now().astimezone().isoformat(
+                        timespec="seconds"),
+                     "heartbeat_sec": HEARTBEAT_SEC})
     finally:
         with _SSE_LOCK:
             _SSE_ACTIVE = max(0, _SSE_ACTIVE - 1)

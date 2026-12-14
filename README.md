@@ -285,12 +285,15 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | --- | --- | --- |
 | 双场景配对 | 设置面板分「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」两个标签；默认只展示活跃物理网卡的局域网地址；检测到 `100.64.0.0/10` 时额外提供 Tailscale 进阶直连 | 「插件中心 → 多端伴侣 → 配置」 |
 | 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale 地址，过滤 loopback / APIPA / Docker / WSL / Hyper-V / VMware 等虚拟网卡，优先默认出口地址；`?address=` 可指定要生成二维码的地址 | `GET /api/device_bridge/network`（仅本机） |
-| 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...`；配对页写入安全 Cookie 并自动清除地址栏 Token | 同上 |
+| 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...&bridge=<多链路清单>`；仍兼容旧版单 URL 配对码（无 `bridge` 参数时仅使用当前地址），配对页写入安全 Cookie 并自动清除地址栏 Token/清单参数 | 同上 |
+| 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（局域网 IP:8765）→ `mesh`（`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（可选固定域名隧道）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
+| 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
+| 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 一键启动 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
 | Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
 | PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
-| SSE 联动 | 推送 `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed`；2 秒轮询文件签名，15 秒心跳，最多 8 个连接；插件停用后不再建立连接 | `GET /api/device_bridge/events` |
+| SSE 联动 | 推送 `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` 与每 15 秒 `heartbeat` 心跳帧；2 秒轮询文件签名，最多 8 个连接；前端超过 22 秒未收到心跳自动降级为 3s→10s 自适应短轮询，并在后台异步探测 SSE 恢复；插件停用后不再建立连接 | `GET /api/device_bridge/events` |
 | 状态隔离 | 手机/平板自动生成 `client_id`，AI 会话为 `web:<client_id>`；`pending_actions` 按会话哈希分文件，避免多端互相确认 | `src/web/page.py`、`src/gateway/router.py` |
 
 > 单端口边界：临时隧道只公开 **8765**。手机/平板所需的页面、业务 API 与 SSE
@@ -361,7 +364,8 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/ddl/submit` | DDL 卡片「投递附件」：把 `course_id`、`ddl_id`、`title` 与 Base64 附件转发到 `workspace.json.ddl.submit_webhook`（只允许本机回环地址；未配置时界面不显示按钮） |
 | POST | `/api/llm/test` | LLM 连通性测试（可带临时配置覆盖）；Web 与网关同路径 |
 | GET / POST | `/api/llm/config` | 读取 / 保存 `workspace.json.llm`，读取时密钥打码 |
-| GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、配对链接与内联 SVG 二维码；**仅本机回环可用** |
+| GET | `/api/bridge/ping` | device_bridge 插件：多链路健康探测与 `endpoints[]` 清单（`lan` / `mesh` / `tunnel_named` / `tunnel_quick`，按优先级排序）；支持跨源 CORS 与 `OPTIONS` 预检，供手机端 `BridgeRouter` 竞速与离线自诊断页探测 |
+| GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、`endpoints[]`、配对链接与内联 SVG 二维码；**仅本机回环可用** |
 | POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换 Web Token，旧手机/平板立即失效；**仅本机回环可用** |
 | GET | `/api/device_bridge/events` | device_bridge 插件：SSE 事件流（ready / DDL / 助手历史 / 投递队列 / 通知队列变更，含心跳与连接数上限） |
 | GET | `/api/device-bridge/preflight` | 8765 本机转发到 8766：网卡绑定 / 网络类别 / 防火墙覆盖预检；转发或云隧道请求返回 403 |
@@ -635,17 +639,32 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   页码跳转。
 - 平板用 `?layout=tablet` 进入双栏：左侧 PDF 合订本 / 讲义，右侧到期闪卡与
   知识砖；`?layout=desktop` 可临时回电脑布局。
+- **多链路扫码与无感重连**：配对二维码 payload 在主地址后附加 `bridge=<base64url(JSON)>`
+  多链路清单（`lan` → `mesh` → `tunnel_named` → `tunnel_quick`）；旧版单 URL 配对码
+  仍可正常打开。固定域名隧道可选配置：环境变量 `STUDY_TUNNEL_NAMED_URL` 或
+  `workspace.json` 的 `device_bridge.named_tunnel_url`（也兼容
+  `state/device_bridge/config.json`）。前端 `BridgeRouter`（`/assets/bridge-router.js`）
+  把清单持久化到 `localStorage`，任意链路成功访问 `/api/bridge/ping` 时静默刷新；
+  探测按优先级每 180ms 交错发起并用 `Promise.any` 抢占首个健康节点。
+  429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并切换次优链路；
+  POST 等非幂等请求自动携带 `Idempotency-Key`，服务端以 10 分钟内存缓存重放同一响应；
+  全部链路不可达时，快捷记录 / 标记已读等写操作进入 IndexedDB Outbox，提示
+  「已离线暂存」，在 `online` / 回到前台或链路恢复后按序回放；回到前台与联网事件
+  同时重置熔断并拉取增量数据。
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
   浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
   待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与
   `viewport-fit=cover`，Safari「添加到主屏幕」后以独立全屏窗口运行。
-  Service Worker 只缓存应用壳与静态资源，**不缓存 `/api/*`**；PWA 安装与自动
+  Service Worker 只缓存应用壳与静态资源（含 `/offline-diag` 离线自诊断页），
+  **不缓存 `/api/*`**；离线导航时返回可视化诊断卡片，按已保存链路逐条探测并区分
+  「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」
+  「公网隧道触发 429 限流」与「PC 服务未启动/已休眠」。PWA 安装与自动
   相机需要安全上下文（HTTPS / localhost），局域网明文 HTTP 下仍可手动选图/阅读。
   临时公网隧道为 HTTPS，满足 PWA 与相机所需安全上下文。
 - SSE `/api/device_bridge/events` 将 DDL、助手历史、投递队列与通知队列的变更推送到
-  已连接的手机/平板，前端只做局部刷新；断线后回前台/重连时再拉取最新数据。
-  SSE 连续重试失败（包括经 `*.trycloudflare.com` 访问）时自动降级为 15 秒 HTTP
-  短轮询，SSE 恢复后自动停止轮询。
+  已连接的手机/平板，前端只做局部刷新；服务端每 15 秒发送 `heartbeat` 事件帧，
+  前端超过 22 秒未收到心跳自动降级为 3s→10s 自适应短轮询，并在后台异步探测
+  SSE 恢复；恢复后自动停止轮询。断线后回前台/重连时再拉取最新数据。
   外部设备页面每 5 分钟发送一次隧道心跳（回到前台时立即补发），用于空闲回收。
 
 

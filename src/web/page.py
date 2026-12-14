@@ -22,10 +22,44 @@ PAGE = r"""<!doctype html>
   try{
     var url = new URL(window.location.href);
     var token = url.searchParams.get("token");
-    if(!token) return;
-    try{ localStorage.setItem("folioforge_token", token); }catch(err){}
-    url.searchParams.delete("token");
-    history.replaceState(null, "", url.pathname + (url.search || "") + (url.hash || ""));
+    if(token){
+      try{ localStorage.setItem("folioforge_token", token); }catch(err){}
+      url.searchParams.delete("token");
+    }
+    var bridge = url.searchParams.get("bridge");
+    if(bridge){
+      try{
+        var normalized = bridge.replace(/-/g, "+").replace(/_/g, "/");
+        while(normalized.length % 4) normalized += "=";
+        var raw = atob(normalized);
+        var bytes = new Uint8Array(raw.length);
+        for(var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        var text = ("TextDecoder" in window)
+          ? new TextDecoder("utf-8").decode(bytes) : decodeURIComponent(escape(raw));
+        var rows = JSON.parse(text);
+        if(Array.isArray(rows) && rows.length){
+          var endpoints = [];
+          var seen = {};
+          rows.forEach(function(row, idx){
+            var kind = Array.isArray(row) ? row[0] : (row && row.kind);
+            var link = Array.isArray(row) ? row[1] : (row && row.url);
+            if(!kind || !link || seen[link]) return;
+            seen[link] = 1;
+            endpoints.push({kind:String(kind), url:String(link).replace(/\/+$/,""), priority: idx});
+          });
+          if(endpoints.length){
+            localStorage.setItem("folioforge_bridge_endpoints", JSON.stringify({
+              version: 1, endpoints: endpoints,
+              updated_at: new Date().toISOString(), source: "qr"
+            }));
+          }
+        }
+      }catch(err){}
+      url.searchParams.delete("bridge");
+    }
+    if(token || bridge){
+      history.replaceState(null, "", url.pathname + (url.search || "") + (url.hash || ""));
+    }
   }catch(err){}
 })();
 </script>
@@ -1551,6 +1585,7 @@ body.nt-fs-open{overflow:hidden}
 
 <script defer src="/assets/katex/katex.min.js"></script>
 <script defer src="/assets/katex/contrib/auto-render.min.js"></script>
+<script src="/assets/bridge-router.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -1644,6 +1679,14 @@ function semesterized(path){
   return path + (path.includes("?") ? "&" : "?") + "semester=" +
     encodeURIComponent(SEMESTER.current);
 }
+var BRIDGE = null;
+function bridgeFetch(path, options){
+  const target = semesterized(path);
+  if(BRIDGE && typeof BRIDGE.bridgeFetch === "function"){
+    return BRIDGE.bridgeFetch(target, options || {});
+  }
+  return fetch(target, options);
+}
 async function api(path, options){
   options = options || {};
   const method = String(options.method || "GET").toUpperCase();
@@ -1651,8 +1694,28 @@ async function api(path, options){
      !/^\/api\/(v1\/affairs\/parse|llm\/|device_bridge\/|device-bridge\/)/.test(path)){
     throw new Error("历史学期为只读视图：请先从顶栏切回当前活跃学期再写入。");
   }
-  const res = await fetch(semesterized(path),
-    Object.assign({headers:{"Content-Type":"application/json"}}, options));
+  const headers = Object.assign({"Content-Type":"application/json"},
+    options.headers || {});
+  const requestOptions = Object.assign({}, options, {headers});
+  let res;
+  try{
+    res = await bridgeFetch(path, requestOptions);
+  }catch(err){
+    const canQueue = options.offlineQueue === true ||
+      (BRIDGE && BRIDGE.outboxEligible && BRIDGE.outboxEligible(path, method));
+    if(err && err.offline && canQueue && BRIDGE && BRIDGE.enqueueOutbox){
+      try{
+        await BRIDGE.enqueueOutbox({
+          method, path: semesterized(path),
+          body: options.body == null ? "" : String(options.body),
+          headers, label: path
+        });
+        toast("已离线暂存，联网后自动回放");
+        return {ok: true, queued: true, offline: true};
+      }catch(queueErr){ /* IndexedDB 不可用时继续抛出原始离线错误 */ }
+    }
+    throw err;
+  }
   let data; try{ data = await res.json(); }catch(e){ throw new Error("响应不是 JSON"); }
   if(!res.ok || data.ok === false){
     const err = data.error; throw new Error(typeof err === "string" ? err : (err && err.message) || "请求失败");
@@ -4711,32 +4774,89 @@ if(tabletRefresh) tabletRefresh.onclick = ()=>loadTabletWorkspace();
 const tabletCardsRefresh = $("#tablet-cards-refresh");
 if(tabletCardsRefresh) tabletCardsRefresh.onclick = ()=>loadTabletCards();
 
+if(window.BridgeRouterCore){
+  const bridgeStore = window.BridgeRouterCore.createIndexedDbStore(window.indexedDB);
+  BRIDGE = new window.BridgeRouterCore.BridgeRouter({
+    storage: window.localStorage,
+    origin: location.origin,
+    store: bridgeStore
+  });
+  BRIDGE.outbox = new window.BridgeRouterCore.Outbox(bridgeStore, {});
+  BRIDGE.persistState();
+  window.FOLIOFORGE_BRIDGE = BRIDGE;
+  BRIDGE.onForeground(info=>{
+    deviceEventRetries = 0;
+    if(info && info.online && deviceBridgeEnabled()){
+      deviceSseDegraded = false;
+      connectDeviceEvents({force: true});
+    }
+    try{ loadToday(); }catch(err){}
+    if(LAST_AFFAIRS) Promise.resolve(loadAffairs()).catch(()=>{});
+    try{
+      if(chatPanel && chatPanel.classList.contains("open"))
+        Promise.resolve(loadChat()).catch(()=>{});
+    }catch(err){}
+    try{ loadHealth(); }catch(err){}
+    if(info && info.replay && info.replay.replayed){
+      toast("离线暂存已回放 " + info.replay.replayed + " 条");
+    }
+  });
+}
 let deviceEventSource = null;
 let deviceEventRetries = 0;
 let deviceEventTimer = null;
 let deviceEventReadyTimer = null;
+let deviceEventWatchdog = null;
+let deviceEventLastBeat = 0;
 let devicePollTimer = null;
+let devicePollInterval = 3000;
+let deviceSseProbeTimer = null;
+let deviceSseDegraded = false;
 let pwaRegistration = null;
 let deviceHeartbeatTimer = null;
 function deviceBridgeEnabled(){
   return (PLUGIN_META.plugins || []).some(
     plugin=>plugin.id === "device_bridge" && plugin.enabled);
 }
-function devicePollTick(){
+async function devicePollTick(){
   if(!deviceBridgeEnabled()){ stopDevicePolling(); return; }
   if(document.visibilityState === "hidden") return;
-  Promise.resolve(loadToday()).catch(()=>{});
-  if(LAST_AFFAIRS) Promise.resolve(loadAffairs()).catch(()=>{});
-  if(chatPanel.classList.contains("open"))
-    Promise.resolve(loadChat()).catch(()=>{});
+  try{ await Promise.resolve(loadToday()).catch(()=>{}); }catch(err){}
+  if(LAST_AFFAIRS){ try{ await Promise.resolve(loadAffairs()).catch(()=>{}); }catch(err){} }
+  try{
+    if(chatPanel.classList.contains("open"))
+      await Promise.resolve(loadChat()).catch(()=>{});
+  }catch(err){}
+  try{ loadHealth(); }catch(err){}
+}
+function scheduleDevicePoll(){
+  if(devicePollTimer || !deviceSseDegraded) return;
+  devicePollTimer = setTimeout(async ()=>{
+    devicePollTimer = null;
+    if(!deviceBridgeEnabled() || !deviceSseDegraded){ return; }
+    await devicePollTick();
+    if(deviceSseDegraded && !devicePollTimer){
+      devicePollInterval = Math.min(10000, devicePollInterval + 1500);
+      scheduleDevicePoll();
+    }
+  }, devicePollInterval);
 }
 function startDevicePolling(){
-  if(devicePollTimer || !deviceBridgeEnabled()) return;
-  devicePollTick();
-  devicePollTimer = setInterval(devicePollTick, 15000);
+  if(!deviceBridgeEnabled()) return;
+  deviceSseDegraded = true;
+  if(!devicePollTimer){
+    devicePollInterval = 3000;
+    scheduleDevicePoll();
+  }
+  if(!deviceSseProbeTimer){
+    deviceSseProbeTimer = setTimeout(probeDeviceEventsRecovery, 15000);
+  }
 }
 function stopDevicePolling(){
-  if(devicePollTimer){ clearInterval(devicePollTimer); devicePollTimer = null; }
+  if(devicePollTimer){ clearTimeout(devicePollTimer); devicePollTimer = null; }
+  if(deviceSseProbeTimer){ clearTimeout(deviceSseProbeTimer); deviceSseProbeTimer = null; }
+  devicePollInterval = 3000;
+  deviceSseDegraded = false;
 }
 function clearDeviceReadyTimer(){
   if(deviceEventReadyTimer){
@@ -4744,62 +4864,115 @@ function clearDeviceReadyTimer(){
     deviceEventReadyTimer = null;
   }
 }
-function disconnectDeviceEvents(){
-  if(deviceEventTimer){ clearTimeout(deviceEventTimer); deviceEventTimer = null; }
+function closeDeviceEventSource(){
   clearDeviceReadyTimer();
-  stopDevicePolling();
+  if(deviceEventWatchdog){ clearInterval(deviceEventWatchdog); deviceEventWatchdog = null; }
   if(deviceEventSource){ try{ deviceEventSource.close(); }catch(err){} }
   deviceEventSource = null;
 }
-function connectDeviceEvents(){
-  if(!window.EventSource || deviceEventSource || !deviceBridgeEnabled()){
+function disconnectDeviceEvents(){
+  if(deviceEventTimer){ clearTimeout(deviceEventTimer); deviceEventTimer = null; }
+  closeDeviceEventSource();
+  stopDevicePolling();
+}
+function deviceEventsUrl(){
+  let origin = location.origin;
+  const base = (BRIDGE && BRIDGE.activeUrl) ? BRIDGE.activeUrl : location.origin;
+  try{ origin = new URL(base, location.href).origin; }catch(err){ origin = location.origin; }
+  const sameOrigin = origin === location.origin;
+  const token = (BRIDGE && BRIDGE.getToken) ? BRIDGE.getToken() : "";
+  let url = (sameOrigin ? "" : origin) + "/api/device_bridge/events";
+  if(!sameOrigin && token) url += "?token=" + encodeURIComponent(token);
+  return url;
+}
+function downgradeDeviceEvents(reason){
+  closeDeviceEventSource();
+  deviceSseDegraded = true;
+  deviceEventRetries = 3;
+  startDevicePolling();
+}
+function probeDeviceEventsRecovery(){
+  deviceSseProbeTimer = null;
+  if(!deviceSseDegraded || !deviceBridgeEnabled()) return;
+  if(document.visibilityState === "hidden"){
+    deviceSseProbeTimer = setTimeout(probeDeviceEventsRecovery, 15000);
+    return;
+  }
+  const probe = (BRIDGE && BRIDGE.race) ? BRIDGE.race() : Promise.resolve();
+  Promise.resolve(probe).then(()=>{
+    if(!deviceSseDegraded) return;
+    connectDeviceEvents({probe: true});
+  }).catch(()=>{});
+  deviceSseProbeTimer = setTimeout(probeDeviceEventsRecovery, 15000);
+}
+function connectDeviceEvents(options){
+  options = options || {};
+  if(!window.EventSource || !deviceBridgeEnabled()){
     if(!window.EventSource) startDevicePolling();
     return;
   }
+  if(deviceEventSource && !options.force) return;
+  if(deviceEventSource){ closeDeviceEventSource(); }
+  if(deviceEventTimer){ clearTimeout(deviceEventTimer); deviceEventTimer = null; }
   try{
-    const source = new EventSource("/api/device_bridge/events");
+    const url = deviceEventsUrl();
+    const source = new EventSource(url);
     deviceEventSource = source;
+    deviceEventLastBeat = Date.now();
+    const beat = ()=>{ deviceEventLastBeat = Date.now(); };
     deviceEventReadyTimer = setTimeout(()=>{
-      try{ source.close(); }catch(err){}
-      deviceEventSource = null;
-      deviceEventRetries = 3;
-      startDevicePolling();
+      if(deviceEventSource === source) downgradeDeviceEvents("ready_timeout");
     }, 20000);
-    source.onopen = ()=>{ deviceEventRetries = 0; stopDevicePolling(); };
+    if(deviceEventWatchdog) clearInterval(deviceEventWatchdog);
+    deviceEventWatchdog = setInterval(()=>{
+      if(deviceEventSource !== source) return;
+      if(Date.now() - deviceEventLastBeat > 22000){
+        downgradeDeviceEvents("heartbeat_timeout");
+      }
+    }, 2000);
+    source.onopen = ()=>{ beat(); deviceEventRetries = 0; };
     source.addEventListener("ready", ()=>{
+      beat();
       clearDeviceReadyTimer();
       deviceEventRetries = 0;
       stopDevicePolling();
+      deviceSseDegraded = false;
+    });
+    source.addEventListener("heartbeat", ()=>{
+      beat();
+      deviceEventRetries = 0;
     });
     source.addEventListener("ddl_changed", ()=>{
+      beat();
+      devicePollInterval = 3000;
       loadToday();
       if(LAST_AFFAIRS) loadAffairs();
     });
     source.addEventListener("chat_changed", ()=>{
+      beat();
       if(chatPanel.classList.contains("open")) loadChat();
     });
     source.addEventListener("delivery_changed", ()=>{
+      beat();
       if(LAST_AFFAIRS) loadAffairs();
     });
-    source.addEventListener("notify_changed", ()=>{ loadHealth(); });
+    source.addEventListener("notify_changed", ()=>{ beat(); loadHealth(); });
     source.addEventListener("disabled", ()=>{
-      try{ source.close(); }catch(err){}
-      deviceEventSource = null;
+      if(deviceEventSource === source) closeDeviceEventSource();
     });
     source.addEventListener("busy", ()=>{
-      try{ source.close(); }catch(err){}
-      deviceEventSource = null;
+      if(deviceEventSource === source) closeDeviceEventSource();
       startDevicePolling();
     });
     source.onerror = ()=>{
+      if(deviceEventSource !== source) return;
       clearDeviceReadyTimer();
-      try{ source.close(); }catch(err){}
-      deviceEventSource = null;
+      closeDeviceEventSource();
       if(deviceEventRetries >= 3){ startDevicePolling(); return; }
       deviceEventRetries += 1;
-      deviceEventTimer = setTimeout(connectDeviceEvents, 2000 * deviceEventRetries);
+      deviceEventTimer = setTimeout(()=>connectDeviceEvents(), 2000 * deviceEventRetries);
     };
-  }catch(err){ deviceEventSource = null; startDevicePolling(); }
+  }catch(err){ closeDeviceEventSource(); startDevicePolling(); }
 }
 function deviceHeartbeatAllowed(){
   const host = String(location.hostname || "").toLowerCase();
@@ -4807,7 +4980,7 @@ function deviceHeartbeatAllowed(){
 }
 function sendDeviceHeartbeat(){
   if(!deviceBridgeEnabled() || !deviceHeartbeatAllowed()) return;
-  fetch("/api/device-bridge/tunnel/heartbeat", {
+  bridgeFetch("/api/device-bridge/tunnel/heartbeat", {
     method:"POST", credentials:"same-origin",
     headers:{"Content-Type":"application/json"}, body:"{}"
   }).catch(()=>{});
@@ -4877,6 +5050,11 @@ async function checkService(){
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
   AFFAIRS_VIEW = readAffairsView();
+  if(BRIDGE && typeof BRIDGE.race === "function"){
+    Promise.resolve(BRIDGE.race()).then(()=>BRIDGE.replayOutbox()).then(result=>{
+      if(result && result.replayed) toast("离线暂存已回放 " + result.replayed + " 条");
+    }).catch(()=>{});
+  }
   try{
     const calMode = new URLSearchParams(location.search || "").get("cal");
     if(calMode === "month" || calMode === "week"){

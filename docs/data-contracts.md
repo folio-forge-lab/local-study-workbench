@@ -83,7 +83,7 @@
 │  ├─ sync_status.json             可选：外部同步轮询摘要（通用 Schema）
 │  ├─ web_token.txt                局域网 Web 访问 Token
 │  ├─ web_server.json              Web 绑定地址、端口、PID 与启动时间
-│  ├─ device_bridge/               隧道状态与日志（tunnel.json / tunnel.log）
+│  ├─ device_bridge/               隧道状态、日志与可选配置（tunnel.json / tunnel.log / config.json）
 │  └─ web_chat_history.json        隔离问答历史
 └─ courses/
    └─ <semester>/<course_slug>/    学期分桶；旧版 courses/<course_slug>/ 继续兼容读取
@@ -1522,7 +1522,10 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   Cookie，前端同时备份到 `localStorage` 并用 `history.replaceState` 清除地址栏参数；
   Token 可由 device_bridge 插件热轮换，服务端按 `state/web_token.txt` mtime 自动重载。
 - 所有响应带 `Referrer-Policy: no-referrer` 与 `X-Content-Type-Options: nosniff`；
-  SSE 流同样带安全头。
+  SSE 流同样带安全头。`/api/*` 对携带 `Origin` 的跨源请求回显 CORS 头，`OPTIONS`
+  预检仅返回 204 协议头；跨源请求永不视为本机回环，必须提供 Web Token。
+  携带 `Idempotency-Key` 的 POST 在 10 分钟 TTL 内按 `(path, key)` 重放同一 JSON 响应
+  （响应头 `Idempotency-Replayed: 1`），防止断网重试/Outbox 回放重复写入。
 - 移动端 / 平板：`?layout=mobile`（或窄屏自动）为单栏 + 底部快捷导航，
   `?layout=tablet` 为 PDF/讲义 + 闪卡双栏，`?layout=desktop` 强制桌面布局；
   不改变默认桌面布局。移动端/平板自动生成 `client_id`，AI 会话为
@@ -1531,11 +1534,22 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   `state/pending_actions/<hash>.json`（`default` 会话仍用旧路径），
   多端确认互不串线。
 - PWA：device_bridge 插件启用时提供 `/manifest.webmanifest` 与 `/sw.js`；
-  Service Worker 只缓存应用壳与 `/assets/`、`/plugin-assets/` 静态资源，
-  `/api/*` 与 `/ws/*` 永不缓存；仅在安全上下文注册。
+  Service Worker 只缓存应用壳、`/offline-diag` 离线自诊断页与 `/assets/`、
+  `/plugin-assets/` 静态资源，`/api/*` 与 `/ws/*` 永不缓存；仅在安全上下文注册。
+  离线导航返回诊断页，读取 IndexedDB `folioforge_bridge.meta["bridge"]` 中保存的
+  链路清单与 Token 逐条探测 `/api/bridge/ping`，区分局域网/Tailscale 未通
+  （提示检查代理是否将 `100.64.0.0/10` 设为直连）、公网隧道 429 限流与 PC 服务未启动/已休眠。
+- 多链路：配对二维码 URL 附加 `bridge=<base64url(JSON [[kind,url],...])>`，仍兼容
+  旧版单 URL 配对码；`GET /api/bridge/ping` 返回按 `lan → mesh → tunnel_named →
+  tunnel_quick` 优先级排序的 `endpoints[]`。前端 `/assets/bridge-router.js` 的
+  `BridgeRouter` 持久化清单到 `localStorage`，按 180ms 交错竞速（`Promise.any`），
+  429 冷却 120 秒、连续失败按 `min(60s, 5s × 失败次数)` 退避并切换次优链路；
+  非幂等写操作自动附加 `Idempotency-Key`；离线时写操作进入 IndexedDB Outbox
+  （库名 `folioforge_bridge`，仓库 `outbox` / `meta`）。
 - SSE：`GET /api/device_bridge/events` 为 `text/event-stream`，事件包括
-  `ready` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed`
-  / `disabled` / `busy`；15 秒心跳、最多 8 个连接，插件停用后不再建立连接。
+  `ready` / `heartbeat` / `ddl_changed` / `chat_changed` / `delivery_changed` /
+  `notify_changed` / `disabled` / `busy`；每 15 秒发送 `heartbeat` 帧，最多 8 个连接；
+  前端 22 秒未收到心跳降级为 3s→10s 自适应短轮询并在后台异步探测恢复；插件停用后不再建立连接。
 
 HTTP API（宿主）：
 
@@ -1551,7 +1565,8 @@ HTTP API（宿主）：
 | GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
 | GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
 | GET / POST | `/api/chat` | 隔离问答（GET 读历史，可带 `client_id`；POST `{message, client_id}`） |
-| GET | `/api/device_bridge/network` | device_bridge：地址、配对链接、内联 SVG 二维码（仅本机；`?address=` 指定地址） |
+| GET | `/api/bridge/ping` | device_bridge：多链路健康探测，返回 `service`、`port`、`heartbeat_sec` 与按优先级排序的 `endpoints[]`（`kind`/`label`/`url`/`priority`）；支持 CORS 与 OPTIONS 预检 |
+| GET | `/api/device_bridge/network` | device_bridge：地址、`endpoints[]`、配对链接（含 `bridge=` 多链路参数）、内联 SVG 二维码（仅本机；`?address=` 指定地址） |
 | POST | `/api/device_bridge/rotate-token` | device_bridge：轮换 Web Token（仅本机） |
 | GET | `/api/device_bridge/events` | device_bridge：SSE 变更流 |
 | GET | `/api/device-bridge/preflight` | 8765 内部转发到 8766：8765 局域网绑定、网络类别、防火墙 8765/8766 覆盖情况（仅本机；拒绝转发头与 Cloudflare 头） |
@@ -2124,19 +2139,21 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 项 | 契约 |
 | --- | --- |
-| 地址发现 | `GET /api/device_bridge/network?port=8765[&address=<IP>]`（仅本机）：`lan_ips[]`、`tailscale_ips[]`、`urls[]`、`primary_url`、`selected_url`、`token`、`pairing_url`、`qr_svg`、`lan_enabled`；`selected_url` 优先 `lan_ips[0]`，可显式选择 Tailscale 地址 |
+| 地址发现 | `GET /api/device_bridge/network?port=8765[&address=<IP>]`（仅本机）：`lan_ips[]`、`tailscale_ips[]`、`urls[]`、`primary_url`、`selected_url`、`endpoints[]`、`named_tunnel_url`、`token`、`pairing_url`、`qr_svg`、`lan_enabled`；`selected_url` 优先 `lan_ips[0]`，可显式选择 Tailscale 地址 |
+| 多链路清单 | `GET /api/bridge/ping`：返回 `endpoints[]`，按 `lan`（局域网 IP:8765）→ `mesh`（100.64.0.0/10 组网/Tailscale）→ `tunnel_named`（可选固定域名隧道，`STUDY_TUNNEL_NAMED_URL` 或 `workspace.json.device_bridge.named_tunnel_url`）→ `tunnel_quick`（当前 Quick Tunnel，重启后自动刷新）排序；配对 URL 附带 `bridge=` 紧凑清单参数，旧单 URL 配对码继续兼容 |
+| 链路调度与离线 | 前端 `/assets/bridge-router.js`：`BridgeRouter` / `bridgeFetch()`；180ms 交错竞速，429 冷却 120s，连续失败退避 `min(60s, 5s×n)`，自动切换次优链路；非幂等写携带 `Idempotency-Key`（服务端 TTL 600s 重放缓存）；离线写操作进 IndexedDB `folioforge_bridge/outbox` 并提示「已离线暂存」，`online`/前台恢复时重置熔断、回放队列并增量拉取 |
 | Token 轮换 | `POST /api/device_bridge/rotate-token?port=8765`（仅本机）：原子写入 `state/web_token.txt` 并返回同一结构；Web 服务按文件 mtime 热更新 |
-| 事件流 | `GET /api/device_bridge/events`：`text/event-stream`，事件 `ready` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` / `disabled` / `busy`；15 秒心跳，最多 8 连接 |
+| 事件流 | `GET /api/device_bridge/events`：`text/event-stream`，事件 `ready` / `heartbeat` / `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` / `disabled` / `busy`；每 15 秒 `heartbeat` 帧，最多 8 连接；前端 22 秒无心跳降级为 3s→10s 自适应短轮询并后台探测恢复 |
 | 访问预检 | `GET /api/device-bridge/preflight`（8765 → 8766，仅本机）：读取 `state/web_server.json` 判断 8765 是否绑定 `0.0.0.0`；Windows 下读取活动网络类别与防火墙规则，返回 `needs_lan_start` / `needs_firewall` / `can_fix`，不返回个人 IP |
 | 防火墙放行 | `POST /api/device-bridge/fix-firewall`（8765 → 8766，仅本机）：UAC 提权创建/刷新 `FolioForge Device Bridge`，TCP 8765/8766，远端固定为 `LocalSubnet,100.64.0.0/10`，`Profile Any` |
 | 临时公网隧道 | `GET /api/device-bridge/tunnel/status`、`POST .../start`、`POST .../stop`（仅本机）；`POST .../heartbeat`（已配对设备）：运行 `cloudflared tunnel --url http://127.0.0.1:<port> --no-autoupdate --protocol http2 --edge-ip-version 4`，从输出解析 `https://*.trycloudflare.com`，二维码/链接自动附加当前 Token；启动 90 秒超时，30 分钟无心跳自动停止，进程退出 / 插件停用 / atexit 回收子进程；状态包含 `error` 与 `error_detail`（退出前最后 5 行有效日志，代理凭据会打码） |
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v3`；`/api/*`、`/ws/*` 永不缓存；仅安全上下文注册；SSE 多次失败时前端自动降级为 15 秒 HTTP 短轮询 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v4`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询 |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
 | 依赖 | 地址发现与 SSE 只用标准库；二维码使用可选的 `reportlab`（合订本已可选依赖），缺失时降级为可复制链接；`cloudflared` 由官方 Release 按平台自动准备 |
-| 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log}`（隧道状态与日志）；无额外数据库 |
+| 状态文件 | `state/web_token.txt`（Token 明文文件，权限由宿主控制）；`state/web_server.json`（绑定与 PID）；`state/device_bridge/{tunnel.json,tunnel.log,config.json}`（隧道状态、日志与可选 `named_tunnel_url` 配置）；无额外数据库（浏览器端另有 IndexedDB `folioforge_bridge` 的 `outbox`/`meta` 仓库） |
 
 ---
 

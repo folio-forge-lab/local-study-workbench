@@ -76,8 +76,16 @@
             <button class="btn small" data-db-rotate>轮换 Token</button>
           </div>
           <div class="meta">首次打开后会写入安全 Cookie，并自动清除地址栏 Token。轮换 Token 会使旧手机/平板立即失效。</div>
+          ${endpointList()}
         </div>
       </div>`;
+  }
+  function endpointList(){
+    const rows = (DATA && DATA.endpoints) || [];
+    if(!rows.length) return "";
+    return `<div class="meta" style="margin-top:8px">自动重连链路（按优先级）</div>
+      ${rows.map(ep=>`<div class="meta">${esc(ep.label || ep.kind)} · <code>${esc(ep.url)}</code></div>`).join("")}
+      <div class="meta">配对链接内含多链路清单；任一链路可用时手机端自动切换，无需重新扫码。</div>`;
   }
   function tunnelProgress(){
     if(!TUNNEL) return "";
@@ -227,6 +235,7 @@
     if(!window.confirm("轮换后旧手机/平板会立即失效，需要重新扫码。继续？")) return;
     try{
       DATA = await apiPost("/api/device_bridge/rotate-token?port=" + encodeURIComponent(port()), {});
+      if(window.FOLIOFORGE_BRIDGE && DATA && DATA.token) window.FOLIOFORGE_BRIDGE.setToken(DATA.token);
       F.toast("Token 已轮换，请用新二维码重新配对");
       await load(false);
     }catch(err){ F.toast(err.message); }

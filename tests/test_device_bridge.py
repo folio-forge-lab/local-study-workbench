@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -121,6 +122,107 @@ class DeviceBridgeUnitTests(unittest.TestCase):
                          "http://" + tail + ":8765")
         self.assertIn(tail, payload["pairing_url"])
         self.assertIn("<svg", payload["qr_svg"])
+
+    def _fake_tunnel(self, url="https://first.trycloudflare.example",
+                     status="running"):
+        class FakeTunnel:
+            port = 8765
+
+            def __init__(self):
+                self.url = url
+                self.status = status
+
+            def status_payload(self, token=""):
+                pairing = self.url + "/" if self.url else ""
+                if pairing and token:
+                    pairing += "?token=" + urllib.parse.quote(token)
+                return {"ok": True, "status": self.status, "url": self.url,
+                        "pairing_url": pairing, "qr_svg": ""}
+        return FakeTunnel()
+
+    def test_bridge_endpoints_priority_and_quick_tunnel_refresh(self):
+        old = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {
+            "lan": [TEST_LAN], "tailscale": ["100.64.0.2"]}
+        self.addCleanup(setattr, bridge, "discover_addresses", old)
+        save_json(self.root / "workspace.json",
+                  {"device_bridge": {"named_tunnel_url": "named.example"}})
+        fake = self._fake_tunnel()
+        endpoints = bridge.build_endpoints(self.root, 8765,
+                                           tunnel_manager=fake)
+        self.assertEqual([item["kind"] for item in endpoints],
+                         ["lan", "mesh", "tunnel_named", "tunnel_quick"])
+        self.assertEqual(endpoints[2]["url"], "https://named.example")
+        priorities = [item["priority"] for item in endpoints]
+        self.assertEqual(priorities, sorted(priorities))
+        self.assertEqual(endpoints[-1]["url"],
+                         "https://first.trycloudflare.example")
+        fake.url = "https://second.trycloudflare.example"
+        refreshed = bridge.build_endpoints(self.root, 8765,
+                                           tunnel_manager=fake)
+        self.assertEqual(refreshed[-1]["url"],
+                         "https://second.trycloudflare.example")
+        fake.status = "stopped"
+        stopped = bridge.build_endpoints(self.root, 8765,
+                                         tunnel_manager=fake)
+        self.assertNotIn("tunnel_quick", [item["kind"] for item in stopped])
+        decoded = bridge.decode_bridge_param(
+            bridge.encode_bridge_param(endpoints))
+        self.assertEqual([item["url"] for item in decoded],
+                         [item["url"] for item in endpoints])
+
+    def test_network_payload_endpoints_and_bridge_param(self):
+        old = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {
+            "lan": [TEST_LAN], "tailscale": ["100.64.0.2"]}
+        self.addCleanup(setattr, bridge, "discover_addresses", old)
+        payload = bridge.network_payload(
+            Workspace.open(self.root), {"port": ["8765"]})
+        self.assertEqual([item["kind"] for item in payload["endpoints"]],
+                         ["lan", "mesh"])
+        query = parse_qs(urlsplit(payload["pairing_url"]).query)
+        self.assertEqual(query["token"][0], payload["token"])
+        decoded = bridge.decode_bridge_param(query["bridge"][0])
+        self.assertEqual(decoded[0]["url"],
+                         "http://" + TEST_LAN + ":8765")
+        self.assertEqual(decoded[1]["url"], "http://100.64.0.2:8765")
+
+    def test_tunnel_payload_embeds_dynamic_quick_endpoint(self):
+        old_discover = bridge.discover_addresses
+        bridge.discover_addresses = lambda: {"lan": [TEST_LAN],
+                                             "tailscale": []}
+        self.addCleanup(setattr, bridge, "discover_addresses", old_discover)
+        fake = self._fake_tunnel()
+        old_tunnel = bridge._tunnel_for
+        bridge._tunnel_for = lambda workspace, query=None: fake
+        self.addCleanup(setattr, bridge, "_tunnel_for", old_tunnel)
+        (self.root / "state" / "web_token.txt").write_text(
+            "tok123\n", encoding="utf-8")
+        payload = bridge._tunnel_payload(Workspace.open(self.root))
+        self.assertEqual(payload["endpoints"][-1]["kind"], "tunnel_quick")
+        self.assertEqual(payload["endpoints"][-1]["url"],
+                         "https://first.trycloudflare.example")
+        self.assertIn("bridge=", payload["pairing_url"])
+        fake.url = "https://second.trycloudflare.example"
+        payload2 = bridge._tunnel_payload(Workspace.open(self.root))
+        self.assertEqual(payload2["endpoints"][-1]["url"],
+                         "https://second.trycloudflare.example")
+        self.assertIn("second.trycloudflare.example",
+                      payload2["pairing_url"])
+
+    def test_sse_generator_emits_heartbeat_frame(self):
+        bridge._SSE_ACTIVE = 0
+        save_json(self.root / "state" / "plugins.json",
+                  {"plugins": {"device_bridge": {"enabled": True}}})
+        old = bridge.HEARTBEAT_SEC
+        bridge.HEARTBEAT_SEC = 0.0
+        self.addCleanup(setattr, bridge, "HEARTBEAT_SEC", old)
+        gen = bridge._event_stream(self.root, interval=0.2)
+        self.assertIn("event: ready", next(gen))
+        frame = next(gen)
+        self.assertIn("event: heartbeat", frame)
+        self.assertIn("heartbeat_sec", frame)
+        gen.close()
 
 
 class _FakeTunnelProc:
@@ -629,6 +731,69 @@ class DeviceBridgeWebTests(unittest.TestCase):
         self.assertIn("/api/device-bridge/tunnel/start", source)
         self.assertIn("TUNNEL.error_detail", source)
         self.assertIn("db-log", source)
+
+    def test_bridge_ping_endpoint_and_cors_preflight(self):
+        status, headers, body = self._get("/api/bridge/ping")
+        payload = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["service"], "folioforge-web")
+        kinds = [item["kind"] for item in payload["endpoints"]]
+        self.assertIn("lan", kinds)
+        self.assertEqual(kinds, sorted(
+            kinds, key=lambda kind: bridge.ENDPOINT_KINDS.index(kind)))
+        request = urllib.request.Request(
+            self.base + "/api/bridge/ping", method="OPTIONS",
+            headers={"Origin": "http://phone.example",
+                     "Access-Control-Request-Method": "GET",
+                     "Access-Control-Request-Headers": "authorization"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.status, 204)
+            self.assertEqual(
+                response.headers.get("Access-Control-Allow-Origin"),
+                "http://phone.example")
+            self.assertIn("Authorization",
+                          response.headers.get("Access-Control-Allow-Headers") or "")
+        status, headers, _body = self._get(
+            "/api/bridge/ping", {"Origin": "http://phone.example"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"),
+                         "http://phone.example")
+
+    def test_idempotency_key_replays_post_response(self):
+        save_json(self.wb / "state" / "plugins.json", {
+            "plugins": {"device_bridge": {"enabled": True},
+                        "quick_inbox": {"enabled": True}}})
+        payload = {"content": "幂等剪藏测试", "tags": ""}
+        first = self._post("/api/clips", payload,
+                           {"Idempotency-Key": "idem-test-1"})
+        second = self._post("/api/clips", payload,
+                            {"Idempotency-Key": "idem-test-1"})
+        self.assertEqual(first, second)
+        _status, _headers, body = self._get(
+            "/api/clips?include_archived=1")
+        rows = [clip for clip in json.loads(body).get("clips", [])
+                if clip.get("content") == "幂等剪藏测试"]
+        self.assertEqual(len(rows), 1)
+
+    def test_bridge_router_asset_and_offline_diag_sw(self):
+        status, headers, body = self._get("/assets/bridge-router.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", headers.get("Content-Type", ""))
+        self.assertIn("BridgeRouter", body.decode("utf-8"))
+        status, _headers, body = self._get("/sw.js")
+        sw = body.decode("utf-8")
+        for marker in ("/offline-diag", "429 限流", "100.64.0.0/10",
+                       "PC 服务未启动/已休眠", "局域网/Tailscale 未通",
+                       "OFFLINE_DIAG", "indexedDB"):
+            self.assertIn(marker, sw)
+        status, _headers, body = self._get("/")
+        html = body.decode("utf-8")
+        for marker in ("/assets/bridge-router.js", "bridgeFetch",
+                       "BridgeRouterCore", "enqueueOutbox", "heartbeat",
+                       "22000", "visibilitychange", "outboxEligible",
+                       "deviceEventWatchdog", "scheduleDevicePoll"):
+            self.assertIn(marker, html)
 
 
 class SessionIsolationTests(unittest.TestCase):

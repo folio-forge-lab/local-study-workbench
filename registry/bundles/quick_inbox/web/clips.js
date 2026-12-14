@@ -129,6 +129,10 @@
         JSON.stringify({content, tags: tagsEl.value.trim()})});
       contentEl.value = "";
       tagsEl.value = "";
+      if(data && data.queued){
+        F.toast("已离线暂存，联网后自动回放");
+        return;
+      }
       F.toast("已保存剪藏：" + (data.clip && data.clip.title || ""));
       await load(panel);
       if(F.refreshOverview) F.refreshOverview();
@@ -144,6 +148,10 @@
     try{
       const data = await F.api("/api/clips/archive", {method: "POST",
         body: JSON.stringify({id: clipId, archived})});
+      if(data && data.queued){
+        F.toast("已离线暂存，联网后自动回放");
+        return;
+      }
       F.toast(data.message || "已更新归档状态");
       await load(panel);
       if(F.refreshOverview) F.refreshOverview();

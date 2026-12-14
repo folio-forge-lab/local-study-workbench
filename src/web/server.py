@@ -6,10 +6,13 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import secrets
+import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -56,6 +59,16 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 PREFLIGHT_PATH = "/api/device-bridge/preflight"
 FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
+BRIDGE_PING_PATH = "/api/bridge/ping"
+CORS_PING_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers":
+        "Authorization, Content-Type, X-Web-Token, Idempotency-Key",
+}
+IDEMPOTENCY_TTL_SEC = 600
+IDEMPOTENCY_MAX_ENTRIES = 256
+BRIDGE_ROUTER_ASSET = Path(__file__).resolve().parent / "bridge_router.js"
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
 ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
@@ -135,6 +148,34 @@ class WebServer(ThreadingHTTPServer):
             self.token_mtime = self.token_file.stat().st_mtime_ns
         except OSError:
             self.token_mtime = 0
+        self._idem_lock = threading.Lock()
+        self._idem_cache: dict[tuple[str, str], tuple[float, int, dict]] = {}
+
+    def _prune_idempotency_locked(self) -> None:
+        cutoff = time.time() - IDEMPOTENCY_TTL_SEC
+        stale = [key for key, value in self._idem_cache.items()
+                 if value[0] < cutoff]
+        for key in stale:
+            self._idem_cache.pop(key, None)
+
+    def idempotency_lookup(self, path: str, key: str):
+        with self._idem_lock:
+            self._prune_idempotency_locked()
+            hit = self._idem_cache.get((path, key))
+            if hit is None:
+                return None
+            return hit[1], hit[2]
+
+    def idempotency_store(self, path: str, key: str, status: int,
+                          payload: dict[str, Any]) -> None:
+        with self._idem_lock:
+            self._prune_idempotency_locked()
+            if len(self._idem_cache) >= IDEMPOTENCY_MAX_ENTRIES:
+                oldest = min(self._idem_cache,
+                             key=lambda item: self._idem_cache[item][0])
+                self._idem_cache.pop(oldest, None)
+            self._idem_cache[(path, key)] = (
+                time.time(), int(status), copy.deepcopy(payload))
 
     def registry(self) -> PluginRegistry:
         return PluginRegistry(self.data_dir, plugins_dir=self.plugins_dir)
@@ -180,10 +221,41 @@ class WebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _cors_headers(self) -> dict[str, str]:
+        origin = (self.headers.get("Origin") or "").strip()
+        path = urlsplit(getattr(self, "path", "") or "").path
+        if not origin or not path.startswith("/api/"):
+            return {}
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Vary": "Origin",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers":
+                "Authorization, Content-Type, X-Web-Token, Idempotency-Key",
+            "Access-Control-Expose-Headers": "Idempotency-Replayed",
+        }
+
     def _json(self, payload: dict[str, Any], status: int = 200,
               extra_headers: dict[str, str] | None = None) -> None:
+        if getattr(self, "_idem_active", None):
+            idem_path, idem_key = self._idem_active
+            self._idem_active = None
+            if idem_key and status < 500 and status != 429:
+                try:
+                    self.server.idempotency_store(
+                        idem_path, idem_key, status, payload)
+                except Exception:  # noqa: BLE001 - 幂等缓存失败不影响响应
+                    pass
+        headers = self._cors_headers()
+        headers.update(extra_headers or {})
+        try:
+            if urlsplit(self.path or "").path == BRIDGE_PING_PATH:
+                for key, value in CORS_PING_HEADERS.items():
+                    headers.setdefault(key, value)
+        except Exception:  # noqa: BLE001
+            pass
         self._send(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                   status=status, extra_headers=extra_headers)
+                   status=status, extra_headers=headers)
 
     def _workspace(self, semester: str = "") -> Workspace:
         return Workspace.open(self.server.data_dir,
@@ -211,6 +283,15 @@ class WebHandler(BaseHTTPRequestHandler):
                      "CF-Connecting-IP", "CF-Ray", "CF-Visitor",
                      "True-Client-IP", "X-Original-Forwarded-For"):
             if (self.headers.get(name) or "").strip():
+                return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            try:
+                origin_host = urlsplit(origin).netloc.lower()
+            except ValueError:
+                return False
+            host = (self.headers.get("Host") or "").strip().lower()
+            if origin_host != host:
                 return False
         return True
 
@@ -349,6 +430,13 @@ class WebHandler(BaseHTTPRequestHandler):
             self._send(PAGE.encode("utf-8"),
                        content_type="text/html; charset=utf-8",
                        extra_headers=headers)
+            return
+        if path == "/assets/bridge-router.js":
+            if not BRIDGE_ROUTER_ASSET.is_file():
+                self._json({"ok": False, "error": "Not Found"}, status=404)
+                return
+            self._send(BRIDGE_ROUTER_ASSET.read_bytes(),
+                       content_type="application/javascript; charset=utf-8")
             return
         if path.startswith("/assets/katex/"):
             self._serve_asset(path[len("/assets/katex/"):], ASSET_ROOT)
@@ -517,6 +605,11 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-store")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
+        cors = self._cors_headers()
+        if not cors.get("Access-Control-Allow-Origin"):
+            cors["Access-Control-Allow-Origin"] = "*"
+        for key, value in cors.items():
+            self.send_header(key, value)
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
@@ -648,6 +741,23 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
 
     # ------------------------------------------------------------ POST 路由 ----
+    def do_OPTIONS(self):
+        path = urlsplit(self.path).path
+        origin = (self.headers.get("Origin") or "").strip()
+        if path.startswith("/api/"):
+            self.send_response(204)
+            if origin:
+                for key, value in self._cors_headers().items():
+                    self.send_header(key, value)
+            if (self.headers.get("Access-Control-Request-Private-Network")
+                    or "").strip().lower() == "true":
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json({"ok": False, "error": "Not Found"}, status=404)
+
     def do_POST(self):
         parsed = urlsplit(self.path)
         allowed, _ = self._authorized(parsed)
@@ -656,6 +766,14 @@ class WebHandler(BaseHTTPRequestHandler):
                         "error": {"code": "unauthorized",
                                   "message": "需要 Web Token"}}, status=401)
             return
+        idem_key = (self.headers.get("Idempotency-Key") or "").strip()[:128]
+        if idem_key:
+            cached = self.server.idempotency_lookup(parsed.path, idem_key)
+            if cached is not None:
+                cached_status, cached_payload = cached
+                self._json(cached_payload, status=cached_status,
+                           extra_headers={"Idempotency-Replayed": "1"})
+                return
         length = self.headers.get("Content-Length") or "0"
         try:
             size = int(length)
@@ -707,6 +825,7 @@ class WebHandler(BaseHTTPRequestHandler):
                        status=400)
             return
         path = parsed.path
+        self._idem_active = (path, idem_key) if idem_key else None
         try:
             if path == FIX_FIREWALL_PATH:
                 self._proxy_gateway(parsed, payload)

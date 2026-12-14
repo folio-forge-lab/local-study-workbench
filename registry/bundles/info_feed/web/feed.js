@@ -759,10 +759,15 @@
     const nextRead = btn.dataset.readState !== "1";
     btn.disabled = true;
     try{
-      await F.api("/api/info_feed/read", {
+      const result = await F.api("/api/info_feed/read", {
         method: "POST",
         body: JSON.stringify({item_id: itemId, read: nextRead}),
       });
+      if(result && result.queued){
+        F.toast("已离线暂存，联网后自动回放");
+        btn.disabled = false;
+        return;
+      }
       F.toast(nextRead ? "已收进「已阅」" : "已恢复为未读");
       await load(PANEL);
     }catch(err){
