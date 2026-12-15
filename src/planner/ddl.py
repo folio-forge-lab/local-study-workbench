@@ -155,6 +155,9 @@ def update_ddl(path: str | Path, ddl_id: Any,
                 continue
             setattr(item, key, str(value).strip() if isinstance(value, str)
                     else value)
+        if str(item.status or "") == "pending":
+            item.completed_at = ""
+            item.completed_by = ""
         if item.status == "completed" and not item.completed_at:
             item.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M")
         item.validate()
@@ -207,6 +210,40 @@ def complete_ddl(path: str | Path, ddl_id: Any, *, by: str = "manual",
     done = item.to_dict()
     done["next"] = spawned
     return done
+
+
+def reopen_ddl(path: str | Path, ddl_id: Any, *,
+               remove_next_id: Any = None) -> dict[str, Any]:
+    """把已完成 / 归档的待办恢复为 pending，并清除完成时间与完成人标记。"""
+    target_id = _require_id(ddl_id)
+    next_id = None
+    if remove_next_id not in (None, ""):
+        try:
+            next_id = int(remove_next_id)
+        except (TypeError, ValueError):
+            next_id = None
+    removed_next: dict[str, Any] | None = None
+    with _lock(path):
+        items = load_items(path)
+        item = next((entry for entry in items if entry.id == target_id), None)
+        if item is None:
+            raise PlannerError(f"未找到 DDL：#{target_id}")
+        item.status = "pending"
+        item.completed_at = ""
+        item.completed_by = ""
+        item.validate()
+        if next_id is not None and next_id != target_id:
+            candidate = next((entry for entry in items
+                              if entry.id == next_id), None)
+            if candidate is not None and candidate.status == "pending" and \
+                    candidate.repeat and candidate.repeat == item.repeat and \
+                    candidate.title == item.title:
+                items = [entry for entry in items if entry.id != next_id]
+                removed_next = candidate.to_dict()
+        save_items(path, items)
+    result = item.to_dict()
+    result["removed_next_id"] = (removed_next or {}).get("id")
+    return result
 
 
 def delete_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:

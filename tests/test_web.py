@@ -246,6 +246,49 @@ class WebTests(unittest.TestCase):
             "args": {"dry_run": True}})
         self.assertTrue(payload["ok"])
 
+    def test_ddl_reopen_roundtrip(self) -> None:
+        status, payload = self._post("/api/action", {
+            "action": "ddl.complete", "args": {"id": 2}})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["item"]["status"], "completed")
+        self.assertTrue(payload["item"].get("completed_at"))
+        self.assertEqual(payload["item"].get("completed_by"), "web")
+        status, payload = self._post("/api/action", {
+            "action": "ddl.reopen", "args": {"id": 2}})
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["item"]["status"], "pending")
+        self.assertEqual(payload["item"].get("completed_at"), "")
+        self.assertEqual(payload["item"].get("completed_by"), "")
+        affairs = json.loads(self._get("/api/affairs")[1])
+        self.assertIn(2, [row["id"] for row in affairs["pending_ddls"]])
+        self.assertNotIn(2, [row["id"] for row in affairs["completed_ddls"]])
+        # ddl.update 兼容路径同样清除完成标记
+        self._post("/api/action", {
+            "action": "ddl.complete", "args": {"id": 2}})
+        status, payload = self._post("/api/action", {
+            "action": "ddl.update",
+            "args": {"id": 2, "status": "pending"}})
+        self.assertEqual(payload["item"]["status"], "pending")
+        self.assertEqual(payload["item"].get("completed_at"), "")
+        # 周期待办完成后的撤销：同时移除顺延生成的下一期，避免重复
+        status, added = self._post("/api/action", {
+            "action": "ddl.add",
+            "args": {"course": "calculus-1", "title": "Undo Weekly",
+                     "due": "2026-12-13 20:00", "repeat": "weekly"}})
+        rid = added["item"]["id"]
+        status, done = self._post("/api/action", {
+            "action": "ddl.complete", "args": {"id": rid}})
+        next_id = done["item"]["next"]["id"]
+        status, undo = self._post("/api/action", {
+            "action": "ddl.reopen",
+            "args": {"id": rid, "next_id": next_id}})
+        self.assertEqual(undo["item"]["status"], "pending")
+        self.assertEqual(undo["item"].get("removed_next_id"), next_id)
+        pending_ids = [row["id"] for row in
+                       json.loads(self._get("/api/affairs")[1])["pending_ddls"]]
+        self.assertIn(rid, pending_ids)
+        self.assertNotIn(next_id, pending_ids)
+
     def test_recurring_ddl_rolls_forward(self) -> None:
         status, payload = self._post("/api/action", {
             "action": "ddl.add",

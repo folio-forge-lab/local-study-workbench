@@ -46,6 +46,29 @@ class ResponsiveNavMarkupTests(unittest.TestCase):
             self.assertIn(token, PAGE, token)
 
 
+    def test_ddl_reopen_and_undo_wiring(self) -> None:
+        for token in (
+            "ddl.reopen", "markReopenButtons", "data-reopen",
+            "↩ 恢复待办", "ddl-reopen-badge", "toast-action",
+            'actionLabel: "撤销"', "duration: 5000", "已标记完成「",
+            "已撤销，恢复为待办", 'initial === "ddl"', "max-width:118px",
+        ):
+            self.assertIn(token, PAGE, token)
+        backend = (ROOT / "src" / "web" / "data.py").read_text(
+            encoding="utf-8")
+        for token in ('"ddl.reopen"', '"ddl.uncomplete"', "reopen_ddl",
+                      "remove_next_id"):
+            self.assertIn(token, backend, token)
+        self.assertIn("reopen_ddl", (
+            ROOT / "src" / "planner" / "__init__.py").read_text(
+                encoding="utf-8"))
+        planner = (ROOT / "src" / "planner" / "ddl.py").read_text(
+            encoding="utf-8")
+        for token in ("def reopen_ddl", "removed_next_id",
+                      "item.completed_at = \"\"", "item.completed_by = \"\""):
+            self.assertIn(token, planner, token)
+
+
 class TodayWidgetDedupTests(unittest.TestCase):
     def test_study_widgets_hidden_from_widget_strip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -40,6 +40,7 @@ from ..planner import (
     complete_ddl,
     list_ddls,
     parse_due,
+    reopen_ddl,
     update_ddl,
 )
 from ..watchers import run_watch
@@ -1171,6 +1172,11 @@ def run_action(workspace: Workspace, action: str,
         item = complete_ddl(workspace.root / "ddls.json", args.get("id"),
                             by="web")
         notify("ddl.completed", item)
+        return {"ok": True, "item": item}
+    if action in ("ddl.reopen", "ddl.uncomplete"):
+        item = reopen_ddl(workspace.root / "ddls.json", args.get("id"),
+                          remove_next_id=args.get("next_id"))
+        notify("ddl.updated", item)
         return {"ok": True, "item": item}
     if action == "brief.build":
         return build_brief(workspace.root)

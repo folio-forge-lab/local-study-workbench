@@ -29,6 +29,7 @@ from src.planner import (  # noqa: E402
     complete_ddl,
     delete_ddl,
     list_ddls,
+    reopen_ddl,
     update_ddl,
 )
 
@@ -75,6 +76,41 @@ class DdlTests(unittest.TestCase):
             update_ddl(self.ddls_path, 2, unknown_field="x")
         with self.assertRaises(PlannerError):
             list_ddls(self.ddls_path, bucket="nope")
+
+    def test_reopen_clears_completion_and_restores_pending(self) -> None:
+        added = add_ddl(self.ddls_path, course="calculus-1",
+                        title="Reopen Demo", due="2026-12-20 23:59")
+        ddl_id = added["id"]
+        complete_ddl(self.ddls_path, ddl_id, by="tester", now=self.now)
+        reopened = reopen_ddl(self.ddls_path, ddl_id)
+        self.assertEqual(reopened["status"], "pending")
+        self.assertEqual(reopened["completed_at"], "")
+        self.assertEqual(reopened["completed_by"], "")
+        pending_ids = [item["id"] for item in
+                       list_ddls(self.ddls_path, bucket="pending")]
+        self.assertIn(ddl_id, pending_ids)
+        # update_ddl 切换到 pending 同样清除完成标记
+        complete_ddl(self.ddls_path, ddl_id, by="tester", now=self.now)
+        via_update = update_ddl(self.ddls_path, ddl_id, status="pending")
+        self.assertEqual(via_update["status"], "pending")
+        self.assertEqual(via_update["completed_at"], "")
+        self.assertEqual(via_update["completed_by"], "")
+        self.assertIn(ddl_id, [item["id"] for item in
+                               list_ddls(self.ddls_path, bucket="pending")])
+
+    def test_reopen_recurring_ddl_removes_spawned_next(self) -> None:
+        added = add_ddl(self.ddls_path, course="calculus-1",
+                        title="Reopen Weekly", due="2026-12-13 20:00",
+                        repeat="weekly")
+        ddl_id = added["id"]
+        done = complete_ddl(self.ddls_path, ddl_id, by="tester", now=self.now)
+        next_id = done["next"]["id"]
+        reopened = reopen_ddl(self.ddls_path, ddl_id,
+                              remove_next_id=next_id)
+        self.assertEqual(reopened["status"], "pending")
+        self.assertEqual(reopened["removed_next_id"], next_id)
+        self.assertNotIn(next_id, [item["id"] for item in
+                                   list_ddls(self.ddls_path, bucket="all")])
 
     def test_buckets_are_disjoint(self) -> None:
         overdue = add_ddl(self.ddls_path, course="demo", title="Overdue",

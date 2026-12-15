@@ -443,8 +443,13 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 #chat-form textarea{min-height:44px;flex:1}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#111827;
   color:#fff;border-radius:9px;padding:8px 15px;font-size:12.5px;opacity:0;
-  pointer-events:none;transition:opacity .2s;z-index:60;max-width:90vw;text-align:center}
-#toast.show{opacity:.96}
+  pointer-events:none;transition:opacity .2s;z-index:60;max-width:90vw;text-align:center;
+  display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+#toast.show{opacity:.96;pointer-events:auto}
+#toast .toast-action{border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.14);
+  color:#fff;border-radius:7px;padding:3px 10px;font-size:12px;font-weight:650;
+  cursor:pointer;white-space:nowrap;min-height:26px;line-height:1.2}
+#toast .toast-action:hover{background:rgba(255,255,255,.26)}
 
 /* ---------- 新手引导 / 插件中心 ---------- */
 .onboard-card{background:linear-gradient(135deg,rgba(37,99,235,.10),rgba(124,58,237,.07)),#fff;
@@ -1008,6 +1013,9 @@ body.nt-fs-open{overflow:hidden}
   align-items:center;justify-content:center;color:transparent;font-size:12px;
   line-height:1;padding:0}
 .ddl-check:hover{border-color:var(--blue);color:var(--blue)}
+.ddl-reopen-badge{cursor:pointer;font:inherit;line-height:1.5;border-style:dashed;
+  transition:border-color .15s,color .15s,background .15s}
+.ddl-reopen-badge:hover{border-color:var(--blue);color:var(--blue);background:var(--blue-soft)}
 .ddl-line .d-main{min-width:0;flex:1}
 .ddl-line .d-title{font-weight:620;font-size:13px;word-break:break-word}
 .ddl-line .d-meta{font-size:11.5px;color:var(--muted)}
@@ -1443,7 +1451,8 @@ body.nt-fs-open{overflow:hidden}
   .layout-mobile .topbar{gap:4px;padding-left:8px;padding-right:8px}
   .layout-mobile .top-actions{gap:4px}
   .layout-mobile .top-actions>#teaching-week{display:none}
-  .layout-mobile .top-actions>.semester-select{max-width:92px;flex-basis:92px}
+  .layout-mobile .top-actions>.semester-select{max-width:118px;flex-basis:118px;
+    padding:0 22px 0 7px;font-size:11.5px;letter-spacing:-.01em}
   .layout-mobile .top-actions>#pairing-toggle{padding:0 8px}
 }
 .summary-divider{height:1px;background:var(--line);margin:11px 0 9px}
@@ -2003,8 +2012,33 @@ const BASE_TABS = {today: ()=>loadToday(), spaces: ()=>loadSpaces(), affairs: ()
 const READ_ONLY = ()=>Boolean(SEMESTER.current && SEMESTER.active &&
   SEMESTER.current !== SEMESTER.active);
 
-function toast(text){const t=$("#toast");t.textContent=text;t.classList.add("show");
-  clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove("show"),2200);}
+function toast(text, options){
+  const t = $("#toast");
+  if(!t) return;
+  options = options || {};
+  const duration = Math.max(800, Number(options.duration || 2200));
+  t.innerHTML = "";
+  const label = document.createElement("span");
+  label.textContent = String(text == null ? "" : text);
+  t.appendChild(label);
+  if(options.actionLabel && typeof options.onAction === "function"){
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action";
+    btn.textContent = String(options.actionLabel);
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      clearTimeout(t._timer);
+      t.classList.remove("show");
+      try{ await options.onAction(); }
+      catch(err){ toast(err.message); }
+    };
+    t.appendChild(btn);
+  }
+  t.classList.add("show");
+  clearTimeout(t._timer);
+  t._timer = setTimeout(()=>t.classList.remove("show"), duration);
+}
 function renderMath(node){ if(window.renderMathInElement){ try{
   renderMathInElement(node,{delimiters:[
     {left:"$$",right:"$$",display:true},{left:"$",right:"$",display:false},
@@ -4016,27 +4050,43 @@ function markCompleteButtons(root, after){
   if(!root) return;
   root.querySelectorAll("button[data-complete]").forEach(btn=>{
     btn.onclick = async ()=>{
+      const ddlId = Number(btn.dataset.complete);
+      const title = btn.dataset.title ||
+        ((btn.closest(".ddl-line,.ddl-card") || {}).querySelector
+          ? (btn.closest(".ddl-line,.ddl-card").querySelector(".d-title") || {}).textContent || ""
+          : "");
       btn.disabled = true;
       try{
-        const data = await action("ddl.complete",{id:Number(btn.dataset.complete)});
+        const data = await action("ddl.complete",{id:ddlId});
         const next = data && data.item && data.item.next;
-        toast(next ? "已完成，已顺延下一期：" + next.due : "已完成待办");
         notifyDdlChanged("host");
-        if(after) after();
+        if(after) await after();
+        const suffix = next ? "（下一期已顺延）" : "";
+        toast(`已标记完成「${String(title || ("#" + ddlId)).trim()}」${suffix}`, {
+          actionLabel: "撤销",
+          duration: 5000,
+          onAction: async ()=>{
+            await action("ddl.reopen",{id:ddlId, next_id: next && next.id});
+            notifyDdlChanged("host");
+            if(after) await after();
+            toast("已撤销，恢复为待办");
+          }
+        });
       }catch(err){ toast(err.message); btn.disabled = false; }
     };
   });
 }
 function markReopenButtons(root, after){
   if(!root) return;
-  root.querySelectorAll("button[data-reopen]").forEach(btn=>{
-    btn.onclick = async ()=>{
+  root.querySelectorAll("[data-reopen]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
       btn.disabled = true;
       try{
-        await action("ddl.update",{id:Number(btn.dataset.reopen), status:"pending"});
-        toast("已恢复为未完成");
+        await action("ddl.reopen",{id:Number(btn.dataset.reopen)});
         notifyDdlChanged("host");
-        if(after) after();
+        if(after) await after();
+        toast("已恢复为待办");
       }catch(err){ toast(err.message); btn.disabled = false; }
     };
   });
@@ -4056,6 +4106,7 @@ function renderDdlRow(item){
   const notifyCls = item.source_label === "info_feed" || item.source === "info_feed";
   return `<div class="ddl-line ${dueCls}">
     <button type="button" class="ddl-check" data-complete="${item.id}"
+      data-title="${esc(item.title||"")}"
       title="标记完成" aria-label="标记完成">✓</button>
     <div class="d-main">
       <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""} ${notifyCls?badge("amber","通知入库"):""}</div>
@@ -4785,10 +4836,13 @@ function renderDdl(d, tone){
     </div>`).join("")}` : "";
   const link = d.link ? `<div class="actions"><a class="btn small" href="${esc(d.link)}"
     target="_blank" rel="noreferrer">打开来源链接</a></div>` : "";
+  const statusBadge = d.status === "completed"
+    ? `<button type="button" class="badge slate ddl-reopen-badge" data-reopen="${esc(d.id)}"
+        data-title="${esc(d.title||"")}" title="点击恢复为待办" aria-label="恢复待办">✓ 已完成</button>`
+    : badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate", "待办");
   return `<details class="ddl-card ${tone}" data-ddl-id="${esc(d.id)}">
     <summary>
-      ${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",
-        d.status==="completed"?"已完成":"待办")}
+      ${statusBadge}
       ${d.repeat?badge("violet",REPEAT_LABELS[d.repeat]||d.repeat):""}
       <span class="d-title">${esc(d.title)}</span>
       <span class="d-due">${esc(d.due)}</span>
@@ -4804,8 +4858,10 @@ function renderDdl(d, tone){
         ${DDL_SUBMIT_ENABLED ? `<button class="btn small" data-ddl-submit="${d.id}"
           data-course="${esc(d.course||"")}" data-title="${esc(d.title||"")}">投递附件…</button>` : ""}
         ${d.status==="pending"
-          ? `<button class="btn primary small" data-complete="${d.id}">标记完成</button>`
-          : `<button class="btn small" data-reopen="${d.id}">恢复未完成</button>`}
+          ? `<button class="btn primary small" data-complete="${d.id}"
+              data-title="${esc(d.title||"")}">标记完成</button>`
+          : `<button class="btn small" data-reopen="${d.id}"
+              data-title="${esc(d.title||"")}">↩ 恢复待办</button>`}
       </div>
     </div>
   </details>`;
@@ -6313,12 +6369,21 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
   await checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
   refreshImportSpaceSelect(); bindImportHub();
-  const initial = (location.hash||"").replace("#","").split("/")[0];
+  let initial = (location.hash||"").replace("#","").split("/")[0];
+  if(initial === "ddl") initial = "affairs";
+  if(initial === "affairs") AFFAIRS_FILTER.status = "pending";
   if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
     switchTab(initial);
   }else{
     switchTab("today");
   }
+  window.addEventListener("hashchange", ()=>{
+    const hashTab = (location.hash||"").replace("#","").split("/")[0];
+    if(hashTab === "ddl"){
+      AFFAIRS_FILTER.status = "pending";
+      switchTab("affairs");
+    }
+  });
   maybeShowSetupWizard();
 });
 $("#plugin-center").onclick = ()=>openPluginCenter();

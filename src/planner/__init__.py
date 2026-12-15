@@ -10,6 +10,7 @@ from .ddl import (  # noqa: F401
     list_ddls,
     load_items,
     parse_due,
+    reopen_ddl,
     update_ddl,
 )
 from .ics import build_calendar, escape_text, fold_line  # noqa: F401
@@ -28,6 +29,7 @@ __all__ = [
     "load_items",
     "markdown_to_text",
     "parse_due",
+    "reopen_ddl",
     "render_html",
     "update_ddl",
 ]
