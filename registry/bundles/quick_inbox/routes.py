@@ -66,3 +66,20 @@ def post_save_to_space(workspace: Workspace,
         workspace, payload.get("id"),
         payload.get("space") or payload.get("space_slug"),
         semester=payload.get("semester") or "")
+
+
+def post_to_ddl(workspace: Workspace,
+                payload: dict[str, Any] | None = None,
+                query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    return store.to_ddl(workspace, payload.get("id"), payload)
+
+
+def post_to_note(workspace: Workspace,
+                 payload: dict[str, Any] | None = None,
+                 query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    return store.to_note(
+        workspace, payload.get("id"),
+        payload.get("space") or payload.get("space_slug"),
+        semester=payload.get("semester") or "")

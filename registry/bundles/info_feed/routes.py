@@ -55,6 +55,13 @@ def post_subscriptions(workspace: Workspace,
             "counts": view["counts"]}
 
 
+def post_custom_source(workspace: Workspace,
+                       payload: dict[str, Any] | None = None,
+                       query: dict[str, Any] | None = None
+                       ) -> dict[str, Any]:
+    return store.save_custom_source(workspace, payload or {})
+
+
 def post_add_ddl(workspace: Workspace,
                  payload: dict[str, Any] | None = None,
                  query: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -34,6 +34,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/info_feed/custom-source",
+      "handler": "post_custom_source"
+    },
+    {
+      "method": "POST",
       "path": "/api/info_feed/add-ddl",
       "handler": "post_add_ddl"
     },

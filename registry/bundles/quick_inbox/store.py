@@ -13,7 +13,7 @@ import json
 import re
 import threading
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
@@ -146,12 +146,29 @@ def _load(path: Path) -> dict[str, Any]:
         for saved in item.get("saved_to") or []:
             if not isinstance(saved, dict):
                 continue
+            saved_kind = str(saved.get("kind") or "").strip().lower()
+            if saved_kind == "ddl":
+                try:
+                    ddl_id = int(saved.get("ddl_id") or 0)
+                except (TypeError, ValueError):
+                    ddl_id = 0
+                if ddl_id <= 0:
+                    continue
+                payload["saved_to"].append({
+                    "kind": "ddl",
+                    "ddl_id": ddl_id,
+                    "title": str(saved.get("title") or "").strip(),
+                    "due": str(saved.get("due") or "").strip(),
+                    "at": str(saved.get("at") or ""),
+                })
+                continue
             space = str(saved.get("space") or "").strip()
             rel = str(saved.get("path") or "").replace("\\", "/").strip()
             if not space or not rel or rel.startswith("/") or \
                     ".." in rel.split("/"):
                 continue
             payload["saved_to"].append({
+                "kind": saved_kind or "space",
                 "space": space,
                 "space_name": str(saved.get("space_name") or "").strip(),
                 "semester": str(saved.get("semester") or ""),
@@ -369,6 +386,122 @@ def to_space(workspace, clip_id: Any, space_slug: Any, *,
         "url": file_url,
         "clip": clip,
         "message": f"已转存到「{space_name}」资料库。",
+    }
+
+
+def to_ddl(workspace, clip_id: Any, payload: dict[str, Any] | None = None, *,
+           now: datetime | None = None) -> dict[str, Any]:
+    """把一条剪藏一键转为待办 DDL。"""
+    payload = payload if isinstance(payload, dict) else {}
+    path = store_path(workspace)
+    with _lock(path):
+        data = _load(path)
+        clip = _copy_clip(_find(data, clip_id))
+    due = str(payload.get("due") or "").strip()
+    if not due:
+        due_dt = (now or datetime.now()) + timedelta(days=1)
+        due = due_dt.strftime("%Y-%m-%d") + " 23:59"
+    course = str(payload.get("course") or "").strip()
+    from src.planner.ddl import add_ddl
+    item = add_ddl(
+        Path(workspace.root) / "ddls.json",
+        course=course,
+        title=str(clip.get("title") or clip.get("content") or clip["id"])[:200],
+        due=due,
+        note=str(clip.get("content") or "")[:2000],
+        link=str(clip.get("url") or ""),
+        source_label="quick_inbox",
+        semester=str(clip.get("semester") or ""),
+        now=now)
+    stamp = _stamp(now)
+    entry = {
+        "kind": "ddl",
+        "ddl_id": int(item.get("id") or 0),
+        "title": item.get("title") or "",
+        "due": due,
+        "at": stamp,
+    }
+    with _lock(path):
+        data = _load(path)
+        clip = _find(data, clip_id)
+        saved = [row for row in clip.get("saved_to") or []
+                 if not (row.get("kind") == "ddl"
+                         and row.get("ddl_id") == entry["ddl_id"])]
+        saved.append(entry)
+        clip["saved_to"] = saved[-MAX_SAVED_TO:]
+        clip["updated_at"] = stamp
+        _save(path, data, now)
+        clip = _copy_clip(clip)
+    return {
+        "ok": True,
+        "ddl": item,
+        "ddl_id": item.get("id"),
+        "clip": clip,
+        "message": f"已转为待办：{item.get('title') or ''}",
+    }
+
+
+def to_note(workspace, clip_id: Any, space_slug: Any, *,
+            semester: Any = "", now: datetime | None = None
+            ) -> dict[str, Any]:
+    """把一条剪藏转为任意空间（含课程空间）的资料笔记条目。"""
+    slug = str(space_slug or "").strip()
+    if not slug:
+        raise ClipError("请选择目标空间。")
+    path = store_path(workspace)
+    with _lock(path):
+        data = _load(path)
+        clip = _copy_clip(_find(data, clip_id))
+    wanted_semester = str(semester or clip.get("semester") or "").strip()
+    binding = workspace._find_binding(slug, wanted_semester or None)
+    if binding is None:
+        binding = workspace.binding(slug)
+    category = str(binding.category or "").strip().lower()
+    stamp = _stamp(now)
+    space_name = binding.display_name or binding.course_slug
+    semester_id = workspace.semester_of(binding)
+    year = str((now or datetime.now()).year)
+    filename = _safe_filename(clip.get("title") or "", clip["id"])
+    base = (workspace.course_dir(binding.course_slug, semester_id)
+            / "materials").resolve()
+    target = (base / "导入笔记" / year / filename).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise ClipError("资料路径越界。") from None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    relative = target.relative_to(base).as_posix()
+    atomic_write_text(target, _markdown(clip, space_name, stamp))
+    file_url = "/api/file?course=%s&root=materials&path=%s" % (
+        quote(binding.course_slug, safe=""), quote(relative, safe="/"))
+    entry = {
+        "kind": "note",
+        "space": binding.course_slug,
+        "space_name": space_name,
+        "semester": semester_id,
+        "path": relative,
+        "url": file_url,
+        "at": stamp,
+    }
+    with _lock(path):
+        data = _load(path)
+        clip = _find(data, clip_id)
+        saved = [row for row in clip.get("saved_to") or []
+                 if not (row.get("space") == entry["space"]
+                         and row.get("path") == entry["path"])]
+        saved.append(entry)
+        clip["saved_to"] = saved[-MAX_SAVED_TO:]
+        clip["updated_at"] = stamp
+        _save(path, data, now)
+        clip = _copy_clip(clip)
+    return {
+        "ok": True,
+        "space": {"slug": binding.course_slug, "name": space_name,
+                  "category": category},
+        "path": relative,
+        "url": file_url,
+        "clip": clip,
+        "message": f"已转为「{space_name}」课程笔记条目。",
     }
 
 

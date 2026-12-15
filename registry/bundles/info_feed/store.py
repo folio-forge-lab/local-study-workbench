@@ -403,6 +403,12 @@ def normalize_catalog(raw: Any) -> dict[str, Any]:
                 continue
             seen_sources.add(source_id)
             source_type = _clean_text(raw_source.get("type"), 20).lower()
+            try:
+                interval = max(1, min(int(
+                    raw_source.get("fetch_interval_min")
+                    or raw_source.get("interval_min") or 60), 1440))
+            except (TypeError, ValueError):
+                interval = 60
             sources.append({
                 "id": source_id,
                 "name": _clean_text(raw_source.get("name"), 80) or source_id,
@@ -411,6 +417,10 @@ def normalize_catalog(raw: Any) -> dict[str, Any]:
                                                SOURCE_TYPES["web"]),
                 "default_subscribed": bool(
                     raw_source.get("default_subscribed")),
+                "url": _safe_url(raw_source.get("url")),
+                "category": _clean_text(raw_source.get("category"), 20),
+                "fetch_interval_min": interval,
+                "custom": bool(raw_source.get("custom")),
             })
         groups.append({
             "id": group_id,
@@ -695,6 +705,120 @@ def save_subscriptions(workspace: Workspace,
     return wanted
 
 
+def _upsert_watch_target(root: Path, target: dict[str, Any]) -> None:
+    """把自定义订阅源同步写入 watch_rules.json（保留其它监控目标）。"""
+    rules_path = Path(root) / "watch_rules.json"
+    rules = _read_json(rules_path, {})
+    if not isinstance(rules, dict):
+        rules = {}
+    rules.setdefault("schema_version", "1.1")
+    rules.setdefault("enabled", False)
+    rules.setdefault("notify", True)
+    rules.setdefault("timeout_sec", 10)
+    rules.setdefault("min_interval_sec", 900)
+    rules.setdefault("keywords", [])
+    rules.setdefault("targets", [])
+    raw_targets = rules.get("targets")
+    targets = ([dict(item) for item in (raw_targets or [])
+                if isinstance(item, dict)]
+               if isinstance(raw_targets, list) else [])
+    name = str(target.get("name") or "").strip()
+    replaced = False
+    for index, item in enumerate(targets):
+        if str(item.get("name") or "").strip() == name:
+            targets[index] = target
+            replaced = True
+            break
+    if not replaced:
+        targets.append(target)
+    rules["targets"] = targets
+    try:
+        atomic_write_json(rules_path, rules)
+    except OSError:
+        pass
+
+
+def save_custom_source(workspace: Workspace, payload: Any) -> dict[str, Any]:
+    """保存自定义 RSS / 网页源到 feed_catalog.json、订阅表与监控配置。"""
+    payload = payload if isinstance(payload, dict) else {}
+    name = _clean_text(payload.get("name"), 80)
+    url = _safe_url(payload.get("url"))
+    if not name:
+        raise FeedError("请填写自定义订阅源名称。")
+    if not url:
+        raise FeedError("请填写合法的 http(s) 订阅地址。")
+    category = _clean_text(payload.get("category"), 20) or "自定义订阅"
+    try:
+        interval = max(1, min(int(
+            payload.get("fetch_interval_min")
+            or payload.get("interval_min") or 60), 1440))
+    except (TypeError, ValueError):
+        interval = 60
+    source_type = str(payload.get("type") or "").strip().lower()
+    if source_type not in ("rss", "web"):
+        source_type = ("rss" if re.search(
+            r"(\.xml|\.rss|\.atom|\.json|/feed|/rss)(?:$|[?#])", url, re.I)
+            else "web")
+    source_id = "custom_" + hashlib.sha1(
+        url.encode("utf-8")).hexdigest()[:8]
+    catalog = load_catalog(workspace)
+    group = next((item for item in catalog["groups"]
+                  if item["name"] == category), None)
+    if group is None:
+        group_id = "custom_" + hashlib.sha1(
+            category.encode("utf-8")).hexdigest()[:6]
+        if any(item["id"] == group_id for item in catalog["groups"]):
+            group_id = "custom_" + hashlib.sha1(
+                (category + "|" + url).encode("utf-8")).hexdigest()[:6]
+        group = {"id": group_id, "name": category, "sources": []}
+        catalog["groups"].append(group)
+    for item in catalog["groups"]:
+        item["sources"] = [source for source in item.get("sources") or []
+                           if source.get("id") != source_id]
+    source_entry = {
+        "id": source_id,
+        "name": name,
+        "type": source_type,
+        "default_subscribed": True,
+        "url": url,
+        "category": category,
+        "fetch_interval_min": interval,
+        "custom": True,
+    }
+    group["sources"].append(source_entry)
+    catalog["updated_at"] = _stamp()
+    _write_json(workspace, state_path(workspace, CATALOG_FILE.name),
+                normalize_catalog(catalog))
+    subscriptions = set(load_subscriptions(workspace))
+    subscriptions.add(source_id)
+    save_subscriptions(workspace, sorted(subscriptions))
+    watcher_target: dict[str, Any] = {
+        "name": f"feed:{name}",
+        "type": "rss" if source_type == "rss" else "html_selector",
+        "url": url,
+        "min_interval_sec": interval * 60,
+        "custom": True,
+        "source_id": source_id,
+    }
+    if source_type == "web":
+        watcher_target["selector"] = _clean_text(
+            payload.get("selector"), 80) or "a"
+    _upsert_watch_target(Path(workspace.root), watcher_target)
+    view_data = view(workspace, filter_mode="all")
+    saved_source = dict(source_entry)
+    saved_source["type_label"] = SOURCE_TYPES.get(source_type,
+                                                  SOURCE_TYPES["web"])
+    return {
+        "ok": True,
+        "source": saved_source,
+        "source_id": source_id,
+        "groups": view_data["groups"],
+        "counts": view_data["counts"],
+        "watch_target": watcher_target,
+        "message": f"已保存并订阅自定义信源：{name}",
+    }
+
+
 # ------------------------------------------------------------ 已阅收纳 ----
 def load_read(workspace: Workspace) -> dict[str, dict[str, Any]]:
     ensure_state(workspace)
@@ -960,6 +1084,10 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
                 "type": source["type"],
                 "type_label": source["type_label"],
                 "default_subscribed": source["default_subscribed"],
+                "url": source.get("url", ""),
+                "category": source.get("category", ""),
+                "fetch_interval_min": source.get("fetch_interval_min", 60),
+                "custom": bool(source.get("custom")),
                 "subscribed": subscribed,
                 "recent_count": recent_counts.get(source["id"], 0),
             })

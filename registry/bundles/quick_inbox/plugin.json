@@ -44,6 +44,16 @@
       "method": "POST",
       "path": "/api/clips/save-to-space",
       "handler": "post_save_to_space"
+    },
+    {
+      "method": "POST",
+      "path": "/api/clips/to-ddl",
+      "handler": "post_clips_to_ddl"
+    },
+    {
+      "method": "POST",
+      "path": "/api/clips/to-note",
+      "handler": "post_clips_to_note"
     }
   ],
   "gateway_commands": [

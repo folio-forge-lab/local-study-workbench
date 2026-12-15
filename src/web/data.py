@@ -14,7 +14,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -33,11 +33,13 @@ from ..notifier import channels as notifier_channels
 from ..notifier.queue import list_queue, load_queue, pending_confirms
 from ..onboarding import demo_status
 from ..planner import (
+    PlannerError,
     add_ddl,
     bucketize,
     build_brief,
     complete_ddl,
     list_ddls,
+    parse_due,
     update_ddl,
 )
 from ..watchers import run_watch
@@ -1153,6 +1155,222 @@ def run_action(workspace: Workspace, action: str,
         raise WebError("该动作属于尚未启用的学习插件（Study Pack）；"
                        "请在右上角「插件中心」启用后重试。")
     raise WebError(f"不支持的控制台动作：{action}")
+
+
+# ------------------------------------------------------------ 待确认收件箱 ----
+TRIAGE_FILE = Path("state") / "triage.json"
+
+
+def _triage_decided(root: Path) -> dict[str, dict[str, Any]]:
+    payload = _read_json(root / TRIAGE_FILE, {})
+    decided = payload.get("decided") if isinstance(payload, dict) else {}
+    return {str(key): dict(value) for key, value in (decided or {}).items()
+            if isinstance(value, dict)} if isinstance(decided, dict) else {}
+
+
+def _triage_record(root: Path, key: str, action: str,
+                   stamp: str) -> dict[str, dict[str, Any]]:
+    decided = _triage_decided(root)
+    decided[key] = {"action": action, "at": stamp}
+    atomic_write_json(root / TRIAGE_FILE, {
+        "schema_version": "1.0", "updated_at": stamp, "decided": decided})
+    return decided
+
+
+def triage_view(workspace: Workspace, *, now: datetime | None = None,
+                limit: int = 8) -> dict[str, Any]:
+    """首屏待确认收件箱：资讯强行动项 + 未读监控事件。"""
+    moment = now or datetime.now()
+    root = workspace.root
+    decided = _triage_decided(root)
+    items: list[dict[str, Any]] = []
+    if _search_plugin_enabled(root, "info_feed"):
+        payload = _read_json(root / "state" / "feed_items.json", {})
+        raw_items = payload.get("items") if isinstance(payload, dict) \
+            else payload
+        read_payload = _read_json(root / "state" / "feed_read.json", {})
+        read_table = read_payload.get("items") if isinstance(
+            read_payload, dict) else {}
+        read_ids = set(read_table or {}) if isinstance(read_table, dict) else set()
+        added_payload = _read_json(root / "state" / "feed_added.json", {})
+        added_table = added_payload.get("items") if isinstance(
+            added_payload, dict) else {}
+        added_ids = set(added_table or {}) if isinstance(added_table, dict) \
+            else set()
+        for raw in raw_items or []:
+            if not isinstance(raw, dict):
+                continue
+            item_id = str(raw.get("id") or "").strip()
+            if not item_id or ("info_feed:" + item_id) in decided:
+                continue
+            if item_id in read_ids or item_id in added_ids:
+                continue
+            if str(raw.get("tier") or "").strip().lower() != "action":
+                continue
+            title = str(raw.get("title") or "").strip()
+            if not title:
+                continue
+            source_name = str(raw.get("source_name")
+                              or raw.get("source_id") or "资讯")
+            when = str(raw.get("deadline") or raw.get("event_time")
+                       or raw.get("published_at") or "")[:16]
+            items.append({
+                "id": item_id, "kind": "info_feed",
+                "title": title,
+                "meta": " · ".join(part for part in (
+                    source_name, when, "强行动通知") if part),
+                "source": source_name,
+                "due": str(raw.get("deadline") or ""),
+                "course": str(raw.get("course") or ""),
+                "link": str(raw.get("url") or ""),
+                "summary": str(raw.get("summary") or "")[:160],
+                "tone": "amber",
+            })
+    try:
+        events_path = root / "watch_events.json"
+        events = load_watch_events(events_path) if events_path.is_file() else []
+    except ContractError:
+        events = []
+    read_store = load_events_read(root)
+    for event in events:
+        row = event.to_dict()
+        if not event_is_new(row, read_store, moment):
+            continue
+        event_id = str(row.get("event_id") or "").strip()
+        if not event_id or ("watch_event:" + event_id) in decided:
+            continue
+        items.append({
+            "id": event_id, "kind": "watch_event",
+            "title": str(row.get("title") or event_id),
+            "meta": " · ".join(part for part in (
+                str(row.get("target") or "监控"),
+                str(row.get("course") or ""),
+                str(row.get("detected_at") or "")) if part),
+            "source": str(row.get("target") or "监控"),
+            "due": str(row.get("due") or ""),
+            "course": str(row.get("course") or ""),
+            "link": str(row.get("url") or ""),
+            "summary": str(row.get("summary") or "")[:160],
+            "tone": "blue",
+        })
+    items = items[:max(1, int(limit or 8))]
+    return {"ok": True, "items": items, "count": len(items),
+            "generated_at": _stamp(moment)}
+
+
+def _triage_default_due(now: datetime | None = None) -> str:
+    return ((now or datetime.now()) + timedelta(days=1)).strftime(
+        "%Y-%m-%d") + " 23:59"
+
+
+def _triage_due(value: Any, now: datetime | None = None) -> str:
+    text = str(value or "").strip()
+    if text:
+        try:
+            parse_due(text)
+            return text
+        except PlannerError:
+            pass
+    return _triage_default_due(now)
+
+
+def triage_act(workspace: Workspace, payload: dict[str, Any],
+               *, now: datetime | None = None) -> dict[str, Any]:
+    """待确认收件箱分流：keep（保留）/ convert（转任务）/ ignore（忽略归档）。"""
+    payload = payload if isinstance(payload, dict) else {}
+    item_id = str(payload.get("id") or "").strip()
+    kind = str(payload.get("kind") or "").strip().lower()
+    action = str(payload.get("action") or "").strip().lower()
+    if not item_id or kind not in ("info_feed", "watch_event") or \
+            action not in ("keep", "convert", "ignore"):
+        raise WebError("参数无效：需要 id / kind / action(keep|convert|ignore)。")
+    moment = now or datetime.now()
+    stamp = _stamp(moment)
+    root = workspace.root
+    key = f"{kind}:{item_id}"
+    result: dict[str, Any] = {"ok": True, "id": item_id, "kind": kind,
+                              "action": action}
+    if kind == "info_feed":
+        payload_data = _read_json(root / "state" / "feed_items.json", {})
+        raw_items = payload_data.get("items") if isinstance(
+            payload_data, dict) else payload_data
+        item = next((row for row in raw_items or []
+                     if isinstance(row, dict)
+                     and str(row.get("id")) == item_id), None)
+        if item is None:
+            raise WebError(f"未找到待确认资讯：{item_id}")
+        if action == "convert":
+            ddl = add_ddl(
+                root / "ddls.json",
+                course=str(item.get("course") or ""),
+                title=str(item.get("title") or "待办"),
+                due=_triage_due(item.get("deadline"), moment),
+                link=str(item.get("url") or ""),
+                note=str(item.get("summary") or ""),
+                source_label="info_feed",
+                semester=str(item.get("semester")
+                             or workspace.semester_id or ""),
+                now=moment)
+            added_path = root / "state" / "feed_added.json"
+            added_payload = _read_json(added_path, {})
+            table = added_payload.get("items") if isinstance(
+                added_payload, dict) and isinstance(
+                added_payload.get("items"), dict) else {}
+            table = dict(table)
+            table[item_id] = {"ddl_id": ddl.get("id"), "added_at": stamp,
+                              "auto": False}
+            atomic_write_json(added_path, {"schema_version": "1.0",
+                                           "updated_at": stamp,
+                                           "items": table})
+            result["ddl"] = ddl
+            result["message"] = f"已转为待办：{ddl.get('title') or ''}"
+        elif action == "ignore":
+            read_path = root / "state" / "feed_read.json"
+            read_payload = _read_json(read_path, {})
+            table = read_payload.get("items") if isinstance(
+                read_payload, dict) and isinstance(
+                read_payload.get("items"), dict) else {}
+            table = dict(table)
+            table[item_id] = {"read_at": stamp}
+            atomic_write_json(read_path, {"schema_version": "1.0",
+                                          "updated_at": stamp,
+                                          "items": table})
+            result["message"] = "已忽略并归档"
+        else:
+            result["message"] = "已保留，稍后继续处理"
+    else:
+        event = None
+        try:
+            events_path = root / "watch_events.json"
+            events = load_watch_events(events_path) \
+                if events_path.is_file() else []
+            event = next((row.to_dict() for row in events
+                          if str(row.event_id) == item_id), None)
+        except ContractError:
+            event = None
+        if event is None:
+            raise WebError(f"未找到监控事件：{item_id}")
+        if action == "convert":
+            ddl = add_ddl(
+                root / "ddls.json",
+                course=str(event.get("course") or ""),
+                title=str(event.get("title") or "待办"),
+                due=_triage_due(event.get("due"), moment),
+                link=str(event.get("url") or ""),
+                note=str(event.get("summary") or ""),
+                source_label="watch",
+                semester=str(workspace.semester_id or ""),
+                now=moment)
+            mark_events_read(workspace, ids=[item_id], now=moment)
+            result["ddl"] = ddl
+            result["message"] = f"已转为待办：{ddl.get('title') or ''}"
+        elif action == "ignore":
+            mark_events_read(workspace, ids=[item_id], now=moment)
+            result["message"] = "已忽略并归档"
+        else:
+            result["message"] = "已保留，稍后继续处理"
+    _triage_record(root, key, action, stamp)
+    return result
 
 
 # ------------------------------------------------------------ 学期与检索 ----

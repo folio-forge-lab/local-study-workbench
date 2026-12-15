@@ -108,6 +108,17 @@
   .if-modal>header{display:flex;align-items:center;gap:8px;padding:11px 14px;
     border-bottom:1px solid var(--line)}
   .if-modal-body{padding:12px 14px 16px;overflow:auto}
+  .if-custom-source{border:1px solid var(--line);border-radius:12px;padding:9px 11px;
+    margin-bottom:12px;background:#fbfcff}
+  .if-custom-source>summary{cursor:pointer;display:flex;align-items:center;gap:8px;
+    flex-wrap:wrap;font-size:13px;font-weight:650}
+  .if-custom-form{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px}
+  .if-custom-form input{width:100%}
+  .if-cs-wide{grid-column:1/-1}
+  .if-cs-interval{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+  .if-cs-interval input{width:84px}
+  .if-cs-msg{grid-column:1/-1;font-size:11.5px;color:var(--red)}
+  @media(max-width:640px){.if-custom-form{grid-template-columns:1fr}}
   .if-cal-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
     background:linear-gradient(135deg,#eff6ff,#f8fbff);border:1px solid #dbeafe;
     border-radius:12px;padding:10px 12px;margin-bottom:12px}
@@ -919,11 +930,86 @@
     });
   }
 
+  function customSourceFormHtml(){
+    return `<details class="if-custom-source" id="if-custom-source" open>
+      <summary>自定义 RSS / 网页源 URL
+        <span class="hint" style="font-weight:400">支持 RSS / Atom 订阅源与公开公告页</span></summary>
+      <div class="if-custom-form">
+        <input id="if-cs-name" class="if-cs-wide" placeholder="名称（必填），如：学院公告">
+        <input id="if-cs-url" class="if-cs-wide"
+          placeholder="https://example.com/feed.xml 或公告页 URL">
+        <select id="if-cs-category" title="分类">
+          <option value="自定义订阅">自定义订阅</option>
+          <option value="教务">教务</option>
+          <option value="学术">学术</option>
+          <option value="就业">就业</option>
+          <option value="活动">活动</option>
+          <option value="通知">通知</option>
+        </select>
+        <select id="if-cs-type" title="源类型">
+          <option value="">自动识别类型</option>
+          <option value="rss">RSS / Atom</option>
+          <option value="web">网页公告</option>
+        </select>
+        <label class="if-cs-interval">抓取间隔
+          <input type="number" id="if-cs-interval" value="60" min="1" max="1440"> 分钟</label>
+        <button type="button" class="btn primary small" id="if-cs-add">保存并订阅</button>
+        <div class="if-cs-msg" id="if-cs-msg"></div>
+      </div>
+    </details>`;
+  }
+
+  async function saveCustomSource(mask){
+    const name = String((mask.querySelector("#if-cs-name") || {}).value || "").trim();
+    const url = String((mask.querySelector("#if-cs-url") || {}).value || "").trim();
+    const category = String((mask.querySelector("#if-cs-category") || {}).value || "自定义订阅");
+    const type = String((mask.querySelector("#if-cs-type") || {}).value || "");
+    const interval = Number((mask.querySelector("#if-cs-interval") || {}).value || 60);
+    const msg = mask.querySelector("#if-cs-msg");
+    if(msg) msg.textContent = "";
+    if(!name){
+      if(msg) msg.textContent = "请填写订阅源名称";
+      return;
+    }
+    if(!/^https?:\/\//i.test(url)){
+      if(msg) msg.textContent = "请填写合法的 http(s) URL";
+      return;
+    }
+    const btn = mask.querySelector("#if-cs-add");
+    if(btn){ btn.disabled = true; btn.textContent = "保存中…"; }
+    try{
+      const data = await F.api("/api/info_feed/custom-source", {
+        method: "POST",
+        body: JSON.stringify({name, url, category, type,
+          fetch_interval_min: interval}),
+      });
+      if(DATA){
+        DATA.groups = data.groups || DATA.groups;
+        DATA.counts = data.counts || DATA.counts;
+      }
+      F.toast(data.message || "已保存自定义订阅源");
+      if(mask._panel) await load(mask._panel);
+      paintTree(mask);
+      const nameInput = mask.querySelector("#if-cs-name");
+      const urlInput = mask.querySelector("#if-cs-url");
+      if(nameInput) nameInput.value = "";
+      if(urlInput) urlInput.value = "";
+    }catch(err){
+      if(msg) msg.textContent = err.message;
+      F.toast(err.message);
+    }finally{
+      if(btn){ btn.disabled = false; btn.textContent = "保存并订阅"; }
+    }
+  }
+
   function openSubscriptions(panel){
-    const mask = openModal("添加订阅", `<div id="if-tree">
+    const mask = openModal("添加订阅",
+      `${customSourceFormHtml()}<div id="if-tree">
       <div class="empty">加载中…</div></div>`);
     mask._panel = panel;
     paintTree(mask);
+    const addBtn = mask.querySelector("#if-cs-add");
+    if(addBtn) addBtn.onclick = ()=>saveCustomSource(mask);
   }
 
   /* -------------------------------------------------- 投递记录 ---- */

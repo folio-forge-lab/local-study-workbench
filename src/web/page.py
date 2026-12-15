@@ -1458,6 +1458,22 @@ body.nt-fs-open{overflow:hidden}
 .first-pass-guide .fpg-btn{justify-content:space-between;text-align:left;white-space:normal;
   width:100%;height:auto;min-height:34px;gap:8px;flex-wrap:wrap}
 .first-pass-guide .fpg-btn .meta{font-weight:500;font-size:11.5px;color:var(--muted)}
+.triage-bar{border-color:var(--amber-line);background:linear-gradient(135deg,#fffdf5,#fff)}
+.triage-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 0;
+  border-top:1px dashed var(--line)}
+.triage-item:first-child{border-top:0}
+.triage-main{flex:1;min-width:180px}
+.triage-main .title{font-weight:600;font-size:13px}
+.triage-actions{display:flex;gap:5px;flex-wrap:wrap}
+.import-drop{border:1.5px dashed var(--line-2);border-radius:12px;padding:13px 14px;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fbfcff;
+  transition:border-color .15s,background .15s}
+.import-drop.dragover{border-color:var(--blue);background:var(--blue-soft)}
+.import-drop select{max-width:210px}
+.import-drop-text{font-size:12.5px;color:var(--muted);display:inline-flex;
+  align-items:center;gap:6px;flex-wrap:wrap}
+#import-status{flex-basis:100%}
+.space-tools{display:flex;gap:6px;flex-wrap:wrap}
 @media(prefers-reduced-motion:reduce){
   .layout-mobile .panel.active{animation:none}
   .layout-mobile .drawer,.layout-mobile .modal,.layout-mobile .mobile-sheet,
@@ -1517,6 +1533,10 @@ body.nt-fs-open{overflow:hidden}
         <div class="kpi-pill"><b>—</b><span>待冲刺红/黄砖</span></div>
         <div class="kpi-pill"><b>—</b><span>最近考试倒计时</span></div>
       </div>
+    </div>
+    <div class="card triage-bar" id="triage-bar" style="display:none">
+      <div class="card-hd"><h2>待确认收件箱</h2><span class="sub" id="triage-sub"></span></div>
+      <div id="triage-items"></div>
     </div>
     <div class="dash-grid">
       <div class="dash-col" id="dash-left">
@@ -1605,6 +1625,24 @@ body.nt-fs-open{overflow:hidden}
           <button type="button" data-fold="open">全部展开</button>
           <button type="button" data-fold="close" class="active">全部收起</button>
         </div>
+      </div>
+    </div>
+    <div class="card import-hub" id="import-hub">
+      <div class="card-hd">
+        <div><h2>导入资料</h2>
+          <span class="sub">拖拽 PDF / Markdown / TXT / 图片 / 音视频到下方区域，自动归档到所选空间</span></div>
+        <div class="actions" style="margin-left:auto">
+          <button class="btn small" id="bind-folder-open">绑定本地文件夹</button>
+          <button class="btn small primary" id="upload-files-open">选择文件上传</button>
+        </div>
+      </div>
+      <div class="import-drop" id="import-drop">
+        <input type="file" id="import-file-input" multiple hidden
+          accept=".pdf,.md,.markdown,.txt,.mp4,.webm,.mkv,.mov,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.png,.jpg,.jpeg,.webp">
+        <select id="import-space-select" title="目标空间"></select>
+        <span class="import-drop-text">把文件拖到这里，或
+          <button type="button" class="btn small" id="import-drop-browse">浏览文件</button></span>
+        <div class="meta" id="import-status"></div>
       </div>
     </div>
     <div id="spaces-body"></div>
@@ -3671,15 +3709,19 @@ async function loadPluginTab(name){
 $$("#tabs .tab").forEach(btn=>btn.onclick=()=>switchTab(btn.dataset.tab));
 
 /* ---------- 新手引导 / 演示数据 ---------- */
-async function loadDemo(btn){
+async function loadDemo(btn, kind){
   if(ONBOARDING_BUSY) return;
   ONBOARDING_BUSY = true;
   const old = btn ? btn.textContent : "";
   if(btn){ btn.disabled = true; btn.textContent = "正在写入演示数据…"; }
   try{
-    const data = await api("/api/v1/onboarding/demo/load", {method:"POST", body:"{}"});
-    toast(data.already ? "演示数据已经在工作区中" : "演示数据已加载");
+    const data = await api("/api/v1/onboarding/demo/load", {method:"POST",
+      body: JSON.stringify(kind ? {kind} : {})});
+    const label = kind === "study" ? "学习场景示例" : kind === "life" ? "生活场景示例" : "演示数据";
+    toast(data.already ? "演示数据已经在工作区中" : label + "已加载");
+    try{ await refreshPlugins(false, true); }catch(err){}
     switchTab("today");
+    loadToday();
   }catch(err){
     toast("加载演示数据失败：" + err.message);
   }finally{
@@ -3696,7 +3738,9 @@ async function clearDemo(btn){
   try{
     const data = await api("/api/v1/onboarding/demo/clear", {method:"POST", body:"{}"});
     toast(data.status === "cleared" ? "演示数据已清空" : "当前没有演示数据");
+    try{ await refreshPlugins(false, true); }catch(err){}
     switchTab("today");
+    loadToday();
   }catch(err){
     toast("清空演示数据失败：" + err.message);
   }finally{
@@ -3760,6 +3804,10 @@ function bindEmptyActions(root){
       const kind = btn.dataset.empty;
       if(kind === "studio") openStudio(btn);
       else if(kind === "demo") loadDemo(btn);
+      else if(kind === "demo-study" || kind === "switch-demo-study") loadDemo(btn, "study");
+      else if(kind === "demo-life" || kind === "switch-demo-life") loadDemo(btn, "life");
+      else if(kind === "upload") openUploadPicker();
+      else if(kind === "bind-folder") openBindFolderModal("");
       else if(kind === "clear-demo") clearDemo(btn);
       else if(kind === "space") openQuickModal("space");
       else if(kind === "ddl") openQuickModal("ddl");
@@ -3786,12 +3834,14 @@ function renderOnboarding(overview){
   const studyEnabled = Boolean(study && study.enabled);
   if(demo.loaded){
     const life = (demo.kind || "study") === "life";
+    const switchKind = life ? "study" : "life";
     slot.innerHTML = `<div class="onboard-card demo-banner">
       <div><div class="onboard-kicker">演示数据</div>
         <h2>${life?"正在体验生活与项目演示空间":"正在体验学习演示空间"}</h2>
-        <p>${life?"空间、资料、周期性待办与监控事件都是虚构样例；随时可以清空，回到干净工作区。":"课程、知识砖、资料、题库和待办都是虚构样例；随时可以清空，回到干净工作区。"}</p></div>
+        <p>${life?"空间、资料、周期性待办与监控事件都是虚构样例；随时可以一键切换到学习场景，或清空回到干净工作区。":"课程、知识砖、资料、题库和待办都是虚构样例；随时可以一键切换到生活场景，或清空回到干净工作区。"}</p></div>
       <div class="onboard-actions">
         <button class="btn small" data-empty="spaces">继续探索</button>
+        <button class="btn small" data-empty="switch-demo-${switchKind}">${life?"切换到学习场景示例":"切换到生活场景示例"}</button>
         <button class="btn ghost small" data-empty="clear-demo">清空演示数据</button>
       </div></div>`;
   }else if(empty){
@@ -3807,13 +3857,16 @@ function renderOnboarding(overview){
         </div>
         <div class="onboard-step">
           <div class="step-head"><div class="step-no">2</div><b>新建资料空间</b></div>
-          <p>为生活、项目或工作建一个空间，把 PDF / Markdown 资料收进手风琴归档。</p>
+          <p>为生活、项目或工作建一个空间，把 PDF / Markdown / 音视频资料收进手风琴归档。</p>
           <button class="btn small" data-empty="space">新建空间</button>
         </div>
         <div class="onboard-step">
-          <div class="step-head"><div class="step-no">3</div><b>加载生活与项目演示数据</b></div>
-          <p>一键写入两个虚构空间、周期性待办与监控事件，先看看完整效果。</p>
-          <button class="btn small" data-empty="demo">加载演示数据</button>
+          <div class="step-head"><div class="step-no">3</div><b>加载示例数据自主体验</b></div>
+          <p>一键写入虚构样例，分别体验学习复习与日常生活两种完整工作流。</p>
+          <div class="space-tools">
+            <button class="btn small primary" data-empty="demo-study">加载学习场景示例</button>
+            <button class="btn small" data-empty="demo-life">加载生活场景示例</button>
+          </div>
         </div>
       </div>
       <div class="study-cta">
@@ -4258,6 +4311,7 @@ async function loadToday(){
       </div>`).join("")
       : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
     renderWidgets(overview);
+    loadTriage();
     if(HEALTH) renderHealthBrief(); else loadHealth();
     loadTimetable();
     bindEmptyActions($("#tab-today"));
@@ -4396,6 +4450,8 @@ function renderSpace(space){
       </div>
       <div class="actions" onclick="event.stopPropagation()">
         <button class="btn primary" data-open-studio="1">Note Studio</button>
+        <button class="btn small" data-upload-space="${esc(space.slug)}">上传资料</button>
+        <button class="btn small" data-bind-space="${esc(space.slug)}">绑定文件夹</button>
         ${artifacts?`<button class="btn small" data-build-sheet="${esc(space.slug)}">生成速查表</button>
         <button class="btn small" data-sheet="${esc(space.slug)}">查看速查表</button>`:""}
         <button class="btn small" data-refresh="${esc(space.slug)}">刷新资料</button>
@@ -4410,6 +4466,190 @@ function renderSpace(space){
     </div>
   </details>`;
 }
+/* ---------- 空间导入：拖拽上传 / 绑定本地文件夹 ---------- */
+function readFileAsBase64(file){
+  return new Promise((resolve, reject)=>{
+    const reader = new FileReader();
+    reader.onload = ()=>{
+      const text = String(reader.result || "");
+      const idx = text.indexOf(",");
+      resolve(idx >= 0 ? text.slice(idx + 1) : text);
+    };
+    reader.onerror = ()=>reject(new Error("读取文件失败：" + file.name));
+    reader.readAsDataURL(file);
+  });
+}
+function refreshImportSpaceSelect(){
+  const select = $("#import-space-select");
+  if(!select) return;
+  const selected = select.value;
+  const spaces = (MAT && MAT.spaces) || SPACES || [];
+  if(!spaces.length){
+    select.innerHTML = `<option value="">请先新建空间</option>`;
+    return;
+  }
+  select.innerHTML = spaces.map(space=>`<option value="${esc(space.slug)}">${esc(space.name)}${
+    space.category_label ? " · " + esc(space.category_label) : ""}</option>`).join("");
+  if(selected && spaces.some(space=>space.slug === selected)) select.value = selected;
+}
+function openUploadPicker(){
+  const input = $("#import-file-input");
+  if(input) input.click();
+}
+async function uploadFilesToSpace(files, slug){
+  const list = Array.from(files || []);
+  const status = $("#import-status");
+  if(!list.length) return;
+  if(!slug){ toast("请先选择目标空间（或新建一个空间）"); return; }
+  if(list.length > 24){ toast("单次最多上传 24 个文件"); return; }
+  if(status) status.textContent = `正在上传 ${list.length} 个文件…`;
+  try{
+    const payloadFiles = [];
+    for(const file of list){
+      if(file.size > 64 * 1024 * 1024){ toast("文件过大（单文件上限 64MB）：" + file.name); continue; }
+      payloadFiles.push({name: file.name,
+        content_base64: await readFileAsBase64(file)});
+    }
+    if(!payloadFiles.length){ if(status) status.textContent = ""; return; }
+    const data = await api("/api/v1/onboarding/upload", {method:"POST",
+      body: JSON.stringify({slug, files: payloadFiles})});
+    const msg = `已导入 ${data.count || 0} 个文件到「${(data.space || {}).name || slug}」`;
+    if(status) status.textContent = msg +
+      ((data.errors || []).length ? `（${data.errors.length} 个跳过）` : "");
+    toast(msg);
+    await loadSpaces();
+    loadToday();
+  }catch(err){
+    if(status) status.textContent = "";
+    toast("上传失败：" + err.message);
+  }
+}
+function bindImportHub(){
+  const drop = $("#import-drop");
+  const input = $("#import-file-input");
+  const select = $("#import-space-select");
+  if(!drop || drop._bound) return;
+  drop._bound = true;
+  const browse = $("#import-drop-browse");
+  const openBtn = $("#upload-files-open");
+  const bindBtn = $("#bind-folder-open");
+  if(browse) browse.onclick = openUploadPicker;
+  if(openBtn) openBtn.onclick = openUploadPicker;
+  if(bindBtn) bindBtn.onclick = ()=>openBindFolderModal(select ? select.value : "");
+  if(input){
+    input.onchange = ()=>{
+      const files = input.files;
+      input.value = "";
+      uploadFilesToSpace(files, select ? select.value : "");
+    };
+  }
+  ["dragenter", "dragover"].forEach(name=>drop.addEventListener(name, ev=>{
+    ev.preventDefault(); ev.stopPropagation(); drop.classList.add("dragover");
+  }));
+  ["dragleave", "drop"].forEach(name=>drop.addEventListener(name, ev=>{
+    ev.preventDefault(); ev.stopPropagation(); drop.classList.remove("dragover");
+  }));
+  drop.addEventListener("drop", ev=>{
+    const files = ev.dataTransfer && ev.dataTransfer.files ? ev.dataTransfer.files : [];
+    uploadFilesToSpace(files, select ? select.value : "");
+  });
+}
+function openBindFolderModal(slug){
+  const spaces = (MAT && MAT.spaces) || SPACES || [];
+  const options = [`<option value="">自动新建空间</option>`].concat(spaces.map(space=>
+    `<option value="${esc(space.slug)}" ${space.slug === slug ? "selected" : ""}>${esc(space.name)}</option>`)).join("");
+  showModal("绑定本地已有文件夹（只读）", `
+    <div class="form-grid" style="grid-template-columns:1fr">
+      <section>
+        <h3>将本机文件夹只读接入空间</h3>
+        <div class="field"><label>目标空间</label>
+          <select id="bind-folder-space">${options}</select></div>
+        <div class="field"><label>本机文件夹绝对路径</label>
+          <input id="bind-folder-path" placeholder="例如 D:/课程资料/线性代数"></div>
+        <div class="field"><label>文件匹配（默认仅 Markdown 讲义）</label>
+          <input id="bind-folder-glob" value="*.md" placeholder="*.md"></div>
+        <div class="field"><label>来源标识（可选）</label>
+          <input id="bind-folder-source" placeholder="留空使用 local-folder"></div>
+        <p class="meta">只读绑定：工作台不会修改或移动原文件夹中的任何文件；路径仅在建立索引时读取。</p>
+        <div class="actions"><button class="btn primary" id="bind-folder-submit">绑定并刷新索引</button></div>
+      </section>
+    </div>`);
+  const submit = $("#bind-folder-submit");
+  if(!submit) return;
+  submit.onclick = async ()=>{
+    const payload = {
+      slug: $("#bind-folder-space").value,
+      path: $("#bind-folder-path").value.trim(),
+      file_glob: $("#bind-folder-glob").value.trim() || "*.md",
+      source_id: $("#bind-folder-source").value.trim(),
+    };
+    if(!payload.path){ toast("请填写本机文件夹路径"); return; }
+    submit.disabled = true; submit.textContent = "绑定中…";
+    try{
+      const data = await api("/api/v1/onboarding/bind-folder", {method:"POST",
+        body: JSON.stringify(payload)});
+      closeModal();
+      toast(`已绑定「${(data.course || {}).name || payload.slug}」：索引 ${data.sessions_total || 0} 个讲次`);
+      await loadSpaces();
+      loadToday();
+    }catch(err){
+      toast("绑定失败：" + err.message);
+      submit.disabled = false; submit.textContent = "绑定并刷新索引";
+    }
+  };
+}
+
+/* ---------- 待确认收件箱分流 ---------- */
+async function loadTriage(){
+  const bar = $("#triage-bar");
+  const box = $("#triage-items");
+  const sub = $("#triage-sub");
+  if(!bar || !box) return;
+  try{
+    const data = await api("/api/triage");
+    const items = data.items || [];
+    if(!items.length){ bar.style.display = "none"; box.innerHTML = ""; return; }
+    bar.style.display = "";
+    if(sub) sub.textContent = `${items.length} 条待确认 · 一键分流到待办或归档`;
+    box.innerHTML = items.map(item=>`
+      <div class="triage-item" data-triage-id="${esc(item.id)}" data-triage-kind="${esc(item.kind)}">
+        <div class="triage-main">
+          <div class="title">${badge(item.tone || "amber", item.kind === "watch_event" ? "监控" : "资讯")} ${esc(item.title)}</div>
+          <div class="meta">${esc(item.meta || "")}${item.summary ? " · " + esc(item.summary) : ""}</div>
+        </div>
+        <div class="triage-actions">
+          <button type="button" class="btn small" data-triage-act="keep">保留</button>
+          <button type="button" class="btn small primary" data-triage-act="convert">转任务</button>
+          <button type="button" class="btn ghost small" data-triage-act="ignore">忽略归档</button>
+        </div>
+      </div>`).join("");
+    box.querySelectorAll("[data-triage-act]").forEach(btn=>{
+      btn.onclick = ()=>triageAction(btn, btn.closest(".triage-item"));
+    });
+  }catch(err){
+    bar.style.display = "none";
+  }
+}
+async function triageAction(btn, row){
+  if(!row) return;
+  const actionName = btn.dataset.triageAct;
+  btn.disabled = true;
+  try{
+    const data = await api("/api/triage/action", {method:"POST",
+      body: JSON.stringify({id: row.dataset.triageId, kind: row.dataset.triageKind,
+        action: actionName})});
+    toast(data.message || "已更新分流状态");
+    await loadTriage();
+    if(actionName === "convert"){
+      notifyDdlChanged("triage");
+      if(LAST_OVERVIEW) loadToday();
+    }
+  }catch(err){
+    toast(err.message);
+    btn.disabled = false;
+  }
+}
+
 function renderSpaces(){
   const box = $("#spaces-body");
   if(!(MAT.spaces||[]).length){
@@ -4470,6 +4710,14 @@ function renderSpaces(){
     try{ await action("sessions.refresh",{course:btn.dataset.refresh});
       toast("资料已刷新"); loadSpaces(); }catch(err){ toast(err.message); }
   });
+  box.querySelectorAll("[data-upload-space]").forEach(btn=>btn.onclick=()=>{
+    const select = $("#import-space-select");
+    if(select) select.value = btn.dataset.uploadSpace;
+    openUploadPicker();
+  });
+  box.querySelectorAll("[data-bind-space]").forEach(btn=>btn.onclick=()=>{
+    openBindFolderModal(btn.dataset.bindSpace);
+  });
   bindEmptyActions(box);
   applyFold();
 }
@@ -4490,6 +4738,8 @@ async function loadSpaces(){
       Array.from(categories).map(item=>`<option value="${esc(item)}">${esc(item)}</option>`).join("");
     $("#mat-year").innerHTML = `<option value="">全部年份</option>` +
       Array.from(years).sort().reverse().map(item=>`<option value="${esc(item)}">${esc(item)}</option>`).join("");
+    refreshImportSpaceSelect();
+    bindImportHub();
     renderSpaces();
   }catch(err){ $("#spaces-body").innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`; }
 }
@@ -6062,6 +6312,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   try{ await loadSemesters(); }catch(err){ /* 学期注册表不可用时保持默认值 */ }
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
   await checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
+  refreshImportSpaceSelect(); bindImportHub();
   const initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
     switchTab(initial);

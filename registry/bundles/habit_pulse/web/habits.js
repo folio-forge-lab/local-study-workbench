@@ -11,24 +11,42 @@
     if(rate >= 67) return "#4d9a63";
     if(rate >= 34) return "#9bc7a6";
     if(rate > 0) return "#d9ebde";
-    return "#eef2f7";
+    return "#e2e8f0";
   }
 
   function renderHeatmap(){
+    const habits = DATA.habits || [];
+    const hasHabits = habits.length > 0;
+    const hasAnyDone = (DATA.heatmap || []).some(day=>Number(day.done || 0) > 0);
+    const guide = (!hasHabits || !hasAnyDone)
+      ? `<div class="hp-heat-guide" style="border:1px dashed var(--line-2);
+          background:#f8fafc;border-radius:10px;padding:9px 11px;margin-bottom:10px;
+          font-size:12.5px;color:var(--muted);line-height:1.6">
+          <b style="color:var(--ink)">${hasHabits
+            ? "还没有打卡记录，热力图等待点亮" : "还没有习惯记录"}</b><br>
+          ${hasHabits
+            ? "点击上方习惯卡片里的「完成今日打卡」，当天格子会立刻点亮为绿色。"
+            : "先在上方「新建习惯」表单创建一个每日或每周习惯，之后每天打卡即可点亮下方热力图。"}
+        </div>` : "";
     const cells = [];
     const first = DATA.heatmap.length ? DATA.heatmap[0] : null;
     const lead = first ? first.weekday : 0;
     for(let i=0;i<lead;i++) cells.push(`<div title=""></div>`);
     for(const day of DATA.heatmap){
+      const rate = Number(day.rate || 0);
+      const border = rate > 0 ? "rgba(22,101,52,.25)" : "#cbd5e1";
       cells.push(`<div title="${esc(day.date)} · ${day.done}/${day.total}"
-        style="background:${heatColor(day.rate)};border-radius:4px"></div>`);
+        style="background:${heatColor(rate)};border:1px solid ${border};
+        border-radius:4px"></div>`);
     }
-    return `<div style="display:grid;grid-auto-flow:column;
-      grid-template-rows:repeat(7,14px);gap:3px;width:max-content">
+    return `${guide}<div style="display:grid;grid-auto-flow:column;
+      grid-template-rows:repeat(7,15px);gap:3px;width:max-content">
       ${cells.join("")}</div>
       <div class="meta" style="margin-top:8px">最近 8 周 · 每格 = 当天已完成习惯占比
         <span style="display:inline-block;width:12px;height:12px;border-radius:3px;
-          background:#d9ebde;margin:0 4px"></span>部分完成
+          background:#e2e8f0;border:1px solid #cbd5e1;margin:0 4px"></span>未打卡
+        <span style="display:inline-block;width:12px;height:12px;border-radius:3px;
+          background:#d9ebde;border:1px solid rgba(22,101,52,.25);margin:0 4px"></span>部分完成
         <span style="display:inline-block;width:12px;height:12px;border-radius:3px;
           background:#166534;margin:0 4px"></span>全部完成</div>`;
   }
@@ -51,7 +69,7 @@
             data-checkin="${esc(habit.id)}" ${habit.done_today?"disabled":""}>
             ${habit.done_today?"今天已打卡":"完成今日打卡"}</button>
         </div></div>`;
-    }).join("") || `<div class="empty">还没有习惯。用下面的表单创建第一个每日或每周习惯。</div>`;
+    }).join("") || `<div class="empty">还没有习惯。在上方「新建习惯」表单创建第一个每日或每周习惯，每天打卡即可点亮热力图。</div>`;
     today.querySelectorAll("[data-checkin]").forEach(btn=>{
       btn.onclick = ()=>checkin(panel, btn.dataset.checkin, btn);
     });

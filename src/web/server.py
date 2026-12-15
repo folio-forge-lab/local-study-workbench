@@ -42,7 +42,8 @@ from ..common.timetable import (
 )
 from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
-from ..onboarding import clear_demo, create_course, load_demo
+from ..onboarding import (bind_local_folder, clear_demo, create_course,
+                          import_space_files, load_demo)
 from ..plugins import PluginRegistry, RegistryError
 from ..plugins import api as plugin_api
 from ..plugins.health import (
@@ -58,6 +59,7 @@ from .page import PAGE
 MAX_BODY_BYTES = 2 * 1024 * 1024
 # 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
 MAX_BINARY_BYTES = 64 * 1024 * 1024
+MAX_UPLOAD_BODY_BYTES = 96 * 1024 * 1024
 PREFLIGHT_PATH = "/api/device-bridge/preflight"
 FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
 BRIDGE_PING_PATH = "/api/bridge/ping"
@@ -444,6 +446,14 @@ class WebHandler(BaseHTTPRequestHandler):
                            status=401)
                 return
         headers = self._cookie_header() if via_query else None
+        if path in ("/mock", "/mock/"):
+            self.send_response(302)
+            self.send_header("Location", "/#exam")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path in ("/", "/index.html"):
             self._send(PAGE.encode("utf-8"),
                        content_type="text/html; charset=utf-8",
@@ -510,6 +520,11 @@ class WebHandler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 40
             self._json(data.search_all(workspace, q, limit=limit))
+            return
+        if path == "/api/triage":
+            workspace = self._workspace(
+                (query.get("semester") or [""])[0].strip())
+            self._json(data.triage_view(workspace))
             return
         if path == "/api/v1/health":
             workspace = self._workspace()
@@ -872,6 +887,8 @@ class WebHandler(BaseHTTPRequestHandler):
             if route is not None and route.get("binary"):
                 binary_route = route
         limit = MAX_BINARY_BYTES if binary_route is not None else MAX_BODY_BYTES
+        if parsed.path == "/api/v1/onboarding/upload":
+            limit = MAX_UPLOAD_BODY_BYTES
         if parsed.path == "/api/ddl/submit":
             limit = 36 * 1024 * 1024
         if size <= 0 or size > limit:
@@ -1075,6 +1092,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json(clear_demo(workspace))
             elif path == "/api/v1/onboarding/course":
                 self._json(create_course(workspace, payload))
+            elif path == "/api/v1/onboarding/upload":
+                self._json(import_space_files(workspace, payload))
+            elif path == "/api/v1/onboarding/bind-folder":
+                self._json(bind_local_folder(workspace, payload))
+            elif path == "/api/triage/action":
+                self._json(data.triage_act(workspace, payload))
             elif path.startswith("/api/plugins/") and \
                     path.endswith("/toggle"):
                 plugin_id = path[len("/api/plugins/"):-len("/toggle")].strip("/")

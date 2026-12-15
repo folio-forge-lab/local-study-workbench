@@ -144,23 +144,55 @@ def _course_stats(workspace: Workspace, slugs: list[str]) -> dict[str, int]:
     return {"bricks": bricks, "questions": questions}
 
 
+def _set_study_plugin_enabled(workspace: Workspace, enabled: bool) -> bool:
+    """为双场景沙盒切换同步 Study Pack 启用状态；任何异常静默降级。"""
+    try:
+        from ..plugins import PluginRegistry
+        from ..plugins.manager import restore_official_bundle
+        registry = PluginRegistry(workspace.root)
+        if enabled:
+            if registry.manifest("study_pack") is None:
+                try:
+                    restore_official_bundle("study_pack", registry.plugins_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+                registry = PluginRegistry(workspace.root)
+            if registry.manifest("study_pack") is not None and \
+                    not registry.enabled("study_pack"):
+                registry.toggle("study_pack")
+                return True
+        elif registry.enabled("study_pack"):
+            registry.toggle("study_pack")
+            return True
+    except Exception:  # noqa: BLE001 - 插件状态不可用时不影响演示数据
+        return False
+    return False
+
+
 def load_demo(workspace: Workspace, kind: str | None = None) -> dict[str, Any]:
     """加载内置演示数据。
 
     ``kind``：``auto``（默认，按 Study Pack 状态选择）/ ``study`` / ``life``。
     学习演示沿用 ``examples/demo_workspace``；生活与项目演示由
     :mod:`src.onboarding.demo_life` 现场生成，不写任何学习产物。
+    已加载另一种演示场景时，会先清空旧演示再切换到目标场景。
     """
     requested = str(kind or "auto").strip().lower()
     if requested == "auto":
         from ..plugins import PluginRegistry
         requested = ("study" if PluginRegistry(workspace.root).enabled(
             "study_pack") else "life")
+    if requested not in ("life", "study"):
+        raise OnboardingError(f"未知的演示数据类型：{kind!r}（可选 life / study）")
+    marker_before = _read_json(_marker_path(workspace), None)
+    if isinstance(marker_before, dict) and marker_before.get("demo_slugs"):
+        current_kind = str(marker_before.get("kind") or "study")
+        if current_kind != requested:
+            clear_demo(workspace)
+            workspace = Workspace.open(workspace.root)
     if requested == "life":
         from .demo_life import load_life_demo
         return load_life_demo(workspace)
-    if requested != "study":
-        raise OnboardingError(f"未知的演示数据类型：{kind!r}（可选 life / study）")
     demo_root = _demo_root()
     upstream = _demo_upstream()
     if not (demo_root / "courses.json").is_file() or not upstream.is_dir():
@@ -236,6 +268,16 @@ def load_demo(workspace: Workspace, kind: str | None = None) -> dict[str, Any]:
                           for item in (queue_payload.get("items") if isinstance(
                               queue_payload, dict) else []) or []
                           if isinstance(item, dict) and item.get("id")]
+            try:
+                from ..plugins import PluginRegistry as _Registry
+                study_was_enabled = bool(
+                    _Registry(workspace.root).enabled("study_pack"))
+            except Exception:  # noqa: BLE001
+                study_was_enabled = True
+            auto_enabled_study = False
+            if not study_was_enabled:
+                auto_enabled_study = _set_study_plugin_enabled(
+                    workspace, True)
             marker = {
                 "schema_version": "1.0",
                 "kind": "study",
@@ -250,6 +292,8 @@ def load_demo(workspace: Workspace, kind: str | None = None) -> dict[str, Any]:
                 "created_workspace_json": workspace_before is None,
                 "workspace_json_before": workspace_before
                 if isinstance(workspace_before, dict) else None,
+                "study_pack_was_enabled": study_was_enabled,
+                "auto_enabled_study_pack": auto_enabled_study,
             }
             atomic_write_json(_marker_path(workspace), marker)
             stats = _course_stats(Workspace.open(workspace.root), slugs)
@@ -361,6 +405,9 @@ def clear_demo(workspace: Workspace) -> dict[str, Any]:
             marker_path.unlink(missing_ok=True)
         except OSError:
             pass
+        if marker.get("auto_enabled_study_pack") and \
+                not marker.get("study_pack_was_enabled"):
+            _set_study_plugin_enabled(workspace, False)
     return {"ok": True, "status": "cleared",
             "removed_courses": len(slugs),
             "demo": demo_status(Workspace.open(workspace.root))}

@@ -2,7 +2,7 @@
 (function(){
   const F = window.FolioForge;
   const CATEGORY_LABELS = {life: "生活", project: "项目"};
-  let DATA = {clips: [], spaces: []};
+  let DATA = {clips: [], spaces: [], allSpaces: []};
   const FILTER = {q: "", archived: false};
 
   function safeLink(url){
@@ -24,12 +24,15 @@
     return text.length > 180 ? text.slice(0, 180) + "…" : text;
   }
   function savedInfo(clip){
-    const list = clip.saved_to || [];
+    const list = (clip.saved_to || []).filter(item=>item && item.space);
     if(!list.length) return null;
     const last = list[list.length - 1];
     return Object.assign({}, last, {
       name: last.space_name || spaceName(last.space),
     });
+  }
+  function hasSavedKind(clip, kind){
+    return (clip.saved_to || []).some(item=>item && item.kind === kind);
   }
   function matches(clip){
     if(!FILTER.archived && clip.archived) return false;
@@ -56,6 +59,12 @@
         `<option value="${F.esc(space.slug)}">${F.esc(space.name)} · ${
           F.esc(CATEGORY_LABELS[space.category] || space.category)}</option>`
       ).join("");
+      const noteSpaces = DATA.allSpaces || DATA.spaces || [];
+      const noteOptions = noteSpaces.map(space=>
+        `<option value="${F.esc(space.slug)}">${F.esc(space.name)} · ${
+          F.esc(space.category_label || space.category || "通用")}</option>`
+      ).join("");
+      const convertedDdl = hasSavedKind(clip, "ddl");
       const tagHtml = (clip.tags || []).length
         ? `<div class="badges" style="margin-top:5px">${
             clip.tags.map(tag=>F.badge("slate", "#" + tag)).join("")}</div>`
@@ -64,6 +73,7 @@
         <div class="title">${kindBadge(clip.kind)} ${F.esc(clip.title)}
           ${clip.archived ? F.badge("slate", "已归档") : ""}
           ${saved ? F.badge("green", "已转存") : ""}
+          ${convertedDdl ? F.badge("amber", "已转任务") : ""}
           <span class="meta">${F.esc(fmtTime(clip.created_at))}</span></div>
         <div class="meta" style="white-space:pre-wrap;margin-top:4px">${
           F.esc(preview(clip))}</div>
@@ -71,6 +81,11 @@
         <div class="actions">
           ${link ? `<a class="btn small" href="${F.esc(link)}"
             target="_blank" rel="noreferrer">打开链接</a>` : ""}
+          <button class="btn small" data-to-ddl="${F.esc(clip.id)}">${
+            convertedDdl ? "再次转 DDL" : "转为 DDL"}</button>
+          ${noteSpaces.length ? `<select data-note-for="${F.esc(clip.id)}"
+            style="min-width:150px">${noteOptions}</select>
+            <button class="btn small" data-to-note="${F.esc(clip.id)}">转为课程笔记</button>` : ""}
           <button class="btn ghost small" data-restore="${F.esc(clip.id)}"
             data-archived="${clip.archived ? 1 : 0}">${
               clip.archived ? "恢复" : "归档"}</button>
@@ -94,6 +109,12 @@
     box.querySelectorAll("[data-transfer]").forEach(btn=>{
       btn.onclick = ()=>transfer(panel, btn.dataset.transfer, btn);
     });
+    box.querySelectorAll("[data-to-ddl]").forEach(btn=>{
+      btn.onclick = ()=>toDdl(panel, btn.dataset.toDdl, btn);
+    });
+    box.querySelectorAll("[data-to-note]").forEach(btn=>{
+      btn.onclick = ()=>toNote(panel, btn.dataset.toNote, btn);
+    });
     box.querySelectorAll("[data-preview]").forEach(btn=>{
       btn.onclick = ()=>F.openMaterial({
         kind: "text", name: btn.dataset.name, url: btn.dataset.preview,
@@ -108,7 +129,8 @@
         F.api("/api/spaces"),
       ]);
       DATA.clips = clips.clips || [];
-      DATA.spaces = (spaces.spaces || []).filter(space=>
+      DATA.allSpaces = spaces.spaces || [];
+      DATA.spaces = DATA.allSpaces.filter(space=>
         space.category === "life" || space.category === "project");
       renderList(panel);
     }catch(err){
@@ -170,6 +192,38 @@
       const data = await F.api("/api/clips/save-to-space", {method: "POST",
         body: JSON.stringify({id: clipId, space: select.value})});
       F.toast(data.message || "已转存");
+      await load(panel);
+      if(F.refreshOverview) F.refreshOverview();
+    }catch(err){
+      F.toast(err.message);
+      if(btn) btn.disabled = false;
+    }
+  }
+
+  async function toDdl(panel, clipId, btn){
+    if(btn) btn.disabled = true;
+    try{
+      const data = await F.api("/api/clips/to-ddl", {method: "POST",
+        body: JSON.stringify({id: clipId})});
+      F.toast(data.message || "已转为待办");
+      await load(panel);
+      if(F.notifyDdlChanged) F.notifyDdlChanged("clips");
+      if(F.refreshOverview) F.refreshOverview();
+    }catch(err){
+      F.toast(err.message);
+      if(btn) btn.disabled = false;
+    }
+  }
+
+  async function toNote(panel, clipId, btn){
+    const item = btn.closest(".item");
+    const select = item ? item.querySelector("select[data-note-for]") : null;
+    if(!select || !select.value){ F.toast("请选择目标空间"); return; }
+    if(btn) btn.disabled = true;
+    try{
+      const data = await F.api("/api/clips/to-note", {method: "POST",
+        body: JSON.stringify({id: clipId, space: select.value})});
+      F.toast(data.message || "已转为课程笔记");
       await load(panel);
       if(F.refreshOverview) F.refreshOverview();
     }catch(err){
