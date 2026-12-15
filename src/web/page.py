@@ -584,9 +584,48 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   background:var(--soft);border-radius:8px;padding:9px 10px;max-height:260px;overflow:auto}
 .sync-entry{border-top:1px dashed var(--line);padding:7px 0}
 .sync-entry:first-child{border-top:0}
-.gsearch-result{border-top:1px dashed var(--line);padding:8px 2px}
+.gsearch-result{border-top:1px dashed var(--line);padding:9px 6px;border-radius:8px;cursor:pointer}
 .gsearch-result:first-child{border-top:0}
+.gsearch-result:hover,.gsearch-result.active{background:var(--soft)}
 .gsearch-group{margin:10px 0 4px}
+.gsearch-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gsearch-bar input{flex:1;min-width:200px}
+.gsearch-kbd{font-size:11px;color:var(--faint);white-space:nowrap}
+.gsearch-filters{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px}
+.gsearch-filter{border:1px solid var(--line);background:#fff;color:var(--muted);
+  border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;min-height:28px}
+.gsearch-filter.active{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.gsearch-filter .count{opacity:.75;margin-left:4px;font-size:11px}
+.gsearch-section-hd{display:flex;align-items:center;gap:6px;margin:12px 0 2px;
+  font-size:12px;font-weight:650;color:var(--muted)}
+.gsearch-result .title{font-weight:600;font-size:13px;display:flex;gap:6px;
+  align-items:center;flex-wrap:wrap}
+.gsearch-snippet{font-size:12px;color:var(--text);margin-top:3px;line-height:1.55}
+.gsearch-tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.gs-mark{background:#fde68a;color:inherit;padding:0 1px;border-radius:3px}
+.search-hit-flash{animation:gsFlash 2.4s ease;outline:2px solid var(--blue);
+  outline-offset:2px;border-radius:10px}
+@keyframes gsFlash{0%{background:#fef3c7}35%{background:#dbeafe}100%{background:transparent}}
+#chat-tools{border-bottom:1px solid var(--line);padding:8px 12px;max-height:150px;
+  overflow:auto;background:#fbfcff}
+.chat-tools-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  font-size:11.5px;font-weight:650;color:var(--muted);margin-bottom:5px}
+.chat-tool-chips{display:flex;flex-wrap:wrap;gap:4px}
+.chat-tool-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);
+  background:#fff;border-radius:999px;padding:2px 8px;font-size:11px;color:var(--muted);
+  white-space:nowrap}
+.chat-tool-chip b{color:var(--text);font-weight:600}
+.chat-tool-chip.write{border-color:var(--amber-line);background:var(--amber-bg);
+  color:var(--amber)}
+#chat-quick-actions{padding:8px 12px;border-top:1px solid var(--line);background:#fbfcff}
+.chat-quick-hd{font-size:11.5px;font-weight:650;color:var(--muted);margin-bottom:5px;
+  display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.chat-quick-chips{display:flex;flex-wrap:wrap;gap:6px}
+.chat-quick-chip{border:1px solid rgba(37,99,235,.25);background:var(--blue-soft);
+  color:var(--blue);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;
+  cursor:pointer;min-height:30px}
+.chat-quick-chip:hover{background:#dbeafe}
+.chat-offline-note{font-size:11px;color:var(--muted);font-weight:400}
 
 /* ---------- 笔记页 / 两级热力图 ---------- */
 .notes-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px}
@@ -1658,7 +1697,9 @@ body.nt-fs-open{overflow:hidden}
 <aside id="chat-panel">
   <header><b>AI 助手</b><span class="spacer"></span>
     <button class="btn ghost small" id="chat-close">关闭</button></header>
+  <div id="chat-tools"></div>
   <div id="chat-log"></div>
+  <div id="chat-quick-actions"></div>
   <form id="chat-form">
     <textarea id="chat-input" placeholder="直接聊天、问答或 /help；多轮上下文自动保留"></textarea>
     <button class="btn primary" type="submit">发送</button>
@@ -1854,6 +1895,7 @@ let ONBOARDING_ACTIVE = false;
 let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
 let SEMESTER = {active: "", current: "", list: []};
 let HEALTH = null;
+let AI_STATUS = {llm_enabled: false, llm_mode: "", assistant_tools: []};
 let DDL_SUBMIT_ENABLED = false;
 let PARSE_TIMER = null;
 let AFFAIRS_VIEW = "list";
@@ -2336,61 +2378,225 @@ async function openPairingModal(){
 }
 $("#pairing-toggle").onclick = ()=>openPairingModal();
 
-/* ---------- 跨学期全局搜索 ---------- */
+/* ---------- 跨学期全域统一搜索 ---------- */
+const GSEARCH_FILTERS = [
+  ["all", "全部"], ["notes", "讲义砖块"], ["ddl", "DDL"],
+  ["info_feed", "信息流"], ["clips", "剪藏"], ["questions", "题库"],
+  ["habits", "习惯"]
+];
+function highlightQuery(text, query){
+  const source = String(text == null ? "" : text);
+  const needle = String(query || "").trim();
+  if(!needle) return esc(source);
+  const lower = source.toLowerCase();
+  const target = needle.toLowerCase();
+  let out = "", cursor = 0;
+  while(true){
+    const pos = lower.indexOf(target, cursor);
+    if(pos < 0){ out += esc(source.slice(cursor)); break; }
+    out += esc(source.slice(cursor, pos)) +
+      `<mark class="gs-mark">${esc(source.slice(pos, pos + target.length))}</mark>`;
+    cursor = pos + target.length;
+  }
+  return out;
+}
+function searchSourceBadgeTone(type){
+  return ({lecture:"blue", brick:"violet", material:"slate", ddl:"amber",
+    info_feed:"teal", clip:"slate", habit:"green", question:"violet"})[type] || "slate";
+}
+function collectSearchSections(data, filterId){
+  const sections = (data.sections || []).filter(section=>
+    filterId === "all" || section.category === filterId);
+  if((data.sections || []).length) return sections;
+  const byType = {};
+  (data.groups || []).forEach(group=>(group.items || []).forEach(item=>{
+    const type = item.source_type || item.type || "material";
+    if(!byType[type]){
+      byType[type] = {source_type:type, label:item.source_label || type,
+        category:item.category || "notes", items:[]};
+    }
+    byType[type].items.push(item);
+  }));
+  return Object.values(byType).filter(section=>
+    filterId === "all" || section.category === filterId);
+}
+function searchJumpSelectors(item){
+  const anchor = item.anchor || {};
+  const type = item.source_type || item.type || "";
+  if(type === "ddl") return `[data-ddl-id="${anchor.id != null ? anchor.id : item.id}"]`;
+  if(type === "info_feed") return `[data-item-id="${anchor.id || item.id}"]`;
+  if(type === "clip") return `[data-clip="${anchor.id || item.id}"]`;
+  if(type === "habit") return `[data-habit="${anchor.id || item.id}"]`;
+  if(type === "question") return `[data-qid="${anchor.question_id || item.id}"]`;
+  return "";
+}
+function flashSearchTarget(node){
+  if(!node) return false;
+  if(node.tagName === "DETAILS") node.open = true;
+  const details = node.closest("details");
+  if(details) details.open = true;
+  node.classList.add("search-hit-flash");
+  try{ node.scrollIntoView({block:"center", behavior:"smooth"}); }
+  catch(e){ node.scrollIntoView(); }
+  setTimeout(()=>node.classList.remove("search-hit-flash"), 2800);
+  return true;
+}
+function waitForSearchTarget(selector, tries){
+  const remaining = tries == null ? 24 : tries;
+  if(!selector) return;
+  const node = document.querySelector(selector);
+  if(node){ flashSearchTarget(node); return; }
+  if(remaining <= 0) return;
+  setTimeout(()=>waitForSearchTarget(selector, remaining - 1), 150);
+}
+async function navigateSearchResult(item, semesterId){
+  if(!item) return;
+  if(semesterId && semesterId !== SEMESTER.current){
+    try{ await switchSemester(semesterId); }catch(err){ toast(err.message); }
+  }
+  const anchor = item.anchor || {};
+  const type = item.source_type || item.type || "";
+  const tab = anchor.tab || ({lecture:"notes", brick:"board", question:"exam",
+    ddl:"affairs", info_feed:"info_feed", clip:"clips", habit:"habits"}[type] || "today");
+  closeModal();
+  if(type === "material"){
+    openMaterial({kind:anchor.kind || item.kind || "file",
+      url:anchor.url || item.url || "", name:item.title});
+    return;
+  }
+  if(type === "lecture" || type === "brick"){
+    if(anchor.course && anchor.stem){
+      if(hasTab("notes")) switchTab("notes");
+      openLecture(anchor.course + "|" + anchor.stem);
+    }else{
+      toast("该讲次暂无可预览的讲义");
+    }
+    return;
+  }
+  if(tab === "affairs") setAffairsView("list");
+  if(!hasTab(tab)){
+    toast("对应插件尚未启用，请先在插件中心启用后查看");
+    return;
+  }
+  switchTab(tab);
+  const selector = searchJumpSelectors(item);
+  if(selector) setTimeout(()=>waitForSearchTarget(selector), 120);
+  else toast("已跳转到「" + (item.source_label || tab) + "」");
+}
 function openGlobalSearch(){
   showModal("跨学期全局搜索", `
     <div class="parse-zone">
-      <input type="search" id="gsearch-input" placeholder="搜索讲次标题、知识砖或资料文件名">
-      <div id="gsearch-results"><div class="empty">输入关键词开始检索。</div></div>
+      <div class="gsearch-bar">
+        <input type="search" id="gsearch-input" placeholder="搜索讲次、知识砖、DDL、资讯、剪藏、题库…（Ctrl/⌘ + K）">
+        <span class="gsearch-kbd">↑↓ 选择 · Enter 打开 · Esc 关闭</span>
+      </div>
+      <div class="gsearch-filters" id="gsearch-filters"></div>
+      <div id="gsearch-results"><div class="empty">输入关键词开始全域检索。</div></div>
     </div>`);
   const input = $("#gsearch-input");
   const box = $("#gsearch-results");
-  let timer = null;
+  const filterBox = $("#gsearch-filters");
+  let timer = null, activeFilter = "all", lastData = null;
+  let flatRows = [], cursor = -1, requestSeq = 0;
+  const renderFilters = data=>{
+    const counts = {};
+    ((data && data.categories) || []).forEach(cat=>{ counts[cat.id] = cat.count || 0; });
+    const defs = GSEARCH_FILTERS.filter(([id])=>id !== "habits" || counts.habits > 0);
+    filterBox.innerHTML = defs.map(([id, label])=>`
+      <button type="button" class="gsearch-filter ${id === activeFilter ? "active" : ""}"
+        data-gfilter="${id}">${esc(label)}<span class="count">${Number(counts[id] || 0)}</span></button>`).join("");
+    filterBox.querySelectorAll("[data-gfilter]").forEach(btn=>{
+      btn.onclick = ()=>{ activeFilter = btn.dataset.gfilter; cursor = -1; renderResults(); };
+    });
+  };
+  const renderResults = ()=>{
+    if(!lastData) return;
+    renderFilters(lastData);
+    const q = input.value.trim();
+    const sections = collectSearchSections(lastData, activeFilter);
+    flatRows = [];
+    if(!sections.length){
+      box.innerHTML = `<div class="empty">${activeFilter === "all"
+        ? "没有匹配结果。" : "当前分类下没有匹配结果，可切换到「全部」查看。"}</div>`;
+      return;
+    }
+    box.innerHTML = sections.map(section=>`
+      <div class="gsearch-section-hd">
+        ${badge(searchSourceBadgeTone(section.source_type), section.label || section.source_type)}
+        <span class="hint">${(section.items || []).length} 条</span>
+      </div>
+      ${(section.items || []).map(item=>{
+        const idx = flatRows.length;
+        flatRows.push(item);
+        const tags = (item.tags || []).filter(Boolean).slice(0, 4);
+        return `<div class="gsearch-result" data-gsidx="${idx}">
+          <div class="title">${highlightQuery(item.title, q)}
+            ${badge(searchSourceBadgeTone(item.source_type), item.source_label || item.source_type)}
+            ${item.course_name ? badge("slate", item.course_name) : ""}</div>
+          ${item.snippet ? `<div class="gsearch-snippet">${highlightQuery(item.snippet, q)}</div>` : ""}
+          <div class="meta">${esc(item.meta || "")}</div>
+          ${tags.length ? `<div class="gsearch-tags">${tags.map(tag=>badge("slate", "#" + tag)).join("")}</div>` : ""}
+        </div>`;
+      }).join("")}`).join("");
+    const nodes = Array.from(box.querySelectorAll(".gsearch-result"));
+    const paintCursor = ()=>{
+      nodes.forEach((node, idx)=>node.classList.toggle("active", idx === cursor));
+      if(cursor >= 0 && nodes[cursor]) nodes[cursor].scrollIntoView({block:"nearest"});
+    };
+    const openRow = idx=>{
+      const item = flatRows[idx];
+      if(!item) return;
+      navigateSearchResult(item, item.semester_id || "");
+    };
+    nodes.forEach((node, idx)=>{
+      node.onmouseenter = ()=>{ cursor = idx; paintCursor(); };
+      node.onclick = ()=>openRow(Number(node.dataset.gsidx));
+    });
+    input.onkeydown = event=>{
+      if(!flatRows.length) return;
+      if(event.key === "ArrowDown"){
+        event.preventDefault();
+        cursor = Math.min(flatRows.length - 1, cursor + 1); paintCursor();
+      }else if(event.key === "ArrowUp"){
+        event.preventDefault();
+        cursor = Math.max(0, cursor - 1); paintCursor();
+      }else if(event.key === "Enter"){
+        event.preventDefault();
+        openRow(cursor >= 0 ? cursor : 0);
+      }
+    };
+  };
   input.oninput = ()=>{
     clearTimeout(timer);
     const q = input.value.trim();
-    if(!q){ box.innerHTML = `<div class="empty">输入关键词开始检索。</div>`; return; }
+    if(!q){
+      lastData = null; flatRows = []; filterBox.innerHTML = "";
+      box.innerHTML = `<div class="empty">输入关键词开始全域检索。</div>`;
+      return;
+    }
     timer = setTimeout(async ()=>{
+      const seq = ++requestSeq;
       try{
-        const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
-        if(!(data.groups||[]).length){
-          box.innerHTML = `<div class="empty">没有匹配结果。</div>`; return;
-        }
-        box.innerHTML = (data.groups||[]).map(group=>`
-          <div class="gsearch-group">${badge(group.active?"green":"slate",
-            group.display_name)} <span class="hint">${group.items.length} 条</span></div>
-          ${group.items.map(item=>`
-            <div class="gsearch-result" data-gsem="${esc(group.semester_id)}">
-              <div class="title">${esc(item.title)} ${badge("slate",item.course_name)}
-                ${badge("blue",item.type==="lecture"?"讲次":item.type==="brick"?"知识砖":"资料")}</div>
-              <div class="meta">${esc(item.meta||"")}</div>
-            </div>`).join("")}`).join("");
-        const nodes = box.querySelectorAll(".gsearch-result");
-        let cursor = 0;
-        (data.groups||[]).forEach(group=>{
-          group.items.forEach(item=>{
-            const node = nodes[cursor++];
-            if(!node) return;
-            node.onclick = async ()=>{
-              if(group.semester_id !== SEMESTER.current){
-                await switchSemester(group.semester_id);
-              }
-              closeModal();
-              if(item.type === "material"){
-                openMaterial({kind:item.kind||"file", url:item.url,
-                  name:item.title});
-              }else{
-                openLecture(item.course + "|" + (item.stem||""));
-              }
-            };
-          });
-        });
-      }catch(err){ box.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-    }, 260);
+        const data = await api(`/api/search?q=${encodeURIComponent(q)}&limit=80`);
+        if(seq !== requestSeq) return;
+        lastData = data; cursor = -1;
+        renderResults();
+      }catch(err){
+        if(seq !== requestSeq) return;
+        box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      }
+    }, 220);
   };
   setTimeout(()=>input.focus(), 30);
 }
 $("#global-search").onclick = openGlobalSearch;
+document.addEventListener("keydown", event=>{
+  if((event.ctrlKey || event.metaKey) &&
+     String(event.key || "").toLowerCase() === "k"){
+    event.preventDefault();
+    openGlobalSearch();
+  }
+});
 
 /* ---------- 智能解析（300 秒确认） ---------- */
 function closeParseTimer(){
@@ -4264,7 +4470,7 @@ function renderDdl(d, tone){
     </div>`).join("")}` : "";
   const link = d.link ? `<div class="actions"><a class="btn small" href="${esc(d.link)}"
     target="_blank" rel="noreferrer">打开来源链接</a></div>` : "";
-  return `<details class="ddl-card ${tone}">
+  return `<details class="ddl-card ${tone}" data-ddl-id="${esc(d.id)}">
     <summary>
       ${badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate",
         d.status==="completed"?"已完成":"待办")}
@@ -4980,9 +5186,172 @@ if(healthCard) healthCard.onclick = event=>{
   switchTab("affairs");
 };
 
-/* ---------- 聊天（复用 8766 多轮 Agent） ---------- */
+/* ---------- 聊天（复用 8766 多轮 Agent + 离线本地快捷指令） ---------- */
 const chatPanel = $("#chat-panel");
-$("#chat-toggle").onclick = ()=>chatPanel.classList.toggle("open");
+function pluginEnabled(pluginId){
+  return (PLUGIN_META.plugins || []).some(plugin=>
+    plugin.id === pluginId && plugin.enabled);
+}
+function appendAssistantNote(html){
+  const log = $("#chat-log");
+  if(!log) return null;
+  const div = document.createElement("div");
+  div.className = "bubble assistant";
+  div.innerHTML = html;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+function renderAssistantMeta(){
+  const toolsBox = $("#chat-tools");
+  const quickBox = $("#chat-quick-actions");
+  if(!toolsBox || !quickBox) return;
+  const tools = Array.isArray(AI_STATUS.assistant_tools)
+    ? AI_STATUS.assistant_tools : [];
+  toolsBox.innerHTML = `<div class="chat-tools-hd">本地工具能力目录
+      <span class="meta">${tools.length} 项 · 随已启用插件自动更新</span></div>
+    <div class="chat-tool-chips">${tools.length ? tools.map(tool=>`
+      <span class="chat-tool-chip ${tool.kind === "write" ? "write" : ""}"
+        title="${esc(tool.summary || "")}">
+        <b>${esc(tool.label || tool.id || "")}</b>
+        ${tool.usage && tool.usage !== tool.label ? `<span>${esc(tool.usage)}</span>` : ""}
+      </span>`).join("") : `<span class="meta">尚未读取到工具目录，可输入 /help 查看。</span>`}</div>`;
+  if(AI_STATUS.llm_enabled){
+    quickBox.style.display = "none";
+    quickBox.innerHTML = "";
+    return;
+  }
+  quickBox.style.display = "";
+  const chips = [
+    ["ddl_week", "查看本周到期 DDL"],
+    ["feed_unread", "汇总未读信息流"],
+    ["recall_10", "开启 10 题抽认卡速刷"],
+    ["goto_exam", "前往模拟考试"],
+  ];
+  quickBox.innerHTML = `<div class="chat-quick-hd">本地离线快捷指令
+      <span class="chat-offline-note">未配置外部 LLM · 点击即可本地执行</span></div>
+    <div class="chat-quick-chips">${chips.map(([id, label])=>`
+      <button type="button" class="chat-quick-chip" data-chat-quick="${id}">${esc(label)}</button>`).join("")}</div>`;
+  quickBox.querySelectorAll("[data-chat-quick]").forEach(btn=>{
+    btn.onclick = ()=>runAssistantQuickAction(btn.dataset.chatQuick, btn);
+  });
+}
+async function summarizeUnreadFeed(btn){
+  if(btn) btn.disabled = true;
+  try{
+    if(!pluginEnabled("info_feed")){
+      appendAssistantNote(`<div>资讯聚合插件尚未启用。</div>
+        <div class="bubble-actions"><button class="btn small" data-quick-open-plugins="1">打开插件中心</button></div>`);
+      const open = chatPanel.querySelector("[data-quick-open-plugins]");
+      if(open) open.onclick = ()=>openPluginCenter();
+      return;
+    }
+    const data = await api("/api/info_feed?filter=all&show_read=0&unread=1");
+    const items = data.items || [];
+    const unread = Number((data.counts || {}).unread || items.length);
+    const top = items.slice(0, 5);
+    const note = appendAssistantNote(
+      `<div><b>未读资讯汇总：${unread} 条</b></div>` +
+      (top.length ? `<ul style="margin:6px 0 0 16px;padding:0">${top.map(item=>`
+        <li style="margin:3px 0">${esc(item.title)}
+          <span class="meta">${esc(item.source_name || "")}${item.date ? " · " + esc(item.date) : ""}</span>
+        </li>`).join("")}</ul>`
+        : `<div class="meta">当前没有未读资讯。</div>`) +
+      `<div class="bubble-actions"><button class="btn small" data-quick-open-feed="1">打开资讯页</button></div>`);
+    if(note){
+      const open = note.querySelector("[data-quick-open-feed]");
+      if(open) open.onclick = (()=>switchTab("info_feed"));
+    }
+  }catch(err){
+    toast(err.message);
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+async function startFlashcardDrill(){
+  if(!pluginEnabled("study_pack")){
+    toast("请先在插件中心启用 Study Pack");
+    return;
+  }
+  try{
+    const data = await api("/api/recall");
+    const rows = [...(data.due || []), ...(data.upcoming || [])].slice(0, 10);
+    if(!rows.length){
+      appendAssistantNote(`<div>今天没有到期或待复习卡片。</div>
+        <div class="meta">可到「复习」页生成首刷队列。</div>`);
+      return;
+    }
+    let index = 0;
+    const showCard = ()=>{
+      const row = rows[index];
+      showModal(`10 题抽认卡速刷（${index + 1}/${rows.length}）`, `
+        <div class="meta">${esc(row.course_name || row.course || "")} · ${esc(row.kind_label || "知识砖")} · ${esc(row.status_label || "未评")}</div>
+        <div class="title" style="font-size:15px;font-weight:650;margin:5px 0 8px">${esc(row.title || row.brick_id || "知识砖")}</div>
+        <div class="md">${mdToHtml(String(row.body_md || "暂无正文摘要"))}</div>
+        <div class="actions" style="margin-top:12px;flex-wrap:wrap">
+          <button class="btn small" data-drill-rate="red" style="color:var(--red)">红 · 不会</button>
+          <button class="btn small" data-drill-rate="yellow" style="color:var(--amber)">黄 · 模糊</button>
+          <button class="btn small" data-drill-rate="green" style="color:var(--green)">绿 · 掌握</button>
+          <button class="btn ghost small" data-drill-next="1">${index + 1 >= rows.length ? "完成" : "跳过 →"}</button>
+        </div>`);
+      const modal = $("#modal");
+      const advance = ()=>{
+        index += 1;
+        if(index >= rows.length){
+          toast("10 题抽认卡速刷完成");
+          closeModal();
+          if(LAST_OVERVIEW) loadToday();
+        }else{
+          showCard();
+        }
+      };
+      modal.querySelectorAll("[data-drill-rate]").forEach(btn=>{
+        btn.onclick = async ()=>{
+          btn.disabled = true;
+          try{
+            await action("bricks.review", {course: row.course,
+              brick_id: row.brick_id, rating: btn.dataset.drillRate});
+          }catch(err){ toast(err.message); }
+          advance();
+        };
+      });
+      const skip = modal.querySelector("[data-drill-next]");
+      if(skip) skip.onclick = advance;
+    };
+    showCard();
+  }catch(err){
+    toast(err.message);
+  }
+}
+function runAssistantQuickAction(id, btn){
+  if(id === "ddl_week"){
+    sendChatMessage("/ddl list 7d");
+    return;
+  }
+  if(id === "feed_unread"){
+    summarizeUnreadFeed(btn);
+    return;
+  }
+  if(id === "recall_10"){
+    startFlashcardDrill();
+    return;
+  }
+  if(id === "goto_exam"){
+    if(hasTab("exam")){
+      chatPanel.classList.remove("open");
+      switchTab("exam");
+    }else{
+      toast("请先在插件中心启用 Study Pack 后前往模拟考试");
+    }
+  }
+}
+$("#chat-toggle").onclick = ()=>{
+  const open = chatPanel.classList.toggle("open");
+  if(open){
+    renderAssistantMeta();
+    checkService();
+  }
+};
 $("#chat-close").onclick = ()=>chatPanel.classList.remove("open");
 function appendChatConfirm(log, confirm){
   if(!confirm) return;
@@ -5589,6 +5958,12 @@ async function checkService(){
   try{
     const health = await api("/api/health");
     DDL_SUBMIT_ENABLED = Boolean(health.ddl_submit);
+    AI_STATUS = {
+      llm_enabled: Boolean(health.llm_enabled),
+      llm_mode: health.llm_mode || "",
+      assistant_tools: Array.isArray(health.assistant_tools) ? health.assistant_tools : []
+    };
+    renderAssistantMeta();
     $("#service-status").classList.remove("offline");
   }
   catch(err){ $("#service-status").classList.add("offline"); }

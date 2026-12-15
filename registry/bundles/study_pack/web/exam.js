@@ -62,7 +62,7 @@
           <span class="badge blue">题库</span>
           <span class="lec-title">题目索引（前 ${course.questions_list.length} 题）</span>
           </summary><div class="lec-body">
-          ${course.questions_list.map(question=>`<div class="item">
+          ${course.questions_list.map(question=>`<div class="item" data-qid="${esc(question.question_id)}">
             <div class="title">${mdInline(question.title)}</div>
             <div class="meta">${esc(question.question_id)} · ${esc(question.chapter || "")} ·
               难度 ${question.difficulty}

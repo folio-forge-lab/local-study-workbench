@@ -463,6 +463,8 @@ class WebHandler(BaseHTTPRequestHandler):
                         "tabs": 3 + len(registry.nav_tabs()),
                         "llm_enabled": bool(llm.get("enabled")),
                         "llm_mode": llm.get("mode") or "",
+                        "assistant_tools": data.assistant_tools(
+                            workspace, registry),
                         "local": self._is_local_request(),
                         "ddl_submit": data.submit_webhook_configured(
                             workspace.root),
@@ -491,7 +493,12 @@ class WebHandler(BaseHTTPRequestHandler):
         if path == "/api/search":
             workspace = Workspace.open(self.server.data_dir)
             q = (query.get("q") or [""])[0]
-            self._json(data.search_all(workspace, q))
+            limit_text = (query.get("limit") or [""])[0]
+            try:
+                limit = int(limit_text) if limit_text else 40
+            except ValueError:
+                limit = 40
+            self._json(data.search_all(workspace, q, limit=limit))
             return
         if path == "/api/v1/health":
             workspace = self._workspace()
