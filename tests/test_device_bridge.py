@@ -45,6 +45,31 @@ class DeviceBridgeUnitTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / "state").mkdir(parents=True)
+        # 测试隔离：本机仓库根目录可能有未入库的 .env（固定隧道配置），
+        # 单元测试只应读取本用例临时工作区内的 .env，避免环境串扰。
+        def isolated_dotenv(root, key):
+            try:
+                if Path(root).resolve() != self.root.resolve():
+                    return ""
+                candidate = self.root / ".env"
+                if not candidate.is_file():
+                    return ""
+                for line in candidate.read_text(
+                        encoding="utf-8-sig", errors="replace").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#") or \
+                            "=" not in stripped:
+                        continue
+                    name, value = stripped.split("=", 1)
+                    if name.strip() == key:
+                        return value.strip().strip('"').strip("'")
+            except OSError:
+                pass
+            return ""
+        dotenv_patch = patch.object(bridge, "_dotenv_value",
+                                    side_effect=isolated_dotenv)
+        dotenv_patch.start()
+        self.addCleanup(dotenv_patch.stop)
 
     def test_address_filtering_prioritizes_primary(self):
         rows = [

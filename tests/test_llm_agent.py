@@ -27,7 +27,7 @@ from src.common.llm import (  # noqa: E402
     load_llm_config,
     normalize_llm_config,
     save_llm_config,
-    test_llm,
+    test_llm as probe_llm,
 )
 from src.common.workspace import Workspace  # noqa: E402
 from src.gateway.agent import AgentSessionStore  # noqa: E402
@@ -138,7 +138,7 @@ class LLMConfigTests(unittest.TestCase):
                   "cli": {"command": [sys.executable, "-c",
                                       "print('CLI_OK')"],
                           "timeout": 20}}
-        result = test_llm(config)
+        result = probe_llm(config)
         self.assertTrue(result["ok"], result)
         self.assertIn("CLI_OK", result["reply"])
 
@@ -148,9 +148,9 @@ class LLMConfigTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         base = "http://localhost:%d/v1" % server.server_address[1]
-        result = test_llm({"enabled": True, "mode": "http",
-                           "http": {"base_url": base, "model": "demo",
-                                    "api_key": "k"}})
+        result = probe_llm({"enabled": True, "mode": "http",
+                            "http": {"base_url": base, "model": "demo",
+                                     "api_key": "k"}})
         self.assertTrue(result["ok"], result)
         self.assertIn("HTTP_OK", result["reply"])
         request = handler.requests[-1]
