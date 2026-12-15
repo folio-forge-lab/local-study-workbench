@@ -447,12 +447,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
         headers = self._cookie_header() if via_query else None
         if path in ("/mock", "/mock/"):
-            self.send_response(302)
-            self.send_header("Location", "/#exam")
-            for key, value in (headers or {}).items():
-                self.send_header(key, value)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            mock_boot = ("<script>try{if(!location.hash)"
+                         "location.hash='#exam';}catch(e){}</script>")
+            html = PAGE.replace("<head>", "<head>" + mock_boot, 1)
+            self._send(html.encode("utf-8"),
+                       content_type="text/html; charset=utf-8",
+                       extra_headers=headers)
             return
         if path in ("/", "/index.html"):
             self._send(PAGE.encode("utf-8"),

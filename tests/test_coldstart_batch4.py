@@ -270,22 +270,20 @@ class Batch4WebTests(unittest.TestCase):
         kinds = {row.get("kind") for row in note["clip"]["saved_to"]}
         self.assertTrue({"ddl", "note"} <= kinds)
 
-    def test_mock_route_redirects_to_exam_hash(self) -> None:
+    def test_mock_route_renders_exam_view(self) -> None:
         conn = http.client.HTTPConnection(LOOPBACK, self.port, timeout=10)
         try:
             conn.request("GET", "/mock")
             resp = conn.getresponse()
-            self.assertEqual(resp.status, 302)
-            self.assertEqual(resp.getheader("Location"), "/#exam")
-            resp.read()
-        finally:
-            conn.close()
-        # 跟随重定向后是正常的控制台页面
-        with urllib.request.urlopen(self.base + "/mock", timeout=10) as resp:
             self.assertEqual(resp.status, 200)
             html = resp.read().decode("utf-8")
+        finally:
+            conn.close()
+        self.assertIn("location.hash='#exam'", html)
         self.assertIn('id="tab-today"', html)
         self.assertIn('id="exam-list"', html)
+        with urllib.request.urlopen(self.base + "/mock", timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
 
 
 class DemoSwitchTests(unittest.TestCase):
