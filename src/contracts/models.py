@@ -54,6 +54,29 @@ def _float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _seconds(value: Any) -> float | None:
+    """可选时间戳秒数：数字或 mm:ss / hh:mm:ss 文本，非法值回退 None。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return max(0.0, float(value))
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    parts = text.split(":")
+    if len(parts) not in (2, 3) or not all(part.strip().isdigit()
+                                          for part in parts):
+        return None
+    nums = [int(part) for part in parts]
+    if len(nums) == 2:
+        return float(nums[0] * 60 + nums[1])
+    return float(nums[0] * 3600 + nums[1] * 60 + nums[2])
+
+
 def _bool(value: Any, default: bool = False) -> bool:
     if value is None:
         return default
@@ -256,6 +279,8 @@ class SessionIndexEntry:
     section: str = ""
     domain: str = ""
     media_kind: str = ""
+    media_path: str = ""
+    duration_sec: float | None = None
     notes_prefix: str = ""
     manifest_path: str = ""
     notes_markdown: str = ""
@@ -281,6 +306,8 @@ class SessionIndexEntry:
             section=_text(src.get("section")).strip(),
             domain=_text(src.get("domain")).strip(),
             media_kind=_text(src.get("media_kind")).strip(),
+            media_path=_text(src.get("media_path")).strip(),
+            duration_sec=_seconds(src.get("duration_sec")),
             notes_prefix=_text(src.get("notes_prefix")).strip(),
             manifest_path=_text(src.get("manifest_path")).strip(),
             notes_markdown=_text(src.get("notes_markdown")).strip(),
@@ -314,6 +341,8 @@ class SessionIndexEntry:
             "section": self.section,
             "domain": self.domain,
             "media_kind": self.media_kind,
+            "media_path": self.media_path,
+            "duration_sec": self.duration_sec,
             "notes_prefix": self.notes_prefix,
             "manifest_path": self.manifest_path,
             "notes_markdown": self.notes_markdown,
@@ -338,15 +367,25 @@ class VideoRef:
     original_sha256: str = ""
     course: str = ""
     course_id: str = ""
+    start_sec: float | None = None
+    end_sec: float | None = None
+    media_path: str = ""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "VideoRef":
         src = _dict(data)
+        start = _seconds(src.get("start_sec"))
+        end = _seconds(src.get("end_sec"))
+        if start is not None and end is not None and end < start:
+            end = None
         return cls(
             original_name=_text(src.get("original_name")),
             original_sha256=_text(src.get("original_sha256")),
             course=_text(src.get("course")),
             course_id=_text(src.get("course_id")),
+            start_sec=start,
+            end_sec=end,
+            media_path=_text(src.get("media_path")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -355,6 +394,9 @@ class VideoRef:
             "original_sha256": self.original_sha256,
             "course": self.course,
             "course_id": self.course_id,
+            "start_sec": self.start_sec,
+            "end_sec": self.end_sec,
+            "media_path": self.media_path,
         }
 
 

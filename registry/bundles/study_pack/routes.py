@@ -100,6 +100,12 @@ def post_notes_pin(workspace: Workspace,
     return notes.toggle_pin(workspace, payload or {})
 
 
+def post_notes_make_brick(workspace: Workspace,
+                          payload: dict[str, Any] | None = None,
+                          query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return notes.create_quick_brick(workspace, payload or {})
+
+
 def post_ingest_wrong_image(workspace: Workspace,
                             payload: dict[str, Any] | None = None,
                             query: dict[str, Any] | None = None

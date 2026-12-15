@@ -128,6 +128,7 @@ get_notes = routes.get_notes
 get_notes_search = routes.get_notes_search
 get_compendiums = routes.get_compendiums
 post_notes_pin = routes.post_notes_pin
+post_notes_make_brick = routes.post_notes_make_brick
 post_ingest_wrong_image = routes.post_ingest_wrong_image
 post_compendium_upload = routes.post_compendium_upload
 post_compendium_bind = routes.post_compendium_bind

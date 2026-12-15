@@ -752,10 +752,29 @@
     });
   }
 
-  async function loadLectureMarkdown(slug, stem){
+  const LECTURE_PAYLOADS = {};
+  async function loadLecturePayload(slug, stem, options){
+    const key = slug + "|" + stem;
+    if(!(options && options.refresh) && LECTURE_PAYLOADS[key]) return LECTURE_PAYLOADS[key];
     const data = await F.api(
       `/api/lecture?course=${encodeURIComponent(slug)}&stem=${encodeURIComponent(stem)}`);
-    return String(data.markdown || "");
+    const payload = {
+      markdown: String(data.markdown || ""),
+      media: data.media && typeof data.media === "object" ? data.media : null,
+      sections: Array.isArray(data.sections) ? data.sections : [],
+      duration_sec: data.duration_sec == null ? null : Number(data.duration_sec),
+      media_path: String(data.media_path || ""),
+      title: String(data.title || ""),
+      date: String(data.date || ""),
+      course: String(data.course || slug),
+      stem: stem,
+    };
+    LECTURE_PAYLOADS[key] = payload;
+    return payload;
+  }
+  async function loadLectureMarkdown(slug, stem){
+    const payload = await loadLecturePayload(slug, stem);
+    return String(payload.markdown || "");
   }
 
   /* 文首采集元信息（主讲 / 时间 / 回放来源等）自动折叠为单行摘要。 */
@@ -811,26 +830,483 @@
       body: lines.slice(cursor).join("\n")};
   }
 
-  function renderLectureMarkdown(container, source){
+  /* ---------- 音视频-笔记联动：时间戳、大纲、划词工具条 ---------- */
+  const TIME_PATTERN = "(\\d{1,2}):([0-5]\\d)(?::([0-5]\\d))?";
+  const TIME_RANGE_SOURCE = TIME_PATTERN + "\\s*[-–—~至]\\s*" + TIME_PATTERN;
+  function parseClockSeconds(value){
+    const text = String(value == null ? "" : value).trim();
+    if(!text) return null;
+    if(/^\d+(?:\.\d+)?$/.test(text)) return Math.max(0, Number(text));
+    const parts = text.split(":");
+    if(parts.length < 2 || parts.length > 3) return null;
+    const nums = parts.map(part=>Number(part));
+    if(nums.some(num=>!isFinite(num) || num < 0)) return null;
+    if(nums.length === 2) return nums[0] * 60 + nums[1];
+    return nums[0] * 3600 + nums[1] * 60 + nums[2];
+  }
+  function fmtClock(seconds){
+    if(seconds == null || !isFinite(Number(seconds))) return "";
+    const total = Math.max(0, Math.round(Number(seconds)));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const mm = String(m).padStart(2, "0");
+    const ss = String(s).padStart(2, "0");
+    return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+  function parseTimeRange(text){
+    const body = String(text || "");
+    const range = new RegExp(TIME_RANGE_SOURCE).exec(body);
+    if(range){
+      const start = parseClockSeconds(
+        `${range[1]}:${range[2]}${range[3] ? ":" + range[3] : ""}`);
+      const end = parseClockSeconds(
+        `${range[4]}:${range[5]}${range[6] ? ":" + range[6] : ""}`);
+      return {start, end: end != null && start != null && end >= start ? end : null};
+    }
+    const single = new RegExp(TIME_PATTERN).exec(body);
+    if(single) return {start: parseClockSeconds(single[0]), end: null};
+    return {start: null, end: null};
+  }
+  function stripTimeMarkers(text){
+    let body = String(text || "");
+    body = body.replace(new RegExp(TIME_RANGE_SOURCE, "g"), " ");
+    body = body.replace(new RegExp(TIME_PATTERN, "g"), " ");
+    body = body.replace(/[\[\(（【]\s*[-–—~至]?\s*[\]\)）】]/g, " ");
+    return body.replace(/\s{2,}/g, " ")
+      .replace(/^[\s\-–—|·:：]+|[\s\-–—|·:：]+$/g, "").trim();
+  }
+  function extractMediaRef(meta, markdown){
+    const text = String(meta || "") + "\n" + String(markdown || "");
+    const match = /[\w\u4e00-\u9fff.\-（）()\[\] ]+\.(?:mp4|webm|mkv|mov|m4v|mp3|wav|m4a|ogg|flac|aac)\b/i.exec(text);
+    if(!match) return null;
+    const name = match[0].trim().split(/[\\/]/).pop();
+    if(!name) return null;
+    const suffix = (name.split(".").pop() || "").toLowerCase();
+    const kind = ["mp4", "webm", "mkv", "mov", "m4v"].indexOf(suffix) >= 0
+      ? "video" : "audio";
+    return {name, kind};
+  }
+  function buildSectionsFromMarkdown(markdown){
+    const sections = [];
+    const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    lines.forEach(line=>{
+      const trimmed = line.trim();
+      if(trimmed.startsWith("```")){ inFence = !inFence; return; }
+      if(inFence) return;
+      const heading = /^(#{2,4})\s+(.+?)\s*#*\s*$/.exec(trimmed);
+      if(!heading) return;
+      const raw = heading[2].trim();
+      const range = parseTimeRange(raw);
+      const clean = stripTimeMarkers(raw) || raw;
+      sections.push({index: sections.length, level: heading[1].length,
+        title: clean, raw_title: raw, start_sec: range.start, end_sec: range.end});
+    });
+    sections.forEach((section, index)=>{
+      if(section.start_sec != null && section.end_sec == null){
+        for(let i = index + 1; i < sections.length; i++){
+          if(sections[i].start_sec != null && sections[i].start_sec > section.start_sec){
+            section.end_sec = sections[i].start_sec;
+            break;
+          }
+        }
+      }
+    });
+    return sections;
+  }
+  function normalizeSections(payload, markdown){
+    const source = payload && Array.isArray(payload.sections) && payload.sections.length
+      ? payload.sections : buildSectionsFromMarkdown(markdown);
+    return source.map((section, index)=>{
+      const start = section.start_sec == null || section.start_sec === ""
+        ? null : Number(section.start_sec);
+      const end = section.end_sec == null || section.end_sec === ""
+        ? null : Number(section.end_sec);
+      return {
+        index: index,
+        level: Number(section.level || 2),
+        title: String(section.title || section.raw_title || ("小节 " + (index + 1))),
+        raw_title: String(section.raw_title || section.title || ""),
+        start_sec: isFinite(start) ? start : null,
+        end_sec: isFinite(end) ? end : null,
+        time_label: section.time_label || fmtClock(start),
+      };
+    });
+  }
+  function mediaInfoFor(payload, parts, source){
+    if(payload && payload.media && typeof payload.media === "object"){
+      const media = payload.media;
+      return {
+        kind: media.kind === "audio" ? "audio" : "video",
+        name: String(media.name || ""),
+        url: String(media.url || ""),
+        available: Boolean(media.available && media.url),
+        duration: payload.duration_sec != null ? Number(payload.duration_sec)
+          : (media.duration_sec != null ? Number(media.duration_sec) : null),
+        media_path: String(payload.media_path || media.media_path || ""),
+      };
+    }
+    const fallback = extractMediaRef(parts.meta, source);
+    if(!fallback) return null;
+    return {kind: fallback.kind, name: fallback.name, url: "",
+      available: false, duration: null, media_path: ""};
+  }
+  let selToolbarEl = null;
+  let selSelection = null;
+  function hideSelectionToolbar(clear){
+    if(selToolbarEl) selToolbarEl.classList.remove("show");
+    if(clear) selSelection = null;
+  }
+  function ensureSelectionToolbar(){
+    if(selToolbarEl && document.body.contains(selToolbarEl)) return selToolbarEl;
+    selToolbarEl = document.createElement("div");
+    selToolbarEl.id = "nt-sel-toolbar";
+    selToolbarEl.setAttribute("role", "toolbar");
+    selToolbarEl.setAttribute("aria-label", "划词操作");
+    selToolbarEl.innerHTML = `
+      <span class="nt-sel-meta" data-sel-meta></span>
+      <button type="button" data-sel-action="ask">带上下文追问</button>
+      <button type="button" data-sel-action="card">一键制卡</button>
+      <button type="button" data-sel-action="queue">加入复习队列</button>`;
+    document.body.appendChild(selToolbarEl);
+    selToolbarEl.addEventListener("mousedown", ev=>ev.preventDefault());
+    selToolbarEl.addEventListener("click", ev=>{
+      const btn = ev.target.closest("[data-sel-action]");
+      if(!btn || !selSelection) return;
+      const action = btn.dataset.selAction;
+      const current = selSelection;
+      if(action === "ask") askSelection(current);
+      else createBrickFromSelection(current, action === "queue");
+      hideSelectionToolbar(true);
+    });
+    return selToolbarEl;
+  }
+  function askSelection(sel){
+    const clock = sel.start_sec != null ? fmtClock(sel.start_sec) : "";
+    const quote = sel.text.replace(/\n/g, "\n> ");
+    const prompt = [
+      `请结合这段讲义片段帮我讲解/追问（《${sel.title || "讲义"}》${clock ? " 约 " + clock : ""}${sel.section ? " · " + sel.section : ""}）：`,
+      "",
+      `> ${quote}`,
+      "",
+      "请先概括核心意思，再补充易错点和推导思路。",
+    ].join("\n");
+    if(F.askAssistant){
+      F.askAssistant(prompt);
+      F.toast("已把选中段落与时间点填入 AI 助手");
+    }else{
+      F.toast("AI 助手不可用，请手动打开助手面板");
+    }
+  }
+  async function createBrickFromSelection(sel, queue){
+    if(!sel || !sel.text) return;
+    if(!F.hasTab || !F.hasTab("board")){
+      F.toast("请先在插件中心启用 Study Pack 后再制卡");
+      return;
+    }
+    const flat = sel.text.replace(/\s+/g, " ").trim();
+    const title = flat.slice(0, 40) + (flat.length > 40 ? "…" : "");
+    try{
+      const data = await F.api("/api/notes/make-brick", {
+        method: "POST",
+        body: JSON.stringify({
+          course: sel.slug, stem: sel.stem, text: sel.text, title: title,
+          section: sel.section || "随手制卡",
+          start_sec: sel.start_sec, end_sec: sel.end_sec,
+          media_name: (sel.media && sel.media.name) || "",
+          media_path: (sel.media && sel.media.media_path) || "",
+          queue: Boolean(queue),
+        }),
+      });
+      F.toast(data.message || (queue ? "已制卡并加入复习队列" : "已制卡"));
+      if(F.refreshOverview){ try{ F.refreshOverview(); }catch(e){} }
+    }catch(err){ F.toast(err.message); }
+  }
+  function sectionAtNode(container, sections, node){
+    const headings = Array.from(
+      container.querySelectorAll(".nt-md-body h2[data-sec-index], .nt-md-body h3[data-sec-index], .nt-md-body h4[data-sec-index]"));
+    let active = -1;
+    headings.forEach(heading=>{
+      if(heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING){
+        const idx = Number(heading.dataset.secIndex);
+        if(isFinite(idx)) active = Math.max(active, idx);
+      }
+    });
+    return active >= 0 ? sections[active] || null : null;
+  }
+  function bindSelectionTools(container, context){
+    hideSelectionToolbar(true);
+    container._ntSelHandler = ()=>{
+      const selection = window.getSelection ? window.getSelection() : null;
+      if(!selection || selection.isCollapsed || !selection.rangeCount){
+        hideSelectionToolbar(false);
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      const bodyBox = container.querySelector(".nt-md-body") || container;
+      if(!bodyBox.contains(range.commonAncestorContainer)){
+        hideSelectionToolbar(false);
+        return;
+      }
+      const text = String(selection.toString() || "").trim();
+      if(!text){
+        hideSelectionToolbar(false);
+        return;
+      }
+      const sections = context.sections || [];
+      const section = sectionAtNode(container, sections, range.startContainer);
+      let startSec = section && section.start_sec != null ? section.start_sec : null;
+      if(startSec == null){
+        bodyBox.querySelectorAll(".nt-ts").forEach(badge=>{
+          if(badge.compareDocumentPosition(range.startContainer) &
+             Node.DOCUMENT_POSITION_FOLLOWING){
+            const value = Number(badge.dataset.ts);
+            if(isFinite(value)) startSec = value;
+          }
+        });
+      }
+      const rects = range.getClientRects();
+      const rect = rects && rects.length ? rects[rects.length - 1]
+        : range.getBoundingClientRect();
+      selSelection = {
+        text: text.slice(0, 2000), container: container, context: context,
+        start_sec: startSec,
+        end_sec: section && section.end_sec != null ? section.end_sec : null,
+        section: section ? section.title : "",
+        title: context.title || "", slug: context.slug || "",
+        stem: context.stem || "", media: context.media || null,
+      };
+      const bar = ensureSelectionToolbar();
+      const meta = bar.querySelector("[data-sel-meta]");
+      if(meta){
+        meta.textContent = (context.title || "讲义") +
+          (startSec != null ? " · " + fmtClock(startSec) : "");
+      }
+      bar.classList.add("show");
+      const barWidth = bar.offsetWidth || 300;
+      const left = Math.min(Math.max(8, rect.left + rect.width / 2 - barWidth / 2),
+        Math.max(8, window.innerWidth - barWidth - 8));
+      bar.style.left = left + "px";
+      bar.style.top = Math.max(8, rect.top - 44) + "px";
+    };
+    container.addEventListener("mouseup", ()=>setTimeout(container._ntSelHandler, 10));
+    container.addEventListener("keyup", ()=>setTimeout(container._ntSelHandler, 10));
+  }
+  function decorateLectureBody(container, sections){
+    const bodyBox = container.querySelector(".nt-md-body");
+    if(!bodyBox) return;
+    const headingNodes = Array.from(bodyBox.querySelectorAll("h2, h3, h4"));
+    sections.forEach((sec, idx)=>{
+      const node = headingNodes[idx];
+      if(!node) return;
+      node.id = "nt-sec-" + idx;
+      node.dataset.secIndex = String(idx);
+      node.innerHTML = "";
+      const label = document.createElement("span");
+      label.textContent = sec.title;
+      node.appendChild(label);
+      if(sec.start_sec != null){
+        node.appendChild(document.createTextNode(" "));
+        const badge = document.createElement("button");
+        badge.type = "button";
+        badge.className = "nt-ts";
+        badge.dataset.ts = String(sec.start_sec);
+        if(sec.end_sec != null) badge.dataset.tsEnd = String(sec.end_sec);
+        badge.textContent = fmtClock(sec.start_sec) +
+          (sec.end_sec != null ? "–" + fmtClock(sec.end_sec) : "");
+        node.appendChild(badge);
+      }
+    });
+    const walker = document.createTreeWalker(bodyBox, NodeFilter.SHOW_TEXT, null);
+    const textNodes = [];
+    while(walker.nextNode()) textNodes.push(walker.currentNode);
+    const bracketTest = /\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]/;
+    const bracketRe = new RegExp(bracketTest.source, "g");
+    textNodes.forEach(node=>{
+      const text = node.nodeValue || "";
+      if(!bracketTest.test(text)) return;
+      bracketRe.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0, match;
+      while((match = bracketRe.exec(text))){
+        if(match.index > last){
+          frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+        }
+        const start = parseClockSeconds(match[1]);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "nt-ts";
+        btn.dataset.ts = String(start == null ? 0 : start);
+        if(match[2] != null){
+          const end = parseClockSeconds(match[2]);
+          if(end != null) btn.dataset.tsEnd = String(end);
+        }
+        btn.textContent = match[0].slice(1, -1);
+        frag.appendChild(btn);
+        last = bracketRe.lastIndex;
+      }
+      if(last < text.length){
+        frag.appendChild(document.createTextNode(text.slice(last)));
+      }
+      if(node.parentNode) node.parentNode.replaceChild(frag, node);
+    });
+  }
+  function bindMediaAndToc(container, sections, media, context){
+    const player = container.querySelector(".nt-media-player");
+    const tocItems = Array.from(container.querySelectorAll(".nt-toc-item"));
+    const headingNodes = Array.from(
+      container.querySelectorAll(".nt-md-body h2[data-sec-index], .nt-md-body h3[data-sec-index], .nt-md-body h4[data-sec-index]"));
+    const setActive = idx=>{
+      tocItems.forEach((item, i)=>item.classList.toggle("active", i === idx));
+      headingNodes.forEach(node=>{
+        node.classList.toggle("nt-sec-active",
+          node.dataset.secIndex !== "" && Number(node.dataset.secIndex) === idx);
+      });
+    };
+    const seekTo = (seconds, options)=>{
+      const target = Number(seconds);
+      if(!isFinite(target)) return;
+      options = options || {};
+      if(player){
+        try{
+          player.currentTime = Math.max(0, target);
+          const promise = player.play();
+          if(promise && typeof promise.catch === "function") promise.catch(()=>{});
+        }catch(err){ /* 自动播放受限时停在目标秒数 */ }
+        const panel = container.querySelector("#nt-media-panel");
+        if(panel) panel.open = true;
+      }
+      let activeIdx = options.tocIndex != null ? Number(options.tocIndex) : -1;
+      if(activeIdx < 0){
+        sections.forEach((sec, i)=>{
+          if(sec.start_sec != null && sec.start_sec <= target + 0.01) activeIdx = i;
+        });
+      }
+      setActive(activeIdx);
+      const heading = activeIdx >= 0 ? headingNodes.find(
+        node=>Number(node.dataset.secIndex) === activeIdx) : null;
+      if(heading && options.scrollHeading){
+        try{ heading.scrollIntoView({block:"center", behavior:"smooth"}); }
+        catch(e){ heading.scrollIntoView(); }
+      }
+    };
+    container.addEventListener("click", event=>{
+      if(!event.target.closest) return;
+      const badge = event.target.closest(".nt-ts");
+      if(badge && container.contains(badge)){
+        event.preventDefault();
+        const secNode = badge.closest("[data-sec-index]");
+        const tocIndex = secNode ? Number(secNode.dataset.secIndex) : null;
+        seekTo(badge.dataset.ts, {tocIndex: tocIndex});
+        return;
+      }
+      const tocBtn = event.target.closest(".nt-toc-item");
+      if(tocBtn && container.contains(tocBtn)){
+        event.preventDefault();
+        const idx = Number(tocBtn.dataset.tocIndex);
+        const sec = sections[idx];
+        if(sec && sec.start_sec != null){
+          seekTo(sec.start_sec, {tocIndex: idx});
+        }else{
+          setActive(idx);
+        }
+        const heading = headingNodes.find(
+          node=>Number(node.dataset.secIndex) === idx);
+        if(heading){
+          try{ heading.scrollIntoView({block:"center", behavior:"smooth"}); }
+          catch(e){ heading.scrollIntoView(); }
+        }
+      }
+    });
+    if(player){
+      const follow = ()=>{
+        const current = Number(player.currentTime || 0);
+        let activeIdx = -1;
+        sections.forEach((sec, i)=>{
+          if(sec.start_sec == null) return;
+          const end = sec.end_sec == null ? Infinity : sec.end_sec;
+          if(current + 0.05 >= sec.start_sec && current < end){
+            activeIdx = i;
+          }else if(current >= sec.start_sec){
+            activeIdx = Math.max(activeIdx, i);
+          }
+        });
+        if(activeIdx >= 0) setActive(activeIdx);
+      };
+      player.addEventListener("timeupdate", follow);
+      player.addEventListener("seeked", follow);
+    }
+    bindSelectionTools(container, context);
+  }
+  function renderLectureMarkdown(container, source, payload){
+    hideSelectionToolbar(true);
     const parts = splitLectureMarkdown(source);
+    const sections = normalizeSections(payload, parts.body);
+    const media = mediaInfoFor(payload, parts, source);
+    const hasMedia = Boolean(media);
+    const hasToc = sections.length > 0;
+    const context = {
+      slug: (payload && payload.slug) || (currentLecture ? currentLecture.course.slug : ""),
+      stem: (payload && payload.stem) || (currentLecture ? currentLecture.lecture.stem : ""),
+      title: (payload && payload.title) || (currentLecture ? currentLecture.lecture.title : ""),
+      media: media, sections: sections,
+    };
+    context.title = context.title || "讲义";
     const pieces = [];
+    if(hasToc){
+      pieces.push(`<aside class="nt-toc-col" id="nt-toc">
+        <div class="nt-toc-title"><span>章节大纲</span><span class="meta">${sections.length} 节</span></div>
+        <div class="nt-toc-list">${sections.map((sec, idx)=>`
+          <button type="button" class="nt-toc-item" data-toc-index="${idx}"
+            data-start="${sec.start_sec == null ? "" : sec.start_sec}">
+            <span class="nt-toc-time">${esc(sec.time_label || "·")}</span>
+            <span class="nt-toc-label" title="${esc(sec.title)}">${esc(sec.title)}</span>
+          </button>`).join("")}</div>
+      </aside>`);
+    }
+    if(hasMedia){
+      const srcTag = media.kind === "audio" ? "audio" : "video";
+      pieces.push(`<section class="nt-media-col" id="nt-media-col">
+        <details class="nt-media-panel" id="nt-media-panel" open>
+          <summary><span>${media.available ? "内嵌播放器" : "回放来源"}</span>
+            <span class="meta" style="font-weight:500">${esc(media.name || "")}${
+              media.duration != null && isFinite(media.duration)
+                ? " · " + esc(fmtClock(media.duration)) : ""}</span></summary>
+          ${media.available ? `<${srcTag} class="nt-media-player" id="nt-media-player"
+            controls preload="metadata" playsinline src="${esc(media.url)}"></${srcTag}>` : ""}
+          ${media.available && media.url ? `<div class="nt-media-actions">
+            <a class="btn ghost small" href="${esc(media.url)}" target="_blank"
+              rel="noreferrer">新窗口打开</a></div>` : ""}
+          <div class="nt-media-fallback">${media.available
+            ? "点击正文中的时间戳徽章或章节大纲可跳转播放；播放时大纲与当前小节会跟随高亮。"
+            : `未找到本地音视频文件「${esc(media.name || "回放来源")}」；将其放入对应资料或来源目录后即可内嵌播放，时间戳仍可定位大纲。`}</div>
+        </details>
+      </section>`);
+    }
+    const notePieces = [];
     if(parts.head){
-      pieces.push(`<div class="md nt-md-head">${F.mdToHtml(parts.head)}</div>`);
+      notePieces.push(`<div class="md nt-md-head">${F.mdToHtml(parts.head)}</div>`);
     }
     if(parts.meta){
       const count = parts.meta.split("\n").filter(line=>{
         const text = line.trim();
         return text && text !== "---";
       }).length;
-      pieces.push(`<details class="nt-md-meta"><summary>
+      notePieces.push(`<details class="nt-md-meta"><summary>
         <span class="nt-md-meta-tag">采集信息</span>
         <span>主讲 / 时间 / 回放来源等 ${count} 行</span>
         <span class="meta">点击展开</span></summary>
         <div class="nt-md-meta-body md">${F.mdToHtml(parts.meta)}</div>
       </details>`);
     }
-    pieces.push(`<div class="md">${F.mdToHtml(parts.body || source)}</div>`);
-    container.innerHTML = pieces.join("");
+    notePieces.push(`<div class="md nt-md-body">${F.mdToHtml(parts.body || source)}</div>`);
+    pieces.push(`<div class="nt-note-col">${notePieces.join("")}</div>`);
+    const gridClass = "nt-reader-grid" + (hasMedia ? " has-media" : "") +
+      (hasToc ? " has-toc" : "");
+    container.innerHTML = `<div class="${gridClass}">${pieces.join("")}</div>`;
+    decorateLectureBody(container, sections);
+    bindMediaAndToc(container, sections, media, context);
     F.renderMath(container);
   }
 
@@ -838,10 +1314,13 @@
     const body = panel.querySelector("#nt-reader-body");
     body.innerHTML = `<div class="empty">加载笔记…</div>`;
     try{
-      const markdown = await loadLectureMarkdown(slug, stem);
+      const payload = await loadLecturePayload(slug, stem);
       if(currentLectureView !== "md" || !currentLecture ||
          currentLecture.lecture.stem !== stem) return;
-      renderLectureMarkdown(body, markdown);
+      const lecture = currentLecture.lecture || {};
+      renderLectureMarkdown(body, payload.markdown, Object.assign({}, payload, {
+        slug: slug, stem: stem, title: lecture.title || payload.title,
+      }));
     }catch(err){ body.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
   }
 
@@ -950,12 +1429,14 @@
       const stem = fullscreenState.stem;
       body.innerHTML = `<div class="nt-fs-md">
         <div class="empty">加载 Markdown…</div></div>`;
-      loadLectureMarkdown(fullscreenState.course, stem).then(markdown=>{
+      loadLecturePayload(fullscreenState.course, stem).then(payload=>{
         if(!fullscreenState || fullscreenState.kind !== "lecture" ||
            fullscreenState.stem !== stem ||
            !document.getElementById("nt-fs")) return;
         const box = body.querySelector(".nt-fs-md");
-        if(box) renderLectureMarkdown(box, markdown);
+        if(box) renderLectureMarkdown(box, payload.markdown,
+          Object.assign({}, payload, {slug: fullscreenState.course,
+            stem: stem, title: payload.title || item.title}));
       }).catch(err=>{
         const box = body.querySelector(".nt-fs-md");
         if(box) box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
@@ -1079,12 +1560,19 @@
     load(panel);
   }
 
+  document.addEventListener("mousedown", event=>{
+    if(selToolbarEl && event.target && event.target.closest &&
+       !event.target.closest("#nt-sel-toolbar")){
+      hideSelectionToolbar(false);
+    }
+  });
   document.addEventListener("keydown", event=>{
     if(event.key === "Escape" && document.getElementById("nt-fs")){
       event.preventDefault();
       event.stopPropagation();
       closeFullscreenReader();
     }
+    if(event.key === "Escape") hideSelectionToolbar(true);
   });
   document.addEventListener("fullscreenchange", ()=>{
     const btn = document.getElementById("nt-fs-native");

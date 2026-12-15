@@ -101,6 +101,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/notes/make-brick",
+      "handler": "post_notes_make_brick"
+    },
+    {
+      "method": "POST",
       "path": "/api/ingest/wrong-image",
       "handler": "post_ingest_wrong_image"
     },

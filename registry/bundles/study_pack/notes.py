@@ -30,6 +30,158 @@ def _stamp() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+# ------------------------------------------------------------ 划词制卡 ----
+def create_quick_brick(workspace: Workspace,
+                       payload: dict[str, Any] | None = None
+                       ) -> dict[str, Any]:
+    """把阅读器选中段落保存为随手笔记砖块，可选加入复习队列。"""
+    payload = payload if isinstance(payload, dict) else {}
+    slug = str(payload.get("course") or payload.get("slug") or "").strip()
+    stem = str(payload.get("stem") or "").strip()
+    text = str(payload.get("text") or "").strip()
+    if not slug or not stem:
+        raise ValueError("缺少 course 或 stem 参数。")
+    if not text:
+        raise ValueError("选中的正文不能为空。")
+    text = text[:4000]
+    binding = workspace.binding(slug)
+    paths = workspace.paths(binding.course_slug)
+    target = paths["bricks_dir"] / f"{stem}.bricks.json"
+    paths["bricks_dir"].mkdir(parents=True, exist_ok=True)
+    with FileLock(str(target) + ".lock", tag="notes-brick", timeout=10.0):
+        brick_payload = _read_json(target, None)
+        if not isinstance(brick_payload, dict) or not isinstance(
+                brick_payload.get("bricks"), list):
+            sessions = views._sessions_raw(workspace, binding.course_slug)
+            entry = next((item for item in sessions.get("sessions") or []
+                          if isinstance(item, dict)
+                          and item.get("session_id") == stem), None) or {}
+            brick_payload = {
+                "schema_version": "1.0",
+                "source_file": "",
+                "lecture_stem": stem,
+                "date": str(entry.get("lecture_date")
+                            or datetime.now().date().isoformat()),
+                "brick_count": 0,
+                "bricks": [],
+            }
+        bricks = [item for item in brick_payload.get("bricks") or []
+                  if isinstance(item, dict)]
+        existing_ids = {str(item.get("brick_id") or "") for item in bricks}
+        seq = int(brick_payload.get("brick_count") or len(bricks)) + 1
+        brick_id = f"{stem}#q{seq:03d}"
+        while brick_id in existing_ids:
+            seq += 1
+            brick_id = f"{stem}#q{seq:03d}"
+        raw_title = str(payload.get("title") or "").strip()
+        title = raw_title or (text.strip().splitlines()[0][:40]
+                              if text.strip() else "随手制卡")
+        section = str(payload.get("section") or "随手制卡").strip() or "随手制卡"
+        start_sec = payload.get("start_sec")
+        end_sec = payload.get("end_sec")
+        try:
+            start = float(start_sec) if start_sec not in (None, "") else None
+        except (TypeError, ValueError):
+            start = None
+        try:
+            end = float(end_sec) if end_sec not in (None, "") else None
+        except (TypeError, ValueError):
+            end = None
+        try:
+            from .bricks.splitter import md_to_tex
+            body_tex = md_to_tex(text)
+        except Exception:  # noqa: BLE001 - 公式转换失败时保留纯文本
+            body_tex = text
+        brick = {
+            "brick_id": brick_id,
+            "lecture_stem": stem,
+            "date": str(brick_payload.get("date")
+                        or datetime.now().date().isoformat()),
+            "section": section,
+            "kind": "note",
+            "title": title[:120],
+            "body_md": text,
+            "body_tex": body_tex,
+            "kp_hints": [section],
+            "video_ref": {
+                "original_name": str(payload.get("media_name") or ""),
+                "original_sha256": "",
+                "course": "",
+                "course_id": "",
+                "start_sec": start,
+                "end_sec": end,
+                "media_path": str(payload.get("media_path") or ""),
+            },
+            "related_bricks": [],
+            "corner_cases": [],
+        }
+        bricks.append(brick)
+        brick_payload["bricks"] = bricks
+        brick_payload["brick_count"] = len(bricks)
+        brick_payload.setdefault("lecture_stem", stem)
+        atomic_write_json(target, brick_payload)
+        index = _read_json(paths["bricks_index"], None)
+        if not isinstance(index, dict):
+            index = {
+                "schema_version": "1.0",
+                "course_slug": binding.course_slug,
+                "generated_at": _stamp(),
+                "counts": {"lectures": 0, "bricks": 0},
+                "lectures": [],
+            }
+        lectures = index.get("lectures")
+        lectures = lectures if isinstance(lectures, list) else []
+        entry = next((item for item in lectures
+                      if isinstance(item, dict)
+                      and item.get("lecture_stem") == stem), None)
+        if entry is None:
+            sessions = views._sessions_raw(workspace, binding.course_slug)
+            meta = next((item for item in sessions.get("sessions") or []
+                         if isinstance(item, dict)
+                         and item.get("session_id") == stem), None) or {}
+            entry = {
+                "lecture_stem": stem,
+                "date": str(meta.get("lecture_date")
+                            or brick_payload.get("date") or ""),
+                "title": str(meta.get("title") or stem),
+                "source_id": str(meta.get("source_id") or ""),
+                "source_kind": str(meta.get("source_kind") or ""),
+                "bricks_file": target.name,
+                "brick_count": 0,
+                "bricks": [],
+            }
+            lectures.append(entry)
+        entry["bricks"] = [
+            item for item in entry.get("bricks") or []
+            if isinstance(item, dict) and item.get("brick_id") != brick_id]
+        entry["bricks"].append({
+            "brick_id": brick_id, "kind": "note", "title": brick["title"]})
+        entry["brick_count"] = len(entry["bricks"])
+        index["lectures"] = lectures
+        index["counts"] = {
+            "lectures": len(lectures),
+            "bricks": sum(int(item.get("brick_count") or 0)
+                          for item in lectures if isinstance(item, dict)),
+        }
+        index["generated_at"] = _stamp()
+        atomic_write_json(paths["bricks_index"], index)
+    review = None
+    if payload.get("queue") is not False:
+        from .bricks.mastery import schedule_review
+        rating = str(payload.get("rating") or "hard").strip() or "hard"
+        review = schedule_review(paths["mastery"], brick_id, rating,
+                                 course_id=binding.course_slug)
+    return {
+        "ok": True,
+        "brick_id": brick_id,
+        "brick": brick,
+        "review": review,
+        "queued": review is not None,
+        "message": ("已制卡并加入复习队列：" if review is not None
+                    else "已制卡：") + brick["title"],
+    }
+
+
 # ------------------------------------------------------------ 置顶存储 ----
 def pins_path(workspace: Workspace) -> Path:
     return Path(workspace.root) / "plugin_data" / "study_pack" / "pins.json"
