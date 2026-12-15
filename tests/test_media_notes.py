@@ -315,6 +315,19 @@ class MediaRootMappingTests(unittest.TestCase):
 
 
 class NotesReaderUiWiringTests(unittest.TestCase):
+    def test_splitter_ignores_managed_timeline_block(self) -> None:
+        from registry.bundles.study_pack.bricks import splitter
+        base = "# 标题\n\n## 一、小节\n\n正文内容。\n"
+        block = ("\n<!-- folioforge:timeline:start -->\n"
+                 "## 回放时间轴（自动生成）\n\n"
+                 "### [00:00–00:10] 小节\n"
+                 "<!-- folioforge:timeline:end -->\n")
+        plain = splitter.build_lecture_payload(
+            base, lecture_stem="demo", date="2026-09-07")
+        with_block = splitter.build_lecture_payload(
+            base + block, lecture_stem="demo", date="2026-09-07")
+        self.assertEqual(plain["brick_count"], with_block["brick_count"])
+
     def test_notes_js_has_media_toc_and_selection_tools(self) -> None:
         js = NOTES_JS.read_text(encoding="utf-8")
         for token in (

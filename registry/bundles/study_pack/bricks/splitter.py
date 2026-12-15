@@ -16,6 +16,9 @@ from __future__ import annotations
 import re
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_TIMELINE_BLOCK_RE = re.compile(
+    r"<!--\s*folioforge:timeline:start\s*-->.*?<!--\s*folioforge:timeline:end\s*-->",
+    re.S)
 FENCE_RE = re.compile(r"^```([A-Za-z0-9_+#.\- ]*)\s*$")
 CALLOUT_RE = re.compile(r"^>\s*\[!([A-Za-z0-9_-]+)\](?:[+-])?\s*(.*)$")
 BOLD_TERM_RE = re.compile(r"\*\*([^*\n]+)\*\*")
@@ -59,6 +62,7 @@ ESCAPE_MAP = {
 
 
 def _iter_blocks(text: str) -> list[tuple]:
+    text = _TIMELINE_BLOCK_RE.sub("", str(text or ""))
     lines = text.splitlines()
     blocks: list[tuple] = []
     i = 0
