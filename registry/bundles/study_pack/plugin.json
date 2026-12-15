@@ -42,13 +42,15 @@
       "id": "due_recall",
       "title": "到期复习",
       "handler": "widget_due_recall",
-      "tab": "recall"
+      "tab": "recall",
+      "hidden": true
     },
     {
       "id": "exam_countdown",
       "title": "考试倒计时",
       "handler": "widget_exam_countdown",
-      "tab": "exam"
+      "tab": "exam",
+      "hidden": true
     }
   ],
   "api_handlers": [

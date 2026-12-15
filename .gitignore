@@ -35,3 +35,6 @@ desktop.ini
 # 插件安装区：代码不进入主仓（官方包源在 registry/bundles/）
 plugins/*
 !plugins/.gitkeep
+
+# 内部审计草稿（仅本机参考，绝不提交公开仓库）
+docs/AUDIT_REPORT_*.md

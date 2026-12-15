@@ -107,9 +107,26 @@ button{font:inherit}
   box-shadow:0 4px 12px rgba(37,99,235,.25);flex:none}
 .brand b{font-size:15px;letter-spacing:-.01em;white-space:nowrap}
 .brand small{display:block;color:var(--muted);font-size:11px;line-height:1.2;white-space:nowrap}
-.tabs{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;overflow-x:auto;flex:1;
-  min-width:0;scrollbar-width:none;-ms-overflow-style:none;padding:2px}
-.tabs::-webkit-scrollbar{display:none}
+.tabs{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;overflow:visible;flex:1;
+  min-width:0;padding:2px}
+.tab.tab-overflow{display:none!important}
+.nav-more{position:relative;display:none;flex:none;margin-left:2px}
+.nav-more.show{display:block}
+.nav-more-btn{white-space:nowrap}
+.nav-more-btn.active{border-color:var(--blue);color:var(--blue);background:var(--blue-soft)}
+.nav-more-menu{display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:70;
+  min-width:190px;max-width:min(320px,86vw);max-height:70vh;overflow:auto;flex-direction:column;gap:2px;
+  background:#fff;border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow-lg);padding:6px}
+.nav-more.open .nav-more-menu{display:flex}
+.nav-more-item{display:flex;align-items:center;gap:4px;width:100%;border:0;background:transparent;
+  color:var(--text);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:550;
+  text-align:left;cursor:pointer;white-space:nowrap;min-height:34px}
+.nav-more-item:hover{background:var(--soft)}
+.nav-more-item.active{background:var(--blue-soft);color:var(--blue);font-weight:650}
+.nav-more-item .tab-unread{margin-left:5px;min-width:17px;height:17px;padding:0 5px;
+  border-radius:999px;background:#ef4444;color:#fff;font-size:10.5px;
+  font-weight:700;line-height:17px;text-align:center;font-variant-numeric:tabular-nums}
 .tab{flex:none;border:1px solid transparent;background:transparent;color:var(--muted);
   border-radius:9px;padding:7px 12px;font-size:13px;font-weight:550;cursor:pointer;
   white-space:nowrap;display:inline-flex;align-items:center;min-height:34px}
@@ -155,6 +172,11 @@ button{font:inherit}
   .topbar .top-actions .semester-select{max-width:104px}
   .topbar .top-actions .week-badge{display:none}
   .topbar .top-actions .svc{padding:3px 6px;font-size:11px}
+}
+@media(max-width:1024px){
+  .topbar .brand>div{display:none}
+  .topbar .top-actions .svc span{display:none}
+  .topbar .top-actions .svc{padding:4px 7px}
 }
 
 /* ---------- 基础控件 ---------- */
@@ -1090,13 +1112,13 @@ body.nt-fs-open{overflow:hidden}
 .layout-mobile .brand b,.layout-mobile .brand small{display:none}
 .layout-mobile .logo{width:30px;height:30px;border-radius:9px;font-size:12px}
 .layout-mobile .tabs{display:none}
-.layout-mobile .top-actions{flex:1;min-width:0;justify-content:flex-end;gap:6px}
+.layout-mobile .top-actions{flex:1;min-width:0;justify-content:flex-end;gap:6px;overflow:hidden}
 .layout-mobile .top-actions>*{display:none}
 .layout-mobile .top-actions>#pairing-toggle{display:inline-flex;flex:none;height:44px;
   min-height:44px;padding:0 9px;font-size:12px;border-radius:11px;white-space:nowrap}
 .layout-mobile .pairing-long{display:none}
 .layout-mobile .pairing-short{display:inline}
-.layout-mobile .top-actions>.semester-select{display:inline-block;max-width:124px;
+.layout-mobile .top-actions>.semester-select{display:inline-block;flex:0 1 124px;max-width:124px;
   min-width:0;height:44px;font-size:12px;padding:0 28px 0 9px}
 .layout-mobile .top-actions>#teaching-week{display:inline-flex;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;font-size:10.5px;padding:2px 7px}
@@ -1323,6 +1345,25 @@ body.nt-fs-open{overflow:hidden}
   color:var(--blue)}
 .mobile-sheet-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap}
+@media(max-width:430px){
+  .layout-mobile .topbar{gap:4px;padding-left:8px;padding-right:8px}
+  .layout-mobile .top-actions{gap:4px}
+  .layout-mobile .top-actions>#teaching-week{display:none}
+  .layout-mobile .top-actions>.semester-select{max-width:92px;flex-basis:92px}
+  .layout-mobile .top-actions>#pairing-toggle{padding:0 8px}
+}
+.summary-divider{height:1px;background:var(--line);margin:11px 0 9px}
+.summary-sub-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-bottom:6px;font-size:12.5px}
+.summary-sub-hd b{font-size:12.5px;color:var(--ink)}
+.first-pass-guide{margin-top:10px;padding:10px 11px;border:1px solid var(--blue-ring);
+  border-radius:12px;background:linear-gradient(180deg,#f8fbff,#f3f7ff)}
+.first-pass-guide .fpg-title{font-weight:650;font-size:12.5px;color:var(--blue);
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin-bottom:7px}
+.first-pass-guide .fpg-list{display:flex;flex-direction:column;gap:5px}
+.first-pass-guide .fpg-btn{justify-content:space-between;text-align:left;white-space:normal;
+  width:100%;height:auto;min-height:34px;gap:8px;flex-wrap:wrap}
+.first-pass-guide .fpg-btn .meta{font-weight:500;font-size:11.5px;color:var(--muted)}
 @media(prefers-reduced-motion:reduce){
   .layout-mobile .panel.active{animation:none}
   .layout-mobile .drawer,.layout-mobile .modal,.layout-mobile .mobile-sheet,
@@ -1340,6 +1381,11 @@ body.nt-fs-open{overflow:hidden}
     <button class="tab active" data-tab="today">概览</button>
     <button class="tab" data-tab="spaces">空间与资料</button>
     <button class="tab" data-tab="affairs">事务与监控</button>
+    <div class="nav-more" id="nav-more">
+      <button type="button" class="btn ghost small nav-more-btn" id="nav-more-btn"
+        aria-haspopup="true" aria-expanded="false" aria-controls="nav-more-menu">更多 ▾</button>
+      <div class="nav-more-menu" id="nav-more-menu" role="menu"></div>
+    </div>
   </nav>
   <div class="top-actions">
     <select class="semester-select" id="semester-select" title="切换学期（历史学期只读）"></select>
@@ -1350,7 +1396,7 @@ body.nt-fs-open{overflow:hidden}
       title="手机访问 / 配对码" aria-label="手机访问 / 配对码">
       <span class="pairing-ico" aria-hidden="true">▣</span>
       <span class="pairing-long">手机配对</span>
-      <span class="pairing-short">手机配对</span>
+      <span class="pairing-short">配对</span>
     </button>
     <button class="btn ghost small" id="global-search">搜索</button>
     <button class="btn ghost small" id="plugin-center">插件中心</button>
@@ -1401,16 +1447,17 @@ body.nt-fs-open{overflow:hidden}
         </div>
       </div>
       <div class="dash-col" id="dash-right">
-        <div class="card dash-card" id="sprint-card">
-          <div class="card-hd"><h2>复习冲刺</h2><span class="sub" id="sprint-sub"></span></div>
+        <div class="card dash-card" id="study-summary-card">
+          <div class="card-hd"><h2>考试倒计时与复习摘要</h2>
+            <span class="sub" id="exam-summary-sub"></span></div>
+          <div id="exam-list"></div>
+          <div class="summary-divider"></div>
+          <div class="summary-sub-hd"><b>复习摘要</b><span class="sub" id="sprint-sub"></span></div>
           <div id="sprint-bars"></div>
+          <div id="first-pass-guide"></div>
           <div class="actions" style="margin-top:10px">
             <button class="btn primary" id="start-sprint">开始今日冲刺</button>
           </div>
-        </div>
-        <div class="card dash-card" id="exam-card">
-          <div class="card-hd"><h2>近期考试</h2></div>
-          <div id="exam-list"></div>
         </div>
         <div class="card dash-card link-card" id="overview-health"
           title="点击进入事务与监控">
@@ -1638,17 +1685,30 @@ const LAYOUT_PARAM = (()=>{
     return ["mobile", "tablet", "desktop"].includes(value) ? value : "";
   }catch(e){ return ""; }
 })();
-const LAYOUT = (()=>{
+const MOBILE_MQ = window.matchMedia ? window.matchMedia("(max-width:768px)") : null;
+const TABLET_MQ = window.matchMedia
+  ? window.matchMedia("(pointer:coarse) and (min-width:769px) and (max-width:1366px)")
+  : null;
+function detectLayout(){
   if(LAYOUT_PARAM) return LAYOUT_PARAM;
   try{
-    if(window.matchMedia("(max-width:767px)").matches) return "mobile";
-    if(window.matchMedia("(pointer:coarse) and (min-width:768px) and (max-width:1366px)").matches) return "tablet";
+    if(MOBILE_MQ && MOBILE_MQ.matches) return "mobile";
+    if(TABLET_MQ && TABLET_MQ.matches) return "tablet";
   }catch(e){}
   return "desktop";
-})();
-document.body.classList.add("layout-" + LAYOUT);
-const MOBILE_LAYOUT = LAYOUT === "mobile";
-const TABLET_LAYOUT = LAYOUT === "tablet";
+}
+let CURRENT_LAYOUT = detectLayout();
+let MOBILE_LAYOUT = CURRENT_LAYOUT === "mobile";
+let TABLET_LAYOUT = CURRENT_LAYOUT === "tablet";
+function applyLayoutClass(layout){
+  document.body.classList.remove("layout-mobile", "layout-tablet", "layout-desktop");
+  document.body.classList.add("layout-" + layout);
+  CURRENT_LAYOUT = layout;
+  MOBILE_LAYOUT = layout === "mobile";
+  TABLET_LAYOUT = layout === "tablet";
+}
+applyLayoutClass(CURRENT_LAYOUT);
+let CLIENT_ID = "";
 function ensureClientId(){
   try{
     let value = localStorage.getItem("folioforge_client_id");
@@ -1661,7 +1721,108 @@ function ensureClientId(){
     return String(value).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
   }catch(err){ return ""; }
 }
-const CLIENT_ID = LAYOUT === "desktop" ? "" : ensureClientId();
+CLIENT_ID = CURRENT_LAYOUT === "desktop" ? "" : ensureClientId();
+function updateResponsiveLayout(){
+  const next = detectLayout();
+  if(next !== CURRENT_LAYOUT){
+    applyLayoutClass(next);
+    CLIENT_ID = CURRENT_LAYOUT === "desktop" ? "" : ensureClientId();
+    if(typeof closeMobilePanels === "function") closeMobilePanels();
+    if(TABLET_LAYOUT && typeof loadTabletWorkspace === "function") loadTabletWorkspace();
+  }
+  scheduleNavOverflow();
+}
+function bindLayoutMedia(mq){
+  if(!mq) return;
+  const handler = ()=>updateResponsiveLayout();
+  if(mq.addEventListener) mq.addEventListener("change", handler);
+  else if(mq.addListener) mq.addListener(handler);
+}
+bindLayoutMedia(MOBILE_MQ);
+bindLayoutMedia(TABLET_MQ);
+window.addEventListener("resize", updateResponsiveLayout);
+window.addEventListener("orientationchange", updateResponsiveLayout);
+let NAV_OVERFLOW_TIMER = null;
+function scheduleNavOverflow(){
+  clearTimeout(NAV_OVERFLOW_TIMER);
+  NAV_OVERFLOW_TIMER = setTimeout(refreshNavOverflow, 24);
+}
+function refreshNavOverflow(){
+  const nav = $("#tabs");
+  const more = $("#nav-more");
+  const menu = $("#nav-more-menu");
+  const moreBtn = $("#nav-more-btn");
+  if(!nav || !more || !menu) return;
+  const tabs = Array.from(nav.querySelectorAll(".tab"));
+  tabs.forEach(tab=>tab.classList.remove("tab-overflow"));
+  more.classList.remove("show", "open", "active");
+  if(menu) menu.innerHTML = "";
+  if(moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+  if(CURRENT_LAYOUT !== "desktop" || !tabs.length) return;
+  const navStyle = window.getComputedStyle(nav);
+  const gap = parseFloat(navStyle.columnGap || navStyle.gap || "4") || 4;
+  const available = nav.clientWidth
+    - (parseFloat(navStyle.paddingLeft) || 0)
+    - (parseFloat(navStyle.paddingRight) || 0);
+  if(available <= 0) return;
+  const widths = tabs.map(tab=>tab.getBoundingClientRect().width || tab.offsetWidth || 0);
+  const total = widths.reduce((sum, width, idx)=>sum + width + (idx ? gap : 0), 0);
+  if(total <= available + 1) return;
+  more.classList.add("show");
+  const moreWidth = (moreBtn && moreBtn.getBoundingClientRect().width) || 88;
+  const budget = Math.max(0, available - moreWidth - gap);
+  const visible = [];
+  let used = 0;
+  tabs.forEach((tab, idx)=>{
+    const next = used + (visible.length ? gap : 0) + widths[idx];
+    if(idx === 0 || next <= budget + 1){
+      used = next;
+      visible.push(tab);
+    }else{
+      tab.classList.add("tab-overflow");
+    }
+  });
+  const hidden = tabs.filter(tab=>tab.classList.contains("tab-overflow"));
+  if(!hidden.length){ more.classList.remove("show"); return; }
+  menu.innerHTML = hidden.map(tab=>{
+    const clone = tab.cloneNode(true);
+    clone.classList.remove("tab-overflow", "active");
+    return `<button type="button" class="nav-more-item ${tab.classList.contains("active")?"active":""}"
+      role="menuitem" data-nav-more-tab="${esc(tab.dataset.tab || "")}">${clone.innerHTML}</button>`;
+  }).join("");
+  menu.querySelectorAll("[data-nav-more-tab]").forEach(btn=>{
+    btn.onclick = ()=>{
+      more.classList.remove("open");
+      if(moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+      switchTab(btn.dataset.navMoreTab);
+    };
+  });
+  more.classList.toggle("active", hidden.some(tab=>tab.classList.contains("active")));
+}
+const navMoreEl = $("#nav-more");
+const navMoreBtn = $("#nav-more-btn");
+if(navMoreBtn) navMoreBtn.onclick = event=>{
+  event.stopPropagation();
+  if(!navMoreEl) return;
+  const open = !navMoreEl.classList.contains("open");
+  navMoreEl.classList.toggle("open", open);
+  navMoreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+};
+document.addEventListener("click", event=>{
+  if(!navMoreEl || event.target.closest("#nav-more")) return;
+  navMoreEl.classList.remove("open");
+  if(navMoreBtn) navMoreBtn.setAttribute("aria-expanded", "false");
+});
+document.addEventListener("keydown", event=>{
+  if(event.key === "Escape" && navMoreEl && navMoreEl.classList.contains("open")){
+    navMoreEl.classList.remove("open");
+    if(navMoreBtn) navMoreBtn.setAttribute("aria-expanded", "false");
+  }
+});
+const TOPBAR_EL = document.querySelector(".topbar");
+if(window.ResizeObserver && TOPBAR_EL){
+  new ResizeObserver(()=>updateResponsiveLayout()).observe(TOPBAR_EL);
+}
 let LOCAL_CLIENT = true;
 function chatSessionQuery(){
   return CLIENT_ID ? ("?client_id=" + encodeURIComponent(CLIENT_ID)) : "";
@@ -2538,6 +2699,7 @@ async function refreshPlugins(probe, rebuild){
   if(rebuild) rebuildNav();
   renderAffairsShortcuts();
   applyDeviceBridgeState();
+  scheduleNavOverflow();
   if(TABLET_LAYOUT) loadTabletWorkspace();
   return data;
 }
@@ -2558,13 +2720,14 @@ function setTabBadge(tabId, count){
   if(!btn) return;
   const n = Math.max(0, Math.floor(Number(count || 0)));
   let node = btn.querySelector(".tab-unread");
-  if(!n){ if(node) node.remove(); return; }
+  if(!n){ if(node) node.remove(); scheduleNavOverflow(); return; }
   if(!node){
     node = document.createElement("span");
     node.className = "tab-unread";
     btn.appendChild(node);
   }
   node.textContent = n > 99 ? "99+" : String(n);
+  scheduleNavOverflow();
 }
 function renderTabBadge(tab){
   const n = Math.max(0, Math.floor(Number((tab && tab.badge) || 0)));
@@ -2581,7 +2744,9 @@ function rebuildNav(){
     btn.dataset.pluginId = tab.plugin_id;
     btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}${renderTabBadge(tab)}`;
     btn.onclick = ()=>switchTab(tab.id);
-    $("#tabs").appendChild(btn);
+    const moreAnchor = $("#nav-more");
+    if(moreAnchor) $("#tabs").insertBefore(btn, moreAnchor);
+    else $("#tabs").appendChild(btn);
     const panel = document.createElement("section");
     panel.className = "panel";
     panel.id = "tab-" + tab.id;
@@ -2593,6 +2758,7 @@ function rebuildNav(){
      !(PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){
     switchTab("today");
   }
+  scheduleNavOverflow();
 }
 async function openPluginCenter(activeTab){
   activeTab = activeTab === "market" ? "market" : "installed";
@@ -3194,6 +3360,7 @@ function switchTab(name){
   if(!isBase && !pluginTab) name = "today";
   $$("#tabs .tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
   $$("main > .panel").forEach(panel=>panel.classList.toggle("active",panel.id==="tab-"+name));
+  scheduleNavOverflow();
   let layout = "";
   try{ layout = new URLSearchParams(location.search || "").get("layout") || ""; }catch(e){}
   const search = layout ? ("?layout=" + encodeURIComponent(layout)) : "";
@@ -3617,6 +3784,62 @@ function renderTodayDdls(affairs){
   }
   markCompleteButtons(ddlBox, ()=>{ loadToday(); });
 }
+function bricksAllUnrated(overview){
+  const totals = (overview && overview.totals) || {};
+  const total = Number(totals.bricks || 0);
+  const reviewed = Number(totals.red || 0) + Number(totals.yellow || 0) +
+    Number(totals.green || 0);
+  return total > 0 && reviewed === 0;
+}
+async function loadFirstPassGuide(overview){
+  const box = $("#first-pass-guide");
+  if(!box) return;
+  const study = (PLUGIN_META.plugins || []).find(plugin=>plugin.id === "study_pack");
+  if(!(study && study.enabled) || !bricksAllUnrated(overview)){
+    box.innerHTML = "";
+    return;
+  }
+  const totalBricks = Number((overview.totals || {}).bricks || 0);
+  box.innerHTML = `<div class="first-pass-guide">
+    <div class="fpg-title">首刷推荐讲次
+      <span class="meta" style="font-weight:500">全部 ${totalBricks} 块尚未评级，正在挑选推荐讲次…</span></div>
+  </div>`;
+  try{
+    const board = await api("/api/board");
+    const rows = (board.heatmap || [])
+      .filter(row=>Number(row.total || 0) > 0)
+      .sort((a, b)=>String(a.date || "9999").localeCompare(String(b.date || "9999"))
+        || String(a.lecture_stem || "").localeCompare(String(b.lecture_stem || "")))
+      .slice(0, 3);
+    if(!rows.length){ box.innerHTML = ""; return; }
+    const marks = ["1", "2", "3"];
+    box.innerHTML = `<div class="first-pass-guide">
+      <div class="fpg-title">首刷推荐讲次
+        <span class="meta" style="font-weight:500">全部 ${totalBricks} 块尚未评级，建议从以下讲次开始首刷</span></div>
+      <div class="fpg-list">${rows.map((row, idx)=>`
+        <button type="button" class="btn small fpg-btn"
+          data-first-pass-course="${esc(row.course || "")}"
+          data-first-pass-stem="${esc(row.lecture_stem || "")}">
+          <span>${marks[idx] || "·"} ${esc(row.title || row.lecture_stem || "讲次")}</span>
+          <span class="meta">${row.date ? esc(row.date) + " · " : ""}${Number(row.total || 0)} 块未评</span>
+        </button>`).join("")}</div>
+      <div class="actions" style="margin-top:7px">
+        <button type="button" class="btn ghost small" id="first-pass-recall">去复习页开始首刷 →</button>
+      </div>
+    </div>`;
+    box.querySelectorAll("[data-first-pass-stem]").forEach(btn=>{
+      btn.onclick = ()=>openLecture(
+        btn.dataset.firstPassCourse + "|" + btn.dataset.firstPassStem);
+    });
+    const go = box.querySelector("#first-pass-recall");
+    if(go) go.onclick = ()=>{
+      if(hasTab("recall")) switchTab("recall");
+      else toast("请先在插件中心启用 Study Pack");
+    };
+  }catch(err){
+    box.innerHTML = "";
+  }
+}
 function renderSprintCard(overview){
   const box = $("#sprint-bars");
   if(!box) return;
@@ -3664,6 +3887,15 @@ function renderExamCard(overview){
   if(!box) return;
   const rows = ((overview && overview.exams) || [])
     .filter(row => Number(row.days_left) >= 0).slice(0, 3);
+  const sub = $("#exam-summary-sub");
+  if(sub){
+    const upcoming = (overview && overview.exams || [])
+      .filter(row => Number(row.days_left) >= 0);
+    const next = upcoming[0];
+    sub.textContent = next
+      ? `${upcoming.length} 场待考 · 最近「${next.name}」${Number(next.days_left) === 0 ? "今天" : "还有 " + next.days_left + " 天"}`
+      : "";
+  }
   box.innerHTML = rows.length ? rows.map(row=>{
     const days = Number(row.days_left);
     const tone = days <= 7 ? "red" : days <= 21 ? "amber" : "slate";
@@ -3732,6 +3964,7 @@ async function loadToday(){
     renderTodayDdls(affairs);
     renderSprintCard(overview);
     renderExamCard(overview);
+    loadFirstPassGuide(overview);
     renderHealthBrief();
     const spacesBox = $("#today-spaces");
     const spaces = overview.spaces || [];

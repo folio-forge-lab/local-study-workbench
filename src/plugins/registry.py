@@ -571,6 +571,8 @@ class PluginRegistry:
                 widget.setdefault("id", entry.get("id") or entry["handler"])
                 widget.setdefault("title", entry.get("title") or "")
                 widget.setdefault("tab", entry.get("tab") or "")
+                if entry.get("hidden") is True:
+                    widget["hidden"] = True
                 widget["plugin_id"] = manifest.plugin_id
                 widget["plugin_name"] = manifest.name
                 widgets.append(widget)
