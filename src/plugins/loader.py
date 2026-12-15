@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKBENCH_ROOT = REPO_ROOT
 DEFAULT_PLUGINS_DIR = REPO_ROOT / "plugins"
 PLUGINS_DIR_ENV = "FOLIOFORGE_PLUGINS_DIR"
 HOST_API_VERSION = "1.6"
@@ -376,6 +377,92 @@ def resolve_extra_plugin_dirs(workspace_root: str | Path) -> list[Path]:
 _MODULE_CACHE: dict[str, Any] = {}
 
 
+def _resolved_path(value: Any) -> Path | None:
+    try:
+        return Path(str(value)).expanduser().resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def ensure_workbench_import_path() -> None:
+    """确保 WORKBENCH_ROOT 位于 sys.path 首位，优先于外部宿主目录。"""
+    root = REPO_ROOT.resolve()
+    kept: list[str] = []
+    for entry in sys.path:
+        candidate = _resolved_path(entry)
+        if candidate is not None and candidate == root:
+            continue
+        kept.append(entry)
+    sys.path[:] = [str(root), *kept]
+
+
+def _prepend_package_search_path(package: Any, directory: Path) -> None:
+    target = directory.resolve()
+    raw_path = getattr(package, "__path__", None)
+    if raw_path is None:
+        return
+    kept: list[str] = []
+    for item in list(raw_path):
+        candidate = _resolved_path(item)
+        if candidate is not None and candidate == target:
+            continue
+        kept.append(str(item))
+    new_path = [str(target), *kept]
+    package.__path__ = new_path  # type: ignore[attr-defined]
+    spec = getattr(package, "__spec__", None)
+    if spec is not None and \
+            getattr(spec, "submodule_search_locations", None) is not None:
+        try:
+            spec.submodule_search_locations = list(new_path)
+        except (AttributeError, TypeError):
+            pass
+
+
+def ensure_plugins_package_path(plugins_dir: str | Path | None = None) -> None:
+    """把工作台插件目录注入顶层 ``plugins`` 包，避免外部同名包劫持搜索。"""
+    workspace_plugins = DEFAULT_PLUGINS_DIR.resolve()
+    package = sys.modules.get("plugins")
+    if package is None:
+        spec = importlib.util.spec_from_loader(
+            "plugins", loader=None, is_package=True)
+        if spec is None:
+            return
+        package = importlib.util.module_from_spec(spec)
+        package.__path__ = [str(workspace_plugins)]  # type: ignore[attr-defined]
+        package.__package__ = "plugins"
+        sys.modules["plugins"] = package
+    ordered = [workspace_plugins]
+    if plugins_dir:
+        target = Path(plugins_dir).expanduser().resolve()
+        if target not in ordered:
+            ordered.append(target)
+    # 逆序前插：工作台自带 plugin 目录始终排在首位
+    for directory in reversed(ordered):
+        _prepend_package_search_path(package, directory)
+
+
+def _module_under_dir(module: Any, directory: Path) -> bool:
+    file_value = getattr(module, "__file__", None)
+    path = _resolved_path(file_value) if file_value else None
+    if path is None:
+        return False
+    try:
+        path.relative_to(directory.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _evict_foreign_plugin_modules(manifest: PluginManifest) -> None:
+    package_name = f"plugins.{manifest.plugin_id}"
+    cached = sys.modules.get(package_name)
+    if cached is None or _module_under_dir(cached, manifest.directory):
+        return
+    for name in list(sys.modules):
+        if name == package_name or name.startswith(package_name + "."):
+            sys.modules.pop(name, None)
+
+
 def _load_by_path(manifest: PluginManifest):
     package_name = "folioforge_plugin_" + manifest.plugin_id
     init_path = manifest.directory / "__init__.py"
@@ -414,12 +501,15 @@ def load_module(manifest: PluginManifest):
         raise PluginError(
             f"插件 {manifest.plugin_id} 缺少入口文件：{manifest.entry}")
     try:
+        ensure_workbench_import_path()
+        ensure_plugins_package_path()
         if manifest.directory.parent.resolve() == DEFAULT_PLUGINS_DIR.resolve():
-            root = str(REPO_ROOT)
-            if root not in sys.path:
-                sys.path.insert(0, root)
+            _evict_foreign_plugin_modules(manifest)
             module = importlib.import_module(
                 f"plugins.{manifest.plugin_id}.{Path(manifest.entry).stem}")
+            if not _module_under_dir(module, manifest.directory):
+                _evict_foreign_plugin_modules(manifest)
+                module = _load_by_path(manifest)
         else:
             module = _load_by_path(manifest)
     except PluginError:
