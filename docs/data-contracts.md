@@ -1991,9 +1991,9 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 文件 | 说明 |
 | --- | --- |
 | `feed_catalog.json` | `groups[{id,name,sources[]}]` 与 `quick_links[{id,label,type,url,widget_id?}]`；信源字段 `id/name/type/default_subscribed`，类型 `web` / `rss` / `local_push` |
-| `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/location/deadline/requires_signup/summary/url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
+| `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/location/deadline/requires_signup/summary/url`；通知卡片另含可选字段 `channels`（`course_site` / `email`）、`channel_label`、`dedup_key`、`base_key`、`course`、`course_id`、`tier`（`action` / `info`）、`kind`、`email_summary`、`email_body`、`email_url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
 | `feed_subscriptions.json` | `{source_ids: [...]}` 用户订阅勾选 |
-| `feed_added.json` | `{items: {<item_id>: {ddl_id, added_at}}}` 加待办去重映射 |
+| `feed_added.json` | `{items: {<item_id>: {ddl_id, added_at, auto?}}}` 加待办去重映射；通知流强行动类自动转入时 `auto=true` |
 | `feed_read.json` | `{items: {<item_id>: {read_at}}}` 已阅收纳；`POST /api/info_feed/sync` 与目录更新不会重置 |
 | `academic_calendar.json` | 多学期学年校历（§7.8.1），含 `source` 与 `source_priority` |
 | `academic_calendar_hook.json` | 可选本地视觉 / OCR 钩子 `{webhook, timeout_sec}`；只接受 `127.0.0.1` / `localhost` / `::1` |
@@ -2005,18 +2005,28 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 - `quick_links[].type`：`calendar_widget`（前端内置学年校历面板）、
   `widget`（`widget_id` 指向 `feed_widgets/` 中的原生子视图）或 `link`（外链）；
 - `POST /api/info_feed/catalog` 整体更新目录时保留仍有效的订阅；若旧信源
-  全部失效，则按新目录的 `default_subscribed` 自动回填；
-- 接口：`GET /api/info_feed?filter=subscribed|all&q=&show_read=0|1`、`POST /api/info_feed/subscriptions`
-  （`source_ids` 或 `toggles`）、`POST /api/info_feed/add-ddl`（去重写入待办）、
+  全部失效，则按新目录的 `default_subscribed` 自动回填；目录同步会保留已启用的
+  `notify`（学习通知）分组，新增的默认信源自动加入订阅；
+- 接口：`GET /api/info_feed?filter=subscribed|all&q=&show_read=0|1&channel=course_site|email&unread=0|1`
+  （`channel` 按通知来源筛选，合并卡片同时命中教学网与邮箱；`unread=1` 仅返回未读）、
+  `POST /api/info_feed/subscriptions`（`source_ids` 或 `toggles`）、
+  `POST /api/info_feed/add-ddl`（去重写入待办）、
   `POST /api/info_feed/sync`（`items` 按 id 合并，`replace` 可整体替换）、
   `POST /api/info_feed/catalog`（整体更新目录，失效订阅自动清理）、
-  `POST /api/info_feed/read`（`item_id` + `read`）；
-- 视图 `counts`：`total` 为全部条目，`visible` / `today` 按订阅、关键词与
-  已阅筛选后的结果实时计算，`read` 为已阅总数；
+  `POST /api/info_feed/read`（`item_id` + `read`）、
+  `POST /api/info_feed/read-all`（`channel?` 一键全部已读，返回 `marked/read_count/unread`）、
+  `POST /api/info_feed/notify`（通知卡片幂等入库 + 跨源合并 + 分层自动 DDL，见 §7.8.5）；
+- 视图 `counts`：`total` 为全部条目，`visible` / `today` 按订阅、关键词、来源通道与
+  已阅筛选后的结果实时计算，`read` 为已阅总数，`unread` 为全部未读总数，
+  `unread_channels{course_site,email}` 为各通道未读数（合并卡片在两类中均计 1 次）；
+- 导航未读角标：插件可选导出 `nav_badge(workspace_root) -> {<tab_id>: 未读数}`，
+  宿主导航聚合时写入 `nav_tabs[].badge`；前端可通过 `FolioForge.setTabBadge(tabId, count)`
+  在已读状态变化后即时刷新；
 - 网关指令：`/feed <标题> | <链接>` 写入第一条 `local_push` 信源，
   id 由标题 + 链接哈希生成，重复转发不会产生新条目；
 - 加待办截止时间优先取 `deadline`，其次 `event_time`、`published_at`；
-  备注带入摘要、来源与地点，原文链接写入 `link`；
+  备注带入摘要、来源与地点，课程写入 `course`，原文链接写入 `link`；
+  若工作台已有同课程 / 同标题 / 同截止的待办则直接关联已有 DDL，不重复创建；
 - 示例数据仅使用 `org_main` / `dept_cs` 等中性分组与 `example.com` 链接。
 
 #### 7.8.1 学年校历：`academic_calendar.json`
@@ -2064,8 +2074,11 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 #### 7.8.2 已阅收纳
 
 - `POST /api/info_feed/read`：`{item_id, read}`；`read=false` 即取消已阅。
-- `GET /api/info_feed` 默认隐藏已阅条目；`show_read=1` 时返回并带 `read/read_at`。
-- `feed_read.json` 与 `feed_items.json` 完全解耦：增量同步、目录更新、
+- `POST /api/info_feed/read-all`：`{channel?}` 一键全部标为已读（可按通知通道限定），
+  返回 `{ok, marked, read_count, unread, channel}`；重复调用幂等（`marked=0`）。
+- `GET /api/info_feed` 默认隐藏已阅条目；`show_read=1` 时返回并带 `read/read_at`；
+  `unread=1` 时无论 `show_read` 如何都只返回未读条目。
+- `feed_read.json` 与 `feed_items.json` 完全解耦：增量同步、目录更新、跨源合并、
   订阅切换都不会重置已阅状态。
 
 #### 7.8.3 快捷子视图：`feed_widgets/`
@@ -2139,7 +2152,56 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   用状态胶囊筛选并高亮 `dropped` 原因。
 - 示例：`plugins/info_feed/delivery_queue.example.json`（中性数据）。
 
-#### 7.8.5 多端伴侣：`device_bridge`
+#### 7.8.5 多源通知入库、跨源合并与已读闭环
+
+`POST /api/info_feed/notify` 接收外部 Bot 的结构化通知卡片；全流程幂等，可安全重试：
+
+```json
+{
+  "channel": "course_site",
+  "kind": "assignment",
+  "tier": "action",
+  "course": "示例课程A",
+  "course_id": "",
+  "title": "第五章作业",
+  "summary": "请于12月20日 23:59前提交",
+  "url": "https://example.com/assign/5",
+  "deadline": "2026-12-20 23:59",
+  "event_time": "",
+  "published_at": "2026-12-15 10:00",
+  "dedup_key": "nf-…（可省略，由工作台按同一算法生成）",
+  "base_key": "nf-base-…（可省略）",
+  "email_summary": "",
+  "email_body": "",
+  "email_url": ""
+}
+```
+
+- **来源通道**：`channel` ∈ `course_site`（教学网）/ `email`（邮箱）；首次入库会确保目录
+  存在 `notify` 分组（`notify_course` 教学网通知、`notify_mail` 邮箱同步，
+  `type=local_push`）并订阅默认信源；
+- **确定性 dedup_key**：对课程名 / 课程 ID 与标题先做规范化——去掉空白与常见标点、
+  去掉「教学网通知 / 新作业提醒 / 教务处 / 邮件同步」等前后缀并剥离课程名前缀，
+  再按 2 天（`ordinal // 2`）近似时间窗口哈希：
+  `nf-<sha1(课程键|标题键|窗口桶)[:20]>`；`base_key = nf-base-<sha1(课程键|标题键)[:16]>`
+  不含时间，用于时间窗口内（48 小时）的跨源兜底匹配；
+- **跨源合并**：同 `dedup_key`（或同 `base_key` 且发布时间相差 ≤ 48 小时）再次到达时
+  不新增条目：`channels` 取并集，`channel_label` 变为 `教学网 · 邮件同步`，优先保留
+  教学网原网页 `url`，邮件摘要与原文留在 `email_summary` / `email_body` / `email_url`；
+  条目 `id` 不变，未读只计 1 次，已读状态不被覆盖；同源重复投递返回 `action=duplicate`；
+- **分层路由**：`tier=action`（强行动类：含明确截止时间、新作业发布、考试 / 调课通知）
+  自动写入工作台待办（`source_label=info_feed`，首页「近期紧急 DDL」展示「通知入库」角标）
+  并在 `feed_added.json` 记录 `auto=true`；`tier=info` 只沉淀进资讯流；
+  `tier=system`（系统运维类）直接忽略并返回 `action=ignored`，不进入学习通知流；
+- **响应**：`{ok, action: created|merged|duplicate|ignored, item_id, dedup_key, base_key,
+  channels[], channel_label, tier, ddl_id, ddl_created, unread, item}`；
+- **前端**：「资讯」页提供「全部 / 未读 / 教学网 / 邮箱」筛选与未读数、导航未读角标、
+  「一键全部已读」「标为已读 / 标为未读」「一键转为 DDL」「打开原链接」；
+  「全部 / 教学网 / 邮箱」展示已阅条目，「未读」仅展示未读条目；
+- **三层分流**：常规信息类仅进资讯流，不写入首页监控事件或概览主版面；系统运维类只走
+  外部通道与后台健康简报。
+
+#### 7.8.6 多端伴侣：`device_bridge`
 
 `registry/bundles/device_bridge/` 是官方插件，默认关闭。它只在本机
 `python -m src.web --lan` 部署中启用，接口与状态如下：
@@ -2178,6 +2240,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-15 | 1.22 | `info_feed` 1.3：新增 `POST /api/info_feed/notify` 通知卡片入库（规范化课程 / 标题 + 两天时间窗 `dedup_key`、教学网 + 邮箱跨源合并为「教学网 · 邮件同步」、强行动类自动联动待办并带「通知入库」角标、系统运维类忽略）；新增 `POST /api/info_feed/read-all` 与 `channel` / `unread` 筛选、未读计数；资讯页导航标签未读角标（插件 `nav_badge` 钩子 + `setTabBadge`）、「全部 / 未读 / 教学网 / 邮箱」筛选与卡片「标为已读 / 未读」「一键转为 DDL」「打开原链接」；`save_catalog` 保留通知分组并为新增默认信源自动订阅 |
 | 2026-12-14 | 1.21 | Mobile-First PWA：`< 768px` 隐藏桌面顶栏模块导航，改为底部五入口 +「全部功能」底部抽屉；顶栏/底栏/抽屉/聊天适配 iOS 安全区域；看板、课表、DDL、资讯与资料重排为单列卡片，按钮与输入触控高度 ≥44px；监控侧栏与笔记目录改底部抽屉；PDF 阅读器默认折叠次要工具并提供全屏沉浸；PWA Manifest 主题改 `#f5f7fb`、增加 `display_override` 与快捷方式，应用壳缓存升级 `folioforge-shell-v3` |
 | 2026-12-14 | 1.20 | 临时隧道可靠性：启动前 `cloudflared --version` 校验缓存，损坏自动删除重下；下载与子进程读取环境变量或 Windows 用户系统代理；固定 `--protocol http2 --edge-ip-version 4`；失败状态新增 `error_detail`（最后 5 行 stderr，凭据打码）并在配对面板展示；SSE 连续失败自动降级为 15 秒短轮询 |
 | 2026-12-14 | 1.19 | 多端零配置：`device_bridge` 设置面板改为「同一 Wi-Fi 直连 / 外出 5G / 跨网访问」双标签，`network` 支持 `?address=` 选择 Tailscale 地址；新增 8766 `preflight` / `fix-firewall` 与 8765 本机转发（UAC 精确放行 `LocalSubnet,100.64.0.0/10` 到 8765/8766）；新增 Cloudflare Quick Tunnel 状态机（自动下载官方 `cloudflared`、90 秒启动超时、30 分钟无心跳回收、进程退出/插件停用清理）；外部设备页面每 5 分钟隧道心跳；`local_only` 增加 Cloudflare/反代头拒绝，防止隧道流量获取本机管理权限 |

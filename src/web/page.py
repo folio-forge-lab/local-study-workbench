@@ -117,6 +117,9 @@ button{font:inherit}
 .tab.active{background:#fff;color:var(--blue);border-color:rgba(37,99,235,.18);
   box-shadow:var(--shadow-1);font-weight:650}
 .tab .tab-icon{margin-right:4px;font-size:12px;opacity:.85}
+.tab .tab-unread{margin-left:5px;min-width:17px;height:17px;padding:0 5px;
+  border-radius:999px;background:#ef4444;color:#fff;font-size:10.5px;
+  font-weight:700;line-height:17px;text-align:center;font-variant-numeric:tabular-nums}
 .top-actions{display:flex;align-items:center;gap:8px;flex:none}
 .svc{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);
   background:var(--soft);border:1px solid var(--line);border-radius:var(--radius-pill);
@@ -2523,6 +2526,24 @@ function loadScript(src){
   });
   return TAB_SCRIPTS[src];
 }
+function setTabBadge(tabId, count){
+  const btn = document.querySelector(`#tabs .tab[data-tab="${tabId}"]`);
+  if(!btn) return;
+  const n = Math.max(0, Math.floor(Number(count || 0)));
+  let node = btn.querySelector(".tab-unread");
+  if(!n){ if(node) node.remove(); return; }
+  if(!node){
+    node = document.createElement("span");
+    node.className = "tab-unread";
+    btn.appendChild(node);
+  }
+  node.textContent = n > 99 ? "99+" : String(n);
+}
+function renderTabBadge(tab){
+  const n = Math.max(0, Math.floor(Number((tab && tab.badge) || 0)));
+  return n > 99 ? `<span class="tab-unread">99+</span>`
+    : n > 0 ? `<span class="tab-unread">${n}</span>` : "";
+}
 function rebuildNav(){
   $$("#tabs .tab[data-plugin-id]").forEach(el=>el.remove());
   $$("main > .panel[data-plugin-id]").forEach(el=>el.remove());
@@ -2531,7 +2552,7 @@ function rebuildNav(){
     btn.className = "tab";
     btn.dataset.tab = tab.id;
     btn.dataset.pluginId = tab.plugin_id;
-    btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}`;
+    btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}${renderTabBadge(tab)}`;
     btn.onclick = ()=>switchTab(tab.id);
     $("#tabs").appendChild(btn);
     const panel = document.createElement("section");
@@ -3514,11 +3535,12 @@ function ddlTone(item){
 function renderDdlRow(item){
   const tone = ddlTone(item);
   const dueCls = tone === "red" ? "overdue" : tone === "amber" ? "today" : "";
+  const notifyCls = item.source_label === "info_feed" || item.source === "info_feed";
   return `<div class="ddl-line ${dueCls}">
     <button type="button" class="ddl-check" data-complete="${item.id}"
       title="标记完成" aria-label="标记完成">✓</button>
     <div class="d-main">
-      <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""}</div>
+      <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""} ${notifyCls?badge("amber","通知入库"):""}</div>
       <div class="d-meta">${item.course?esc(item.course):"通用"}${item.place?" · "+esc(item.place):""}</div>
     </div>
     <span class="d-due">${esc(fmtWhen(item.due))}</span>
@@ -4767,7 +4789,7 @@ window.FolioForge = {
   fmtStatus, STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
-  openPluginSettings, registerSettings,
+  openPluginSettings, registerSettings, setTabBadge,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
   openPairingModal, copyPlainText,

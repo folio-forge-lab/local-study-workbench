@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import date, datetime, timedelta
@@ -41,6 +42,78 @@ RECENT_DAYS = 14
 MAX_ITEMS = 5000
 MAX_TEXT = 2000
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+# ------------------------------------------------------------ 通知通道 ----
+CHANNEL_COURSE = "course_site"
+CHANNEL_EMAIL = "email"
+NOTIFY_CHANNELS = (CHANNEL_COURSE, CHANNEL_EMAIL)
+CHANNEL_LABELS = {CHANNEL_COURSE: "教学网", CHANNEL_EMAIL: "邮箱"}
+CHANNEL_MERGED_LABEL = "教学网 · 邮件同步"
+NOTIFY_GROUP_ID = "notify"
+NOTIFY_GROUP_NAME = "学习通知"
+NOTIFY_SOURCE_IDS = {CHANNEL_COURSE: "notify_course",
+                     CHANNEL_EMAIL: "notify_mail"}
+NOTIFY_SOURCES = (
+    {"id": "notify_course", "name": "教学网通知", "type": "local_push",
+     "default_subscribed": True},
+    {"id": "notify_mail", "name": "邮箱同步", "type": "local_push",
+     "default_subscribed": True},
+)
+BUILTIN_NOTIFY_SOURCES = {
+    "notify_course": {"id": "notify_course", "name": "教学网通知",
+                      "type": "local_push",
+                      "type_label": SOURCE_TYPES["local_push"],
+                      "group_id": NOTIFY_GROUP_ID,
+                      "group_name": NOTIFY_GROUP_NAME},
+    "notify_mail": {"id": "notify_mail", "name": "邮箱同步",
+                    "type": "local_push",
+                    "type_label": SOURCE_TYPES["local_push"],
+                    "group_id": NOTIFY_GROUP_ID,
+                    "group_name": NOTIFY_GROUP_NAME},
+}
+TIER_ACTION = "action"
+TIER_INFO = "info"
+TIER_SYSTEM = "system"
+TIERS = (TIER_ACTION, TIER_INFO)
+ACTION_KINDS = ("assignment", "assignment_update", "graded",
+                "content_assign", "exam", "quiz")
+ACTION_TEXT_RE = re.compile(
+    r"(考试|调课|停课|补课|改期|缓考|补考|截止|截至|提交|作业|测验|实验报告|DDL)",
+    re.I)
+WINDOW_DAYS = 2
+SIGNUP_WORDS = ("报名", "登记", "问卷", "扫码", "填写", "注册", "申请", "提交")
+CATEGORY_WORDS = {
+    "教务": ("选课", "考试", "成绩", "缓考", "培养方案", "学籍", "注册", "毕业",
+             "学位", "教学", "课程", "作业", "测验", "截止"),
+    "学术": ("讲座", "论坛", "报告", "学术", "研讨", "论文", "科研", "沙龙"),
+    "就业": ("招聘", "就业", "实习", "宣讲", "职业", "求职"),
+    "活动": ("活动", "比赛", "报名", "社团", "志愿", "演出", "展览"),
+    "通知": ("通知", "公告", "安排", "提醒"),
+}
+_TITLE_FWD_RE = re.compile(
+    r"^\s*(?:转发|回复|转交|Fwd|Re|Fw|FW)\s*[:：]\s*", re.I)
+_DECOR_TOKEN = (
+    r"(?:教学网(?:通知|提醒|公告)?|新作业(?:发布|提醒|通知)?|"
+    r"新公告(?:提醒|通知)?|作业(?:提交|发布)?(?:提醒|通知)|"
+    r"提交提醒|截止提醒|发布提醒|课程(?:公告|通知|提醒)|"
+    r"教务(?:通知|公告|提醒)|教务处|教务部|邮件(?:通知|提醒|同步)?|"
+    r"通知|提醒)")
+_TITLE_BRACKET_PREFIX_RE = re.compile(
+    r"^\s*[【\[(（]\s*" + _DECOR_TOKEN + r"\s*[】\])）]\s*[:：\-—|·]?\s*")
+_TITLE_BARE_PREFIX_RE = re.compile(
+    r"^\s*" + _DECOR_TOKEN + r"\s*[:：\-—|·]\s*")
+_TITLE_BRACKET_SUFFIX_RE = re.compile(
+    r"\s*[-—|·]?\s*[【\[(（]\s*" + _DECOR_TOKEN + r"\s*[】\])）]\s*$")
+_TITLE_BARE_SUFFIX_RE = re.compile(
+    r"(?:\s*[-—|·:：]\s*|\s+)" + _DECOR_TOKEN + r"\s*$")
+_KEY_STRIP_RE = re.compile(
+    r"[\s\u3000（）()【】\[\]《》<>_\-—–·.,，。!！?？:：;；\"'“”‘’|/\\]+")
+_NOTIFY_DATE_Y = re.compile(
+    r"(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?"
+    r"\s*(?:(上午|下午|晚上)?\s*(\d{1,2})\s*[:：]\s*(\d{2}))?")
+_NOTIFY_DATE_M = re.compile(
+    r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+    r"\s*(?:(上午|下午|晚上)?\s*(\d{1,2})\s*[:：]\s*(\d{2}))?")
 
 _HOST_APIS: dict[str, Any] = {}
 
@@ -96,6 +169,185 @@ def _safe_url(value: Any) -> str:
     if text.startswith(("https://", "http://")):
         return text[:500]
     return ""
+
+
+def normalize_course(value: Any) -> str:
+    return _KEY_STRIP_RE.sub("", str(value or "")).casefold()
+
+
+def normalize_title(value: Any, course: Any = "") -> str:
+    """规范化通知标题：去掉「教学网通知 / 新作业提醒」等前后缀与课程名前缀。"""
+    text = " ".join(str(value or "").split())
+    text = _TITLE_FWD_RE.sub("", text)
+    for _ in range(3):
+        updated = _TITLE_BRACKET_PREFIX_RE.sub("", text)
+        updated = _TITLE_BARE_PREFIX_RE.sub("", updated)
+        if updated == text:
+            break
+        text = updated
+    for _ in range(2):
+        updated = _TITLE_BRACKET_SUFFIX_RE.sub("", text)
+        updated = _TITLE_BARE_SUFFIX_RE.sub("", updated)
+        if updated == text:
+            break
+        text = updated
+    course_text = str(course or "").strip()
+    if course_text:
+        escaped = re.escape(course_text)
+        text = re.sub(
+            r"^\s*[【\[(（]?\s*" + escaped
+            + r"\s*[】\])）]?\s*[:：\-—|·]?\s*", "", text, flags=re.I)
+    return text.strip(" \t\r\n-—·|:：,，;；")
+
+
+def normalize_title_key(value: Any, course: Any = "") -> str:
+    return _KEY_STRIP_RE.sub("", normalize_title(value, course)).casefold()
+
+
+def _parse_when(value: Any, now: datetime | None = None) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    text = str(value or "").strip()
+    match = re.search(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})", text)
+    if match:
+        try:
+            return datetime(int(match.group(1)), int(match.group(2)),
+                            int(match.group(3)))
+        except ValueError:
+            pass
+    return now or _now()
+
+
+def _course_key(course: Any, course_id: Any) -> str:
+    return normalize_course(course_id) or normalize_course(course)
+
+
+def notification_base_key(course: Any = "", course_id: Any = "",
+                          title: Any = "") -> str:
+    seed = "%s|%s" % (_course_key(course, course_id),
+                      normalize_title_key(title, course))
+    return "nf-base-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+
+
+def notification_dedup_key(course: Any = "", course_id: Any = "",
+                           title: Any = "", when: Any = None,
+                           now: datetime | None = None) -> str:
+    bucket = _parse_when(when, now=now).date().toordinal() // WINDOW_DAYS
+    seed = "%s|%s|%d" % (_course_key(course, course_id),
+                         normalize_title_key(title, course), bucket)
+    return "nf-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:20]
+
+
+def channel_label(channels: Any) -> str:
+    values = [item for item in (channels or []) if item in NOTIFY_CHANNELS]
+    if CHANNEL_COURSE in values and CHANNEL_EMAIL in values:
+        return CHANNEL_MERGED_LABEL
+    if CHANNEL_COURSE in values:
+        return CHANNEL_LABELS[CHANNEL_COURSE]
+    if CHANNEL_EMAIL in values:
+        return CHANNEL_LABELS[CHANNEL_EMAIL]
+    return ""
+
+
+def infer_tier(payload: dict[str, Any]) -> str:
+    tier = str(payload.get("tier") or "").strip().lower()
+    if tier in (TIER_ACTION, TIER_INFO, TIER_SYSTEM):
+        return tier
+    kind = str(payload.get("kind") or "").strip().lower()
+    if kind in ACTION_KINDS or str(payload.get("deadline") or "").strip():
+        return TIER_ACTION
+    text = " ".join(str(payload.get(key) or "") for key in
+                    ("title", "summary", "email_summary"))
+    if ACTION_TEXT_RE.search(text):
+        return TIER_ACTION
+    return TIER_INFO
+
+
+def _dt_value(year: int, month: int, day: int, meridiem: str,
+              hour: str, minute: str) -> str:
+    try:
+        current = datetime(year, month, day)
+    except ValueError:
+        return ""
+    if hour and minute:
+        hh = int(hour)
+        if meridiem in ("下午", "晚上") and hh < 12:
+            hh += 12
+        if meridiem == "上午" and hh == 12:
+            hh = 0
+        if not 0 <= hh <= 23:
+            return ""
+        return current.strftime("%Y-%m-%d") + " %02d:%s" % (hh, minute)
+    return current.strftime("%Y-%m-%d")
+
+
+def parse_notice_dates(text: Any, now: datetime | None = None
+                       ) -> tuple[str, str]:
+    """从通知正文里提取活动时间与截止时间（无外部依赖的轻量解析）。"""
+    source = str(text or "")
+    moment = now or _now()
+    candidates: list[tuple[int, int, str]] = []
+    for pattern, has_year in ((_NOTIFY_DATE_Y, True), (_NOTIFY_DATE_M, False)):
+        for match in pattern.finditer(source):
+            if has_year:
+                year = int(match.group(1))
+                month, day = int(match.group(2)), int(match.group(3))
+                meridiem = match.group(4) or ""
+                hour, minute = match.group(5) or "", match.group(6) or ""
+            else:
+                year = moment.year
+                month, day = int(match.group(1)), int(match.group(2))
+                meridiem = match.group(3) or ""
+                hour, minute = match.group(4) or "", match.group(5) or ""
+            value = _dt_value(year, month, day, meridiem, hour, minute)
+            if value:
+                candidates.append((match.start(), match.end(), value))
+    candidates.sort(key=lambda row: row[0])
+    deadline = event_time = ""
+    for start, end, value in candidates:
+        context = source[max(0, start - 16):min(len(source), end + 16)]
+        if not deadline and re.search(
+                r"截止|截至|报名|登记|申请|提交|前完成|止于", context):
+            deadline = value
+        elif not event_time:
+            event_time = value
+    if not deadline and re.search(r"截止|报名|登记|申请", source) \
+            and candidates:
+        deadline = candidates[0][2]
+        if event_time == deadline:
+            event_time = ""
+    return event_time, deadline
+
+
+def _notify_category(payload: dict[str, Any], text: str) -> str:
+    category = _clean_text(payload.get("category"), 20)
+    if category in CATEGORIES:
+        return category
+    for name, words in CATEGORY_WORDS.items():
+        if any(word in text for word in words):
+            return name
+    return "通知"
+
+
+def _notify_location(payload: dict[str, Any], text: str) -> str:
+    location = _clean_text(payload.get("location"), 120)
+    if location:
+        return location
+    for pattern in (
+            r"(?:地点|地址|举办地点|活动地点)\s*[:：]\s*"
+            r"([^\s，。；;、]{2,30})",
+            r"在\s*([^，。；;\s]{2,24}?)(?:举行|举办|开展)"):
+        match = re.search(pattern, text)
+        if match:
+            return match.group(1).strip()[:60]
+    return ""
+
+
+def _normalize_channels(raw: dict[str, Any]) -> list[str]:
+    listed = raw.get("channels") if isinstance(raw.get("channels"), list) \
+        else [raw.get("channel")]
+    found = {str(value or "").strip().lower() for value in listed}
+    return [channel for channel in NOTIFY_CHANNELS if channel in found]
 
 
 def normalize_catalog(raw: Any) -> dict[str, Any]:
@@ -237,23 +489,70 @@ def load_catalog(workspace: Workspace) -> dict[str, Any]:
 def save_catalog(workspace: Workspace, raw: Any) -> dict[str, Any]:
     """整体写入目录；保留有效订阅，旧信源全部失效时按默认信源回填。"""
     ensure_state(workspace)
+    catalog_path = state_path(workspace, CATALOG_FILE.name)
+    previous_catalog = normalize_catalog(_read_json(catalog_path, {}))
     catalog = normalize_catalog(raw)
     if not catalog["groups"]:
         raise FeedError("目录至少需要一个分组。")
+    # 通知通道分组一旦启用就随目录同步保留，避免外部目录覆盖把通知流信源清掉。
+    old_notify = next((group for group in previous_catalog["groups"]
+                       if group["id"] == NOTIFY_GROUP_ID), None)
+    if old_notify is not None and not any(
+            group["id"] == NOTIFY_GROUP_ID for group in catalog["groups"]):
+        catalog["groups"].append(old_notify)
+    old_source_ids = {source["id"] for group in previous_catalog["groups"]
+                      for source in group["sources"]}
     subs_path = state_path(workspace, SUBS_FILE.name)
     previous_payload = _read_json(subs_path, {})
     previous = [str(item) for item in
                 (previous_payload.get("source_ids")
                  if isinstance(previous_payload, dict) else []) or []]
     catalog["updated_at"] = _stamp()
-    _write_json(workspace, state_path(workspace, CATALOG_FILE.name), catalog)
+    _write_json(workspace, catalog_path, catalog)
     known = set(_source_index(catalog))
     valid = [source_id for source_id in previous if source_id in known]
+    if previous_catalog["groups"]:
+        for group in catalog["groups"]:
+            for source in group["sources"]:
+                if source["id"] in old_source_ids \
+                        or not source["default_subscribed"]:
+                    continue
+                if source["id"] not in valid:
+                    valid.append(source["id"])
     if previous and not valid:
         valid = [source["id"] for group in catalog["groups"]
                  for source in group["sources"]
                  if source["default_subscribed"]]
     save_subscriptions(workspace, valid)
+    return catalog
+
+
+def ensure_notify_sources(workspace: Workspace) -> dict[str, Any]:
+    """确保通知通道（教学网 / 邮箱）的信源分组存在，并订阅默认新信源。"""
+    catalog = load_catalog(workspace)
+    group = next((row for row in catalog["groups"]
+                  if row["id"] == NOTIFY_GROUP_ID), None)
+    changed = False
+    if group is None:
+        catalog["groups"].append({
+            "id": NOTIFY_GROUP_ID, "name": NOTIFY_GROUP_NAME,
+            "sources": [],
+        })
+        group = catalog["groups"][-1]
+        changed = True
+    existing = {source["id"] for source in group["sources"]}
+    for source in NOTIFY_SOURCES:
+        if source["id"] not in existing:
+            group["sources"].append(dict(source))
+            changed = True
+    if changed:
+        catalog = normalize_catalog(catalog)
+        catalog["updated_at"] = _stamp()
+        _write_json(workspace, state_path(workspace, CATALOG_FILE.name),
+                    catalog)
+        subs = set(load_subscriptions(workspace))
+        subs.update(source["id"] for source in NOTIFY_SOURCES)
+        save_subscriptions(workspace, sorted(subs))
     return catalog
 
 
@@ -279,13 +578,13 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
         title = _clean_text(raw.get("title"), 200)
         if not item_id or item_id in seen:
             continue
-        if not source_id or source_id not in sources:
+        source = sources.get(source_id) or BUILTIN_NOTIFY_SOURCES.get(source_id)
+        if source is None:
             warnings.append(f"条目 {item_id} 的信源不存在，已跳过")
             continue
         if not title:
             continue
         seen.add(item_id)
-        source = sources[source_id]
         category = _clean_text(raw.get("category"), 20)
         if category not in CATEGORIES:
             category = "其他"
@@ -300,6 +599,10 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
                 break
         if not feed_date:
             feed_date = date.today().isoformat()
+        channels = _normalize_channels(raw)
+        tier = _clean_text(raw.get("tier"), 12).lower()
+        if tier not in TIERS:
+            tier = ""
         items.append({
             "id": item_id,
             "source_id": source_id,
@@ -317,6 +620,17 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
             "summary": _clean_text(raw.get("summary"), MAX_TEXT),
             "url": _safe_url(raw.get("url")),
             "date": feed_date,
+            "channels": channels,
+            "channel_label": channel_label(channels),
+            "dedup_key": _clean_text(raw.get("dedup_key"), 80),
+            "base_key": _clean_text(raw.get("base_key"), 80),
+            "course": _clean_text(raw.get("course"), 80),
+            "course_id": _clean_text(raw.get("course_id"), 80),
+            "tier": tier,
+            "kind": _clean_text(raw.get("kind"), 32),
+            "email_summary": _clean_text(raw.get("email_summary"), MAX_TEXT),
+            "email_body": _clean_text(raw.get("email_body"), MAX_TEXT),
+            "email_url": _safe_url(raw.get("email_url")),
         })
         if len(items) >= MAX_ITEMS:
             warnings.append(f"条目超过 {MAX_ITEMS} 条，已截断")
@@ -383,7 +697,36 @@ def mark_read(workspace: Workspace, item_id: str, *, read: bool = True,
         items.pop(wanted, None)
     _save_read(workspace, items)
     return {"ok": True, "item_id": wanted, "read": bool(read),
-            "read_count": len(items)}
+            "read_count": len(items), "unread": unread_count(workspace)}
+
+
+def unread_count(workspace: Workspace) -> int:
+    items = load_items(workspace)
+    read_map = load_read(workspace)
+    return sum(1 for item in items if item["id"] not in read_map)
+
+
+def mark_all_read(workspace: Workspace, *, channel: str = "",
+                  now: datetime | None = None) -> dict[str, Any]:
+    """一键全部已读；可按通知通道（教学网 / 邮箱）限定范围。"""
+    channel = str(channel or "").strip().lower()
+    if channel not in NOTIFY_CHANNELS:
+        channel = ""
+    items = load_items(workspace)
+    read_items = load_read(workspace)
+    stamp = _stamp(now)
+    marked = 0
+    for item in items:
+        if channel and channel not in item["channels"]:
+            continue
+        if item["id"] in read_items:
+            continue
+        read_items[item["id"]] = {"read_at": stamp}
+        marked += 1
+    if marked:
+        _save_read(workspace, read_items)
+    return {"ok": True, "marked": marked, "read_count": len(read_items),
+            "unread": unread_count(workspace), "channel": channel}
 
 
 # ------------------------------------------------------------ 待办映射 ----
@@ -424,6 +767,43 @@ def _todo_due(item: dict[str, Any],
     return (now or _now()).strftime("%Y-%m-%d 23:59")
 
 
+def _action_due(item: dict[str, Any],
+                now: datetime | None = None) -> str:
+    """强行动类自动转 DDL 的截止时间：优先显式截止 / 活动时间，否则明天 23:59。"""
+    for value in (item.get("deadline"), item.get("event_time")):
+        text = str(value or "").strip()
+        if not text:
+            continue
+        candidate = text if ":" in text else text[:10] + " 23:59"
+        if parse_due(candidate) is not None:
+            return candidate
+    return ((now or _now()) + timedelta(days=1)).strftime("%Y-%m-%d 23:59")
+
+
+def _find_matching_ddl(workspace: Workspace, item: dict[str, Any],
+                       due: str) -> int:
+    """工作台里已有同课程 / 同标题 / 同截止的待办时直接关联，避免重复建 DDL。"""
+    try:
+        from src.contracts.models import load_ddls
+        rows = load_ddls(Path(workspace.root) / "ddls.json")
+    except Exception:  # noqa: BLE001 - 读取失败按未命中处理
+        return 0
+    title_key = normalize_title_key(item.get("title"), item.get("course"))
+    course_key = normalize_course(item.get("course"))
+    due_text = str(due or "").strip()
+    for row in rows:
+        if row.status not in ("pending", "pending_confirm"):
+            continue
+        if str(row.due or "").strip() != due_text:
+            continue
+        if normalize_title_key(row.title, row.course) != title_key:
+            continue
+        if course_key and normalize_course(row.course) != course_key:
+            continue
+        return int(row.id or 0)
+    return 0
+
+
 def bind_host_api(root: str | Path, host_api: Any) -> None:
     _HOST_APIS[str(Path(root).resolve())] = host_api
 
@@ -433,7 +813,8 @@ def host_api_for(root: str | Path) -> Any:
 
 
 def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
-                now: datetime | None = None) -> dict[str, Any]:
+                now: datetime | None = None, auto: bool = False
+                ) -> dict[str, Any]:
     item = _find_item(workspace, item_id)
     if item is None:
         raise FeedError("未找到对应的资讯条目。")
@@ -442,31 +823,48 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
     if existing:
         return {"ok": True, "already": True, "item_id": item["id"],
                 "ddl_id": int(existing.get("ddl_id") or 0),
-                "added_at": str(existing.get("added_at") or "")}
-    due = _todo_due(item, now)
+                "added_at": str(existing.get("added_at") or ""),
+                "auto": bool(existing.get("auto"))}
+    due = _action_due(item, now) if auto else _todo_due(item, now)
+    link = item.get("url") or item.get("email_url") or ""
+    label = item.get("channel_label") or item.get("source_name") or ""
     note_parts = [item.get("summary") or "",
-                  f"来源：{item['source_name']}"]
+                  ("来源：%s" % label) if label else ""]
     if item.get("location"):
         note_parts.append(f"地点：{item['location']}")
     note = "；".join(part for part in note_parts if part)[:1000]
+    matched = _find_matching_ddl(workspace, item, due)
+    if matched:
+        entry = {"ddl_id": matched, "added_at": _stamp(now), "linked": True}
+        if auto:
+            entry["auto"] = True
+        added[item["id"]] = entry
+        _save_added(workspace, added)
+        return {"ok": True, "already": True, "linked": True,
+                "item_id": item["id"], "ddl_id": matched, "due": due,
+                "title": item["title"]}
     api = host_api or host_api_for(workspace.root)
     if api is not None and hasattr(api, "add_ddl"):
         row = api.add_ddl(title=item["title"], due=due, note=note,
-                          link=item.get("url") or "", course="",
+                          link=link, course=item.get("course") or "",
                           semester=workspace.semester_id,
                           source_label="info_feed")
     else:
         from src.planner.ddl import add_ddl
-        row = add_ddl(Path(workspace.root) / "ddls.json", course="",
-                      title=item["title"], due=due, note=note,
-                      link=item.get("url") or "",
+        row = add_ddl(Path(workspace.root) / "ddls.json",
+                      course=item.get("course") or "",
+                      title=item["title"], due=due, note=note, link=link,
                       semester=workspace.semester_id,
                       source_label="info_feed")
     ddl_id = int(row.get("id") or 0)
-    added[item["id"]] = {"ddl_id": ddl_id, "added_at": _stamp(now)}
+    entry = {"ddl_id": ddl_id, "added_at": _stamp(now)}
+    if auto:
+        entry["auto"] = True
+    added[item["id"]] = entry
     _save_added(workspace, added)
     return {"ok": True, "already": False, "item_id": item["id"],
-            "ddl_id": ddl_id, "due": due, "title": item["title"]}
+            "ddl_id": ddl_id, "due": due, "title": item["title"],
+            "auto": bool(auto)}
 
 
 # ------------------------------------------------------------ 视图与同步 ----
@@ -482,9 +880,13 @@ def semester_context(workspace: Workspace) -> dict[str, Any]:
 
 
 def view(workspace: Workspace, *, filter_mode: str = "subscribed",
-         query: str = "", show_read: bool = False,
-         now: datetime | None = None) -> dict[str, Any]:
+         query: str = "", show_read: bool = False, channel: str = "",
+         unread_only: bool = False, now: datetime | None = None
+         ) -> dict[str, Any]:
     filter_mode = "all" if str(filter_mode).lower() == "all" else "subscribed"
+    channel = str(channel or "").strip().lower()
+    if channel not in NOTIFY_CHANNELS:
+        channel = ""
     keyword = str(query or "").strip().casefold()
     moment = now or _now()
     today = moment.date()
@@ -496,10 +898,18 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
     sources = _source_index(catalog)
     recent_cutoff = (today - timedelta(days=RECENT_DAYS)).isoformat()
     recent_counts: dict[str, int] = {}
+    unread_total = 0
+    unread_channels = {CHANNEL_COURSE: 0, CHANNEL_EMAIL: 0}
     for item in items:
         if item["date"] >= recent_cutoff:
             recent_counts[item["source_id"]] = recent_counts.get(
                 item["source_id"], 0) + 1
+        if item["id"] in read_map:
+            continue
+        unread_total += 1
+        for name in item.get("channels") or []:
+            if name in unread_channels:
+                unread_channels[name] += 1
     groups_out = []
     subscribed_sources = 0
     total_sources = 0
@@ -531,32 +941,42 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
     visible: list[dict[str, Any]] = []
     today_count = 0
     for item in items:
-        source = sources.get(item["source_id"])
+        source = sources.get(item["source_id"]) \
+            or BUILTIN_NOTIFY_SOURCES.get(item["source_id"])
         if source is None:
             continue
         subscribed = item["source_id"] in subscriptions
         if filter_mode == "subscribed" and not subscribed:
             continue
+        if channel and channel not in item["channels"]:
+            continue
         haystack = " ".join((item["title"], item["source_name"],
-                             item["location"])).casefold()
+                             item["location"], item["course"],
+                             item["summary"])).casefold()
         if keyword and keyword not in haystack:
             continue
         read_entry = read_map.get(item["id"]) or {}
         is_read = item["id"] in read_map
-        if is_read and not show_read:
+        if is_read and (unread_only or not show_read):
             continue
         if item["date"] == today.isoformat():
             today_count += 1
         row = dict(item)
         row.update({
+            "source_name": source["name"],
+            "source_type": source["type"],
+            "group_id": source["group_id"],
+            "group_name": source["group_name"],
             "subscribed": subscribed,
             "added": item["id"] in added,
             "added_ddl_id": int((added.get(item["id"]) or {}).get("ddl_id")
                                 or 0),
             "added_at": str((added.get(item["id"]) or {}).get("added_at")
                             or ""),
+            "added_auto": bool((added.get(item["id"]) or {}).get("auto")),
             "read": is_read,
             "read_at": str(read_entry.get("read_at") or ""),
+            "unread": not is_read,
         })
         visible.append(row)
 
@@ -579,13 +999,22 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
         "filter": filter_mode,
         "query": str(query or ""),
         "show_read": bool(show_read),
+        "channel": channel,
+        "unread_only": bool(unread_only),
         "source_types": SOURCE_TYPES,
         "categories": list(CATEGORIES),
+        "channels": {
+            CHANNEL_COURSE: CHANNEL_LABELS[CHANNEL_COURSE],
+            CHANNEL_EMAIL: CHANNEL_LABELS[CHANNEL_EMAIL],
+            "merged": CHANNEL_MERGED_LABEL,
+        },
         "counts": {
             "total": len(items),
             "visible": len(visible),
             "today": today_count,
             "read": len(read_map),
+            "unread": unread_total,
+            "unread_channels": unread_channels,
             "subscribed_sources": subscribed_sources,
             "sources": total_sources,
         },
@@ -620,6 +1049,258 @@ def sync_items(workspace: Workspace, raw_items: Any, *,
     })
     return {"ok": True, "added": added, "updated": updated,
             "total": len(merged), "warnings": warnings}
+
+
+def _save_notify_items(workspace: Workspace, items: list[dict[str, Any]],
+                       *, now: datetime | None = None) -> list[dict[str, Any]]:
+    catalog = load_catalog(workspace)
+    normalized = _normalize_items(items, _source_index(catalog))["items"]
+    _write_json(workspace, state_path(workspace, ITEMS_FILE.name), {
+        "schema_version": SCHEMA_VERSION,
+        "updated_at": _stamp(now),
+        "items": normalized,
+    })
+    return normalized
+
+
+def _merge_channels(existing: Any, incoming: Any) -> list[str]:
+    found = set(existing or []) | set(incoming or [])
+    return [name for name in NOTIFY_CHANNELS if name in found]
+
+
+def ingest_notification(workspace: Workspace, payload: Any, *,
+                        host_api: Any = None,
+                        now: datetime | None = None) -> dict[str, Any]:
+    """接收 Bot 通知卡片：跨源幂等合并 + 强行动类自动联动 DDL。
+
+    相同 dedup_key（或同 base_key 且发布时间在近似时间窗口内）的教学网 / 邮箱
+    两张卡片会合并成同一条目，来源标签变为「教学网 · 邮件同步」，未读只计 1 次。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    moment = now or _now()
+    tier = infer_tier(payload)
+    if tier == TIER_SYSTEM:
+        return {
+            "ok": True, "action": "ignored", "reason": "system_ops",
+            "item_id": "", "dedup_key": "", "channels": [],
+            "channel_label": "", "tier": TIER_SYSTEM, "ddl_id": 0,
+            "ddl_created": False, "unread": unread_count(workspace),
+        }
+    channel = str(payload.get("channel") or "").strip().lower()
+    if channel not in NOTIFY_CHANNELS:
+        raise FeedError("不支持的来源通道（仅支持 course_site / email）。")
+    title = _clean_text(payload.get("title"), 200)
+    if not title:
+        raise FeedError("缺少通知标题。")
+    course = _clean_text(payload.get("course"), 80)
+    course_id = _clean_text(payload.get("course_id"), 80)
+    summary = _clean_text(payload.get("summary"), MAX_TEXT) or title
+    email_summary = _clean_text(payload.get("email_summary"), MAX_TEXT)
+    email_body = _clean_text(payload.get("email_body"), MAX_TEXT)
+    published = _clean_text(payload.get("published_at"), 40) \
+        or moment.strftime("%Y-%m-%d %H:%M")
+    deadline = _clean_text(payload.get("deadline"), 40)
+    event_time = _clean_text(payload.get("event_time"), 40)
+    if not deadline and not event_time:
+        parsed_event, parsed_deadline = parse_notice_dates(
+            " ".join((title, summary)), now=moment)
+        deadline = parsed_deadline
+        event_time = parsed_event
+    url = _safe_url(payload.get("url"))
+    email_url = _safe_url(payload.get("email_url"))
+    if channel == CHANNEL_EMAIL:
+        email_summary = email_summary or summary
+        email_url = email_url or url
+        url = ""
+    dedup_key = _clean_text(payload.get("dedup_key"), 80) \
+        or notification_dedup_key(course, course_id, title,
+                                  when=published, now=moment)
+    base_key = _clean_text(payload.get("base_key"), 80) \
+        or notification_base_key(course, course_id, title)
+    kind = _clean_text(payload.get("kind"), 32)
+    text = " ".join((title, summary))
+    location = _notify_location(payload, text)
+    category = _notify_category(payload, " ".join((title, summary, course)))
+    requires_signup = bool(payload.get("requires_signup")) \
+        or any(word in text for word in SIGNUP_WORDS)
+    catalog = ensure_notify_sources(workspace)
+    sources = _source_index(catalog)
+    source_id = _clean_text(payload.get("source_id"), 40)
+    if source_id not in sources:
+        source_id = NOTIFY_SOURCE_IDS[channel]
+    source = sources.get(source_id) or BUILTIN_NOTIFY_SOURCES[source_id]
+
+    lock = FileLock(
+        str(state_path(workspace, "feed_notify.json")) + ".lock",
+        tag="info-feed-notify", timeout=10.0)
+    with lock:
+        items = load_items(workspace)
+        by_id = {row["id"]: row for row in items}
+        existing = None
+        if dedup_key and ("feed-" + dedup_key) in by_id:
+            existing = by_id["feed-" + dedup_key]
+        if existing is None and dedup_key:
+            existing = next((row for row in items
+                             if row.get("dedup_key") == dedup_key), None)
+        if existing is None and base_key:
+            moment_ts = _parse_when(published, now=moment)
+            candidates: list[tuple[float, dict[str, Any]]] = []
+            for row in items:
+                if not row.get("channels"):
+                    continue
+                row_base = row.get("base_key") or notification_base_key(
+                    row.get("course"), row.get("course_id"), row.get("title"))
+                if row_base != base_key:
+                    continue
+                row_ts = _parse_when(
+                    row.get("published_at") or row.get("date"), now=moment)
+                delta = abs((moment_ts - row_ts).total_seconds())
+                if delta <= WINDOW_DAYS * 86400:
+                    candidates.append((delta, row))
+            if candidates:
+                candidates.sort(key=lambda pair: pair[0])
+                existing = candidates[0][1]
+
+        action = "created"
+        if existing is not None:
+            merged = dict(existing)
+            changes = False
+            old_channels = list(merged.get("channels") or [])
+            channels = _merge_channels(old_channels, [channel])
+            if channels != old_channels:
+                merged["channels"] = channels
+                merged["channel_label"] = channel_label(channels)
+                changes = True
+            if not merged.get("dedup_key") and dedup_key:
+                merged["dedup_key"] = dedup_key
+                changes = True
+            if not merged.get("base_key") and base_key:
+                merged["base_key"] = base_key
+                changes = True
+            if course and not merged.get("course"):
+                merged["course"] = course
+                changes = True
+            if course_id and not merged.get("course_id"):
+                merged["course_id"] = course_id
+                changes = True
+            if channel == CHANNEL_EMAIL and email_summary \
+                    and email_summary != merged.get("email_summary"):
+                merged["email_summary"] = email_summary
+                changes = True
+            if email_url and not merged.get("email_url"):
+                merged["email_url"] = email_url
+                changes = True
+            if email_body and not merged.get("email_body"):
+                merged["email_body"] = email_body
+                changes = True
+            if channel == CHANNEL_COURSE and url \
+                    and not merged.get("url"):
+                merged["url"] = url
+                changes = True
+            if channel == CHANNEL_COURSE and summary \
+                    and summary != merged.get("summary") \
+                    and merged.get("summary") in (
+                        "", merged.get("title"), merged.get("email_summary")):
+                merged["summary"] = summary
+                changes = True
+            if deadline and merged.get("deadline") != deadline:
+                merged["deadline"] = deadline
+                changes = True
+            if event_time and merged.get("event_time") != event_time:
+                merged["event_time"] = event_time
+                changes = True
+            if tier == TIER_ACTION and merged.get("tier") != TIER_ACTION:
+                merged["tier"] = TIER_ACTION
+                changes = True
+            elif not merged.get("tier"):
+                merged["tier"] = tier
+                changes = True
+            if kind and not merged.get("kind"):
+                merged["kind"] = kind
+                changes = True
+            if category and merged.get("category") in ("", "其他", "通知") \
+                    and merged.get("category") != category:
+                merged["category"] = category
+                changes = True
+            if requires_signup and not merged.get("requires_signup"):
+                merged["requires_signup"] = True
+                changes = True
+            if location and not merged.get("location"):
+                merged["location"] = location
+                changes = True
+            if changes:
+                items = [merged if row["id"] == existing["id"] else row
+                         for row in items]
+                _save_notify_items(workspace, items, now=moment)
+                action = "merged"
+            else:
+                action = "duplicate"
+            stored_item = merged
+        else:
+            item = {
+                "id": "feed-" + dedup_key,
+                "source_id": source_id,
+                "group_id": source["group_id"],
+                "category": category,
+                "title": title,
+                "published_at": published,
+                "event_time": event_time,
+                "location": location,
+                "deadline": deadline,
+                "requires_signup": requires_signup,
+                "summary": summary,
+                "url": url,
+                "channels": [channel],
+                "dedup_key": dedup_key,
+                "base_key": base_key,
+                "course": course,
+                "course_id": course_id,
+                "tier": tier,
+                "kind": kind,
+                "email_summary": email_summary,
+                "email_body": email_body,
+                "email_url": email_url,
+            }
+            items.append(item)
+            normalized = _save_notify_items(workspace, items, now=moment)
+            stored_item = next((row for row in normalized
+                                if row["id"] == item["id"]), item)
+        item_id = str(stored_item.get("id") or "")
+        ddl_id = 0
+        ddl_created = False
+        if stored_item.get("tier") == TIER_ACTION:
+            res = add_to_todo(workspace, item_id, host_api=host_api,
+                              now=moment, auto=True)
+            ddl_id = int(res.get("ddl_id") or 0)
+            ddl_created = not res.get("already")
+        normalized_now = load_items(workspace)
+        current = next((row for row in normalized_now
+                        if row["id"] == item_id), stored_item)
+        return {
+            "ok": True,
+            "action": action,
+            "item_id": item_id,
+            "dedup_key": current.get("dedup_key") or dedup_key,
+            "base_key": current.get("base_key") or base_key,
+            "channels": list(current.get("channels") or []),
+            "channel_label": current.get("channel_label")
+            or channel_label(current.get("channels")),
+            "tier": current.get("tier") or tier,
+            "ddl_id": ddl_id,
+            "ddl_created": ddl_created,
+            "unread": unread_count(workspace),
+            "item": {
+                "id": item_id,
+                "title": current.get("title") or title,
+                "course": current.get("course") or course,
+                "published_at": current.get("published_at") or published,
+                "summary": current.get("summary") or summary,
+                "url": current.get("url") or "",
+                "email_summary": current.get("email_summary") or "",
+                "channels": list(current.get("channels") or []),
+                "channel_label": current.get("channel_label") or "",
+            },
+        }
 
 
 # ------------------------------------------------------------ 健康探针 ----

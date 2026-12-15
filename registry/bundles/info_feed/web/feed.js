@@ -8,6 +8,10 @@
     "教务": "blue", "学术": "violet", "就业": "teal",
     "活动": "amber", "通知": "slate", "其他": "slate",
   };
+  const MODE_LABELS = {
+    all: "全部", unread: "未读", course_site: "教学网", email: "邮箱",
+  };
+  const CHANNEL_TONES = { course_site: "blue", email: "teal", merged: "violet" };
   const STATUS_TONES = {
     open: ["green", "开餐中"], closed: ["slate", "已闭餐"],
     planned: ["blue", "按作息"], unknown: ["amber", "时段未配置"],
@@ -42,7 +46,7 @@
 
   let DATA = null;
   let STATE = {
-    filter: "subscribed", q: "", showRead: false,
+    mode: "all", q: "",
     view: "feed", widgetId: "", widget: null,
     widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
     calendar: null, calendarMode: "view", importImage: "", importCalendar: null,
@@ -87,6 +91,12 @@
   .if-deadline{color:#b45309;font-weight:650}
   .if-summary{font-size:12.5px;color:var(--text);margin-top:5px;line-height:1.65;
     display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .if-email-note{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.6;
+    background:var(--soft);border-radius:8px;padding:5px 8px;word-break:break-word}
+  .if-email-note b{color:var(--text);margin-right:5px;font-weight:650}
+  .if-unread-count{display:inline-block;min-width:16px;padding:0 5px;line-height:16px;
+    border-radius:999px;background:#ef4444;color:#fff;font-size:10.5px;
+    font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
   .if-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
   .if-card .hint{margin-left:2px}
   .if-modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.46);z-index:70;
@@ -644,50 +654,86 @@
   function renderCounts(panel){
     const box = panel.querySelector("#if-counts");
     const counts = (DATA && DATA.counts) || {};
-    const scope = (DATA && DATA.filter) === "all" ? "全部来源" : "已订阅来源";
     box.innerHTML = [
       badge("blue", `共 ${counts.visible || 0} 条`),
       `<button type="button" class="if-subs-badge" id="if-subs-badge"
         title="点击管理订阅">信源已订阅 ${counts.subscribed_sources || 0}/${counts.sources || 0}</button>`,
-      badge("amber", `今天 ${counts.today || 0} 条`),
-      `<span class="hint">${scope}${(DATA && DATA.show_read)
-        ? " · 含已阅" : " · 仅未读"}</span>`,
+      badge("amber", `未读 ${counts.unread || 0} 条`),
+      badge("slate", `今天 ${counts.today || 0} 条`),
+      `<span class="hint">${(DATA && DATA.unread_only) ? "仅未读" : "含已阅"}</span>`,
+      `<span class="spacer"></span>`,
+      `<button type="button" class="btn ghost small" id="if-read-all"
+        title="已阅状态保存在 state/feed_read.json"
+        ${(counts.unread || 0) > 0 ? "" : "disabled"}>一键全部已读</button>`,
     ].join("");
     const badgeBtn = box.querySelector("#if-subs-badge");
     if(badgeBtn) badgeBtn.onclick = ()=>openSubscriptions(PANEL || panel);
+    const readAll = box.querySelector("#if-read-all");
+    if(readAll) readAll.onclick = ()=>markAllRead(readAll);
+  }
+
+  function channelMeta(item){
+    const channels = Array.isArray(item && item.channels) ? item.channels : [];
+    const hasCourse = channels.indexOf("course_site") >= 0;
+    const hasMail = channels.indexOf("email") >= 0;
+    if(hasCourse && hasMail){
+      return {tone: CHANNEL_TONES.merged,
+        label: (item && item.channel_label) || "教学网 · 邮件同步"};
+    }
+    if(hasCourse){
+      return {tone: CHANNEL_TONES.course_site,
+        label: (item && item.channel_label) || "教学网"};
+    }
+    if(hasMail){
+      return {tone: CHANNEL_TONES.email,
+        label: (item && item.channel_label) || "邮箱"};
+    }
+    return null;
   }
 
   function itemCard(item){
     const tone = CATEGORY_TONES[item.category] || "slate";
+    const ch = channelMeta(item);
     const meta = [];
+    if(item.course) meta.push(`📚 ${esc(item.course)}`);
+    if(item.published_at) meta.push(`🕘 ${esc(F.fmtWhen(item.published_at))}`);
     if(item.event_time){
       const clock = fmtClock(item.event_time);
       meta.push(`🕒 ${esc(clock || item.event_time)}`);
     }
     if(item.location) meta.push(`📍 ${esc(item.location)}`);
     if(item.deadline){
-      meta.push(`<span class="if-deadline">报名截止 ${esc(F.fmtWhen(item.deadline))}</span>`);
+      meta.push(`<span class="if-deadline">截止 ${esc(F.fmtWhen(item.deadline))}</span>`);
     }
-    return `<article class="if-card ${item.read ? "read" : ""}">
+    const emailNote = item.email_summary && item.email_summary !== item.summary
+      ? `<div class="if-email-note"><b>邮件摘要</b>${esc(item.email_summary)}</div>`
+      : ((item.email_body && Array.isArray(item.channels) && item.channels.indexOf("email") >= 0)
+        ? `<div class="if-email-note"><b>邮件原文</b>${esc(String(item.email_body).slice(0, 220))}</div>`
+        : "");
+    return `<article class="if-card ${item.read ? "read" : ""}" data-item-id="${esc(item.id)}">
       <div class="if-card-top">
+        ${ch ? badge(ch.tone, ch.label) : ""}
         ${badge(tone, item.category)}
         ${item.requires_signup ? badge("red", "要报名") : ""}
-        ${item.read ? badge("slate", "已阅") : ""}
+        ${item.tier === "action" ? badge("red", "强行动") : ""}
+        ${item.added ? badge("amber", item.added_auto ? "已自动转 DDL" : "已关联 DDL") : ""}
+        ${item.read ? badge("slate", "已阅") : badge("blue", "未读")}
         <span class="if-source">${esc(item.source_name)}</span>
         <span class="if-group-name">${esc(item.group_name)}</span>
       </div>
       <div class="if-title">${esc(item.title)}</div>
       ${meta.length ? `<div class="if-meta">${meta.join('<span class="if-sep">·</span>')}</div>` : ""}
       ${item.summary ? `<div class="if-summary">${esc(item.summary)}</div>` : ""}
+      ${emailNote}
       <div class="if-actions">
         <button type="button" class="btn small ${item.added ? "" : "primary"}"
           data-add="${esc(item.id)}" ${item.added ? "disabled" : ""}>
-          ${item.added ? "已加待办" : "加进待办"}</button>
+          ${item.added ? "已转 DDL" : "一键转为 DDL"}</button>
         <button type="button" class="btn ghost small"
           data-read-toggle="${esc(item.id)}" data-read-state="${item.read ? "1" : "0"}">
-          ${item.read ? "取消已阅" : "已阅"}</button>
+          ${item.read ? "标为未读" : "标为已读"}</button>
         ${item.url ? `<a class="btn ghost small" href="${esc(item.url)}"
-          target="_blank" rel="noreferrer">原文</a>` : ""}
+          target="_blank" rel="noreferrer">打开原链接</a>` : ""}
         ${item.added && item.added_at
           ? `<span class="hint">已加于 ${esc(F.fmtWhen(item.added_at))}</span>` : ""}
         ${item.read && item.read_at
@@ -700,9 +746,9 @@
     const box = panel.querySelector("#if-timeline");
     const items = (DATA && DATA.items) || [];
     if(!items.length){
-      const showRead = !!(DATA && DATA.show_read);
+      const unreadOnly = !!(DATA && DATA.unread_only);
       box.innerHTML = `<div class="card"><div class="empty">
-        暂无匹配资讯；请调整关键词，${showRead ? "" : "或打开「显示已阅」，"}
+        暂无匹配资讯；请调整关键词，${unreadOnly ? "或切换到「全部」查看已阅条目，" : ""}
         或点右上角「+ 添加订阅」选择更多信源。</div></div>`;
       return;
     }
@@ -734,7 +780,7 @@
     const itemId = btn.dataset.add;
     btn.disabled = true;
     const old = btn.textContent;
-    btn.textContent = "加入中…";
+    btn.textContent = "转换中…";
     try{
       const data = await F.api("/api/info_feed/add-ddl", {
         method: "POST", body: JSON.stringify({item_id: itemId}),
@@ -745,8 +791,8 @@
         item.added_ddl_id = data.ddl_id;
         item.added_at = new Date().toISOString();
       }
-      btn.textContent = "已加待办";
-      F.toast(data.already ? "该条目已在工作台待办中" : "已加入工作台待办");
+      btn.textContent = "已转 DDL";
+      F.toast(data.already ? "该条目已关联 DDL" : "已转为 DDL 并写入近期紧急 DDL");
     }catch(err){
       btn.disabled = false;
       btn.textContent = old;
@@ -768,12 +814,46 @@
         btn.disabled = false;
         return;
       }
-      F.toast(nextRead ? "已收进「已阅」" : "已恢复为未读");
+      F.toast(nextRead ? "已标为已读" : "已标为未读");
       await load(PANEL);
     }catch(err){
       btn.disabled = false;
       F.toast(err.message);
     }
+  }
+
+  async function markAllRead(btn){
+    if(btn) btn.disabled = true;
+    try{
+      const data = await F.api("/api/info_feed/read-all", {
+        method: "POST", body: JSON.stringify({}),
+      });
+      F.toast(`已全部标为已读（${data.marked || 0} 条）`);
+      await load(PANEL);
+    }catch(err){
+      if(btn) btn.disabled = false;
+      F.toast(err.message);
+    }
+  }
+
+  function paintModeFilter(panel){
+    const root = panel || PANEL || document;
+    const counts = (DATA && DATA.counts) || {};
+    const unreadCh = counts.unread_channels || {};
+    const values = {
+      all: counts.total || 0,
+      unread: counts.unread || 0,
+      course_site: unreadCh.course_site || 0,
+      email: unreadCh.email || 0,
+    };
+    root.querySelectorAll("#if-mode-filter [data-mode]").forEach(btn=>{
+      const mode = btn.dataset.mode || "all";
+      const label = MODE_LABELS[mode] || mode;
+      const count = Number(values[mode] || 0);
+      btn.classList.toggle("active", mode === STATE.mode);
+      btn.innerHTML = `${esc(label)}${count > 0
+        ? ` <span class="if-unread-count">${count > 99 ? "99+" : count}</span>` : ""}`;
+    });
   }
 
   /* -------------------------------------------------- 订阅树 ---- */
@@ -1227,14 +1307,27 @@
     const target = panel || PANEL || document.getElementById("if-page-root");
     if(!target) return;
     try{
-      const data = await F.api(
-        `/api/info_feed?filter=${encodeURIComponent(STATE.filter)}` +
-        `&q=${encodeURIComponent(STATE.q)}` +
-        `&show_read=${STATE.showRead ? 1 : 0}`);
+      const params = new URLSearchParams();
+      params.set("filter", "all");
+      params.set("q", STATE.q || "");
+      if(STATE.mode === "unread"){
+        params.set("show_read", "0");
+        params.set("unread", "1");
+      }else{
+        params.set("show_read", "1");
+        if(STATE.mode === "course_site" || STATE.mode === "email"){
+          params.set("channel", STATE.mode);
+        }
+      }
+      const data = await F.api(`/api/info_feed?${params.toString()}`);
       DATA = data;
+      paintModeFilter(target);
       renderQuick(target);
       renderCounts(target);
       renderTimeline(target);
+      if(F.setTabBadge){
+        F.setTabBadge(PLUGIN_ID, (data.counts || {}).unread || 0);
+      }
     }catch(err){
       const box = target.querySelector("#if-timeline");
       if(box) box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
@@ -1249,13 +1342,13 @@
         <div class="card if-toolbar">
           <div class="if-quick" id="if-quick"></div>
           <span class="spacer"></span>
-          <div class="seg if-filter" id="if-filter">
-            <button type="button" data-filter="subscribed" class="active">已订阅</button>
-            <button type="button" data-filter="all">全部</button>
+          <div class="seg if-mode-filter" id="if-mode-filter">
+            <button type="button" data-mode="all">全部</button>
+            <button type="button" data-mode="unread">未读</button>
+            <button type="button" data-mode="course_site">教学网</button>
+            <button type="button" data-mode="email">邮箱</button>
           </div>
-          <label class="if-toggle" title="已阅状态保存在 state/feed_read.json">
-            <input type="checkbox" id="if-show-read"> 显示已阅</label>
-          <input type="search" id="if-search" placeholder="搜索标题 / 来源 / 地点">
+          <input type="search" id="if-search" placeholder="搜索标题 / 课程 / 来源 / 摘要">
           <button type="button" class="btn primary small" id="if-subscribe">+ 添加订阅</button>
         </div>
         <div class="if-counts" id="if-counts"></div>
@@ -1265,11 +1358,11 @@
       <div id="if-widget-view" hidden></div>
     </div>`;
     const root = panel.querySelector("#if-page-root");
-    panel.querySelectorAll("[data-filter]").forEach(btn=>{
+    panel.querySelectorAll("#if-mode-filter [data-mode]").forEach(btn=>{
       btn.onclick = ()=>{
-        STATE.filter = btn.dataset.filter === "all" ? "all" : "subscribed";
-        panel.querySelectorAll("[data-filter]").forEach(other=>
-          other.classList.toggle("active", other === btn));
+        const mode = btn.dataset.mode || "all";
+        STATE.mode = ["all", "unread", "course_site", "email"].indexOf(mode) >= 0
+          ? mode : "all";
         load(root);
       };
     });
@@ -1281,10 +1374,6 @@
         load(root);
       }, 260);
     };
-    panel.querySelector("#if-show-read").onchange = event=>{
-      STATE.showRead = event.target.checked;
-      load(root);
-    };
     panel.querySelector("#if-subscribe").onclick = ()=>openSubscriptions(root);
     setFeedVisible(true);
     load(root);
@@ -1293,6 +1382,7 @@
   function render(panel){
     closeModal();
     STATE = Object.assign(STATE, {
+      mode: "all", q: "",
       view: "feed", widgetId: "", widget: null,
       widgetUi: Object.assign({}, EMPTY_WIDGET_UI),
       calendarMode: "view", importImage: "", importCalendar: null,

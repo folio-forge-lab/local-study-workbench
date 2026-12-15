@@ -87,10 +87,12 @@ tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
   `.js/.css/.json/.svg/.png` 等前端资产，源码文件不可访问）；
 - 脚本必须调用 `window.FolioForge.registerTab(id, renderFn)` 注册渲染函数；
 - `handler` 仅作清单自检占位，可返回 `{"id": ...}`；
+- 可选钩子 `nav_badge(workspace_root) -> {<tab_id>: 未读数}`：启用后宿主把未读数写入
+  `/api/plugins` 的 `nav_tabs[].badge` 并渲染为导航标签上的未读角标；
 - 前端可用 `FolioForge` 提供的通用能力：
   `api / action / toast / esc / badge / renderMath / mdToHtml / openDrawer /
   openPdf / openMaterial / openLecture / openStudio / openPluginCenter /
-  switchTab / refreshOverview / spaces()`。
+  switchTab / setTabBadge / refreshOverview / spaces()`。
 
 ### 2.2 `overview_widgets`
 

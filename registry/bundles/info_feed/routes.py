@@ -27,7 +27,9 @@ def get_feed(workspace: Workspace, payload: dict[str, Any] | None = None,
         workspace,
         filter_mode=_query_value(query, "filter") or "subscribed",
         query=_query_value(query, "q"),
-        show_read=_truthy(_query_value(query, "show_read")))
+        show_read=_truthy(_query_value(query, "show_read")),
+        channel=_query_value(query, "channel"),
+        unread_only=_truthy(_query_value(query, "unread")))
 
 
 def post_subscriptions(workspace: Workspace,
@@ -96,6 +98,21 @@ def post_read(workspace: Workspace,
         raise store.FeedError("缺少 item_id 参数。")
     return store.mark_read(workspace, item_id,
                            read=payload.get("read") is not False)
+
+
+def post_read_all(workspace: Workspace,
+                  payload: dict[str, Any] | None = None,
+                  query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    channel = str(payload.get("channel") or "").strip().lower()
+    return store.mark_all_read(workspace, channel=channel)
+
+
+def post_notify(workspace: Workspace,
+                payload: dict[str, Any] | None = None,
+                query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload if isinstance(payload, dict) else {}
+    return store.ingest_notification(workspace, payload)
 
 
 # ------------------------------------------------------------ 学年校历 ----

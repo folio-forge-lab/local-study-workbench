@@ -216,6 +216,207 @@ class FeedStoreTests(unittest.TestCase):
         added_state = store.load_added(self.workspace)
         self.assertEqual(added_state["demo-001"]["ddl_id"], first["ddl_id"])
 
+    def test_notify_ingest_creates_action_card_and_auto_ddl(self) -> None:
+        result = routes.post_notify(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程A", "title": "第五章作业",
+            "summary": "请于12月20日 23:59前提交", "deadline": "2026-12-20 23:59",
+            "url": "https://example.com/assign/5",
+            "published_at": "2026-12-15 10:00",
+        })
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], "created")
+        self.assertEqual(result["channels"], ["course_site"])
+        self.assertEqual(result["channel_label"], "教学网")
+        self.assertEqual(result["tier"], "action")
+        self.assertGreater(result["ddl_id"], 0)
+        self.assertTrue(result["ddl_created"])
+        self.assertEqual(result["unread"], 9)
+        items = store.load_items(self.workspace)
+        card = next(row for row in items if row["course"] == "示例课程A")
+        self.assertEqual(card["tier"], "action")
+        self.assertEqual(card["deadline"], "2026-12-20 23:59")
+        self.assertTrue(card["url"].startswith("https://example.com/"))
+        ddls = load_items(self.wb / "ddls.json")
+        created = [row for row in ddls if row.title == "第五章作业"]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].course, "示例课程A")
+        self.assertEqual(created[0].due, "2026-12-20 23:59")
+        self.assertEqual(created[0].source_label, "info_feed")
+        self.assertEqual(created[0].link, "https://example.com/assign/5")
+        added = store.load_added(self.workspace)
+        self.assertEqual(added[card["id"]]["ddl_id"], result["ddl_id"])
+        self.assertTrue(added[card["id"]]["auto"])
+        catalog = store.load_catalog(self.workspace)
+        notify_group = next(group for group in catalog["groups"]
+                            if group["id"] == "notify")
+        self.assertEqual({source["id"] for source in notify_group["sources"]},
+                         {"notify_course", "notify_mail"})
+        self.assertIn("notify_course",
+                      store.load_subscriptions(self.workspace))
+        view = store.view(self.workspace, filter_mode="all", show_read=True)
+        row = next(item for item in view["items"] if item["id"] == card["id"])
+        self.assertTrue(row["added"])
+        self.assertTrue(row["added_auto"])
+        self.assertEqual(row["channel_label"], "教学网")
+
+    def test_cross_source_merge_counts_unread_once(self) -> None:
+        site = routes.post_notify(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程A", "title": "第五章作业",
+            "summary": "请于12月20日 23:59前提交",
+            "deadline": "2026-12-20 23:59",
+            "url": "https://example.com/assign/5",
+            "published_at": "2026-12-15 10:00",
+        })
+        self.assertEqual(site["unread"], 9)
+        email = routes.post_notify(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "info",
+            "course": "示例课程A",
+            "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
+            "summary": "邮件摘要：周五前提交作业",
+            "email_summary": "邮件摘要：周五前提交作业",
+            "email_body": "邮件原文：请提交 PDF 至教学网。",
+            "published_at": "2026-12-15 10:05",
+        })
+        self.assertTrue(email["ok"])
+        self.assertEqual(email["action"], "merged")
+        self.assertEqual(email["item_id"], site["item_id"])
+        self.assertEqual(email["channels"], ["course_site", "email"])
+        self.assertEqual(email["channel_label"], "教学网 · 邮件同步")
+        self.assertEqual(email["ddl_id"], site["ddl_id"])
+        self.assertEqual(email["unread"], 9)
+        items = [row for row in store.load_items(self.workspace)
+                 if row["course"] == "示例课程A"]
+        self.assertEqual(len(items), 1)
+        card = items[0]
+        self.assertEqual(card["channels"], ["course_site", "email"])
+        self.assertEqual(card["channel_label"], "教学网 · 邮件同步")
+        self.assertEqual(card["url"], "https://example.com/assign/5")
+        self.assertEqual(card["email_summary"], "邮件摘要：周五前提交作业")
+        self.assertEqual(card["email_body"], "邮件原文：请提交 PDF 至教学网。")
+        ddls = [row for row in load_items(self.wb / "ddls.json")
+                if row.title == "第五章作业"]
+        self.assertEqual(len(ddls), 1)
+        duplicate = routes.post_notify(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "info",
+            "course": "示例课程A",
+            "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
+            "summary": "邮件摘要：周五前提交作业",
+            "published_at": "2026-12-15 10:05",
+        })
+        self.assertEqual(duplicate["action"], "duplicate")
+        self.assertEqual(duplicate["unread"], 9)
+        self.assertEqual(len([row for row in store.load_items(self.workspace)
+                              if row["course"] == "示例课程A"]), 1)
+        by_site = store.view(self.workspace, filter_mode="all",
+                             show_read=True, channel="course_site")
+        by_mail = store.view(self.workspace, filter_mode="all",
+                             show_read=True, channel="email")
+        self.assertEqual([row["id"] for row in by_site["items"]],
+                         [site["item_id"]])
+        self.assertEqual([row["id"] for row in by_mail["items"]],
+                         [site["item_id"]])
+        self.assertEqual(by_site["counts"]["unread"], 9)
+        self.assertEqual(by_mail["counts"]["unread_channels"]["email"], 1)
+        marked = routes.post_read(self.workspace,
+                                  {"item_id": site["item_id"], "read": True})
+        self.assertEqual(marked["unread"], 8)
+        unread = store.view(self.workspace, filter_mode="all",
+                            show_read=False, unread_only=True)
+        self.assertNotIn(site["item_id"], [row["id"] for row in unread["items"]])
+        self.assertEqual(unread["counts"]["unread"], 8)
+        restored = routes.post_read(self.workspace,
+                                    {"item_id": site["item_id"], "read": False})
+        self.assertEqual(restored["unread"], 9)
+        read_all = routes.post_read_all(self.workspace, {})
+        self.assertEqual(read_all["marked"], 9)
+        self.assertEqual(read_all["unread"], 0)
+        again = routes.post_read_all(self.workspace, {})
+        self.assertEqual(again["marked"], 0)
+        from plugins.info_feed import plugin as feed_plugin
+        self.assertEqual(feed_plugin.nav_badge(str(self.wb)),
+                         {"info_feed": 0})
+
+    def test_ingest_base_key_window_tier_upgrade_and_system_ignored(self) -> None:
+        info = routes.post_notify(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "info",
+            "course": "示例课程B", "title": "期中论文",
+            "summary": "常规邮件摘要",
+            "published_at": "2026-12-15 09:00",
+        })
+        self.assertEqual(info["action"], "created")
+        self.assertEqual(info["tier"], "info")
+        self.assertEqual(info["ddl_id"], 0)
+        self.assertEqual(info["unread"], 9)
+        upgraded = routes.post_notify(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程B", "title": "【新作业提醒】示例课程B 期中论文",
+            "summary": "请于12月28日 23:59前提交",
+            "deadline": "2026-12-28 23:59",
+            "url": "https://example.com/assign/paper",
+            "published_at": "2026-12-16 09:00",
+        })
+        self.assertEqual(upgraded["action"], "merged")
+        self.assertEqual(upgraded["item_id"], info["item_id"])
+        self.assertEqual(upgraded["channels"], ["course_site", "email"])
+        self.assertEqual(upgraded["channel_label"], "教学网 · 邮件同步")
+        self.assertEqual(upgraded["tier"], "action")
+        self.assertGreater(upgraded["ddl_id"], 0)
+        self.assertEqual(upgraded["unread"], 9)
+        cards = [row for row in store.load_items(self.workspace)
+                 if row["course"] == "示例课程B"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["deadline"], "2026-12-28 23:59")
+        self.assertEqual(cards[0]["url"],
+                         "https://example.com/assign/paper")
+        self.assertEqual(cards[0]["email_summary"], "常规邮件摘要")
+        duplicate = routes.post_notify(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程B", "title": "【新作业提醒】示例课程B 期中论文",
+            "summary": "请于12月28日 23:59前提交",
+            "deadline": "2026-12-28 23:59",
+            "url": "https://example.com/assign/paper",
+            "published_at": "2026-12-16 09:00",
+        })
+        self.assertEqual(duplicate["action"], "duplicate")
+        ddls = [row for row in load_items(self.wb / "ddls.json")
+                if row.title == "期中论文"]
+        self.assertEqual(len(ddls), 1)
+        far = routes.post_notify(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "info",
+            "course": "示例课程B", "title": "期中论文",
+            "summary": "十天后的新提醒", "published_at": "2026-12-26 09:00",
+        })
+        self.assertEqual(far["action"], "created")
+        self.assertEqual(far["unread"], 10)
+        system = routes.post_notify(self.workspace, {
+            "channel": "course_site", "tier": "system",
+            "title": "教学网登录态告警",
+        })
+        self.assertEqual(system["action"], "ignored")
+        self.assertEqual(system["reason"], "system_ops")
+        self.assertEqual(system["unread"], 10)
+        self.assertEqual(len(store.load_items(self.workspace)), 10)
+
+    def test_ingest_links_existing_matching_ddl(self) -> None:
+        from src.planner.ddl import add_ddl
+        existing = add_ddl(
+            self.wb / "ddls.json", course="示例课程C", title="第六章作业",
+            due="2026-12-22 23:59", source_label="manual")
+        result = routes.post_notify(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程C", "title": "第六章作业",
+            "deadline": "2026-12-22 23:59",
+            "published_at": "2026-12-15 10:00",
+        })
+        self.assertEqual(result["action"], "created")
+        self.assertEqual(result["ddl_id"], existing["id"])
+        self.assertFalse(result["ddl_created"])
+        ddls = [row for row in load_items(self.wb / "ddls.json")
+                if row.title == "第六章作业"]
+        self.assertEqual(len(ddls), 1)
+
 
     def test_read_state_filters_and_sync_keeps(self) -> None:
         default = store.view(self.workspace, filter_mode="all")
@@ -556,6 +757,63 @@ class FeedWebTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in dropped["records"]], ["w2"])
         self.assertIn("通道未绑定", dropped["records"][0]["detail"])
 
+    def test_notify_read_all_and_nav_badge_routes(self) -> None:
+        plugins = self._get("/api/plugins?probe=0")[1]
+        tab = next(item for item in plugins["nav_tabs"]
+                   if item["id"] == "info_feed")
+        self.assertEqual(tab["badge"], 8)
+        site = self._post("/api/info_feed/notify", {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程A", "title": "第五章作业",
+            "summary": "请于12月20日 23:59前提交",
+            "deadline": "2026-12-20 23:59",
+            "url": "https://example.com/assign/5",
+            "published_at": "2026-12-15 10:00",
+        })
+        self.assertTrue(site["ok"])
+        self.assertEqual(site["action"], "created")
+        self.assertEqual(site["channel_label"], "教学网")
+        self.assertGreater(site["ddl_id"], 0)
+        email = self._post("/api/info_feed/notify", {
+            "channel": "email", "kind": "mail", "tier": "info",
+            "course": "示例课程A",
+            "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
+            "summary": "邮件摘要：周五前提交作业",
+            "published_at": "2026-12-15 10:05",
+        })
+        self.assertEqual(email["action"], "merged")
+        self.assertEqual(email["channel_label"], "教学网 · 邮件同步")
+        self.assertEqual(email["item_id"], site["item_id"])
+        feed = self._get(
+            "/api/info_feed?filter=all&show_read=1&channel=email&semester=2026-fall")[1]
+        self.assertEqual([row["id"] for row in feed["items"]],
+                         [site["item_id"]])
+        row = feed["items"][0]
+        self.assertEqual(row["channel_label"], "教学网 · 邮件同步")
+        self.assertEqual(row["url"], "https://example.com/assign/5")
+        self.assertEqual(row["email_summary"], "邮件摘要：周五前提交作业")
+        tab = next(item for item in self._get("/api/plugins?probe=0")[1]["nav_tabs"]
+                   if item["id"] == "info_feed")
+        self.assertEqual(tab["badge"], 9)
+        marked = self._post("/api/info_feed/read",
+                            {"item_id": site["item_id"], "read": True})
+        self.assertEqual(marked["unread"], 8)
+        unread = self._get(
+            "/api/info_feed?filter=all&show_read=0&unread=1&semester=2026-fall")[1]
+        self.assertEqual(len(unread["items"]), 8)
+        tab = next(item for item in self._get("/api/plugins?probe=0")[1]["nav_tabs"]
+                   if item["id"] == "info_feed")
+        self.assertEqual(tab["badge"], 8)
+        read_all = self._post("/api/info_feed/read-all", {})
+        self.assertEqual(read_all["marked"], 8)
+        self.assertEqual(read_all["unread"], 0)
+        empty = self._get(
+            "/api/info_feed?filter=all&show_read=0&unread=1&semester=2026-fall")[1]
+        self.assertEqual(empty["items"], [])
+        tab = next(item for item in self._get("/api/plugins?probe=0")[1]["nav_tabs"]
+                   if item["id"] == "info_feed")
+        self.assertEqual(tab["badge"], 0)
+
 
 class FeedWiringTests(unittest.TestCase):
     def test_examples_and_manifest_are_neutral(self) -> None:
@@ -574,13 +832,14 @@ class FeedWiringTests(unittest.TestCase):
         for path in ("/api/info_feed", "/api/info_feed/subscriptions",
                      "/api/info_feed/add-ddl", "/api/info_feed/sync",
                      "/api/info_feed/catalog", "/api/info_feed/read",
+                     "/api/info_feed/read-all", "/api/info_feed/notify",
                      "/api/info_feed/academic-calendar",
                      "/api/info_feed/academic-calendar/parse-image",
                      "/api/info_feed/delivery-queue",
                      "/api/info_feed/widgets/<widget_id>",
                      "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
-        self.assertEqual(manifest["version"], "1.2.0")
+        self.assertEqual(manifest["version"], "1.3.0")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
         self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
         self.assertTrue((BUNDLE / "widgets.example.json").is_file())
@@ -612,18 +871,29 @@ class FeedWiringTests(unittest.TestCase):
         self.assertNotIn("://localhost", neutral)
         js = (BUNDLE / "web" / "feed.js").read_text(encoding="utf-8")
         for token in ("quick_links", "calendar_widget", "+ 添加订阅",
-                      "已订阅", "加进待办", "已加待办", "今天", "明天",
+                      "已订阅", "一键转为 DDL", "已转 DDL", "标为已读",
+                      "标为未读", "打开原链接", "今天", "明天",
                       "feedDateLabel", "state/feed_subscriptions.json",
-                      "要报名", "报名截止", "显示已阅", "取消已阅",
-                      "state/feed_read.json", "academic-calendar",
-                      "parse-image", "照片转校历", "复制校历识别提示词",
-                      "保存并应用", "slot_grid", "occupancy_list",
-                      "现在空的", "当前可用", "返回资讯", "widgets/",
-                      "投递记录", "delivery-queue", "if-dq",
+                      "要报名", "截止", "state/feed_read.json",
+                      "academic-calendar", "parse-image", "照片转校历",
+                      "复制校历识别提示词", "保存并应用", "slot_grid",
+                      "occupancy_list", "现在空的", "当前可用", "返回资讯",
+                      "widgets/", "投递记录", "delivery-queue", "if-dq",
                       "if-w-filter", "roomMatchesFilter",
+                      "教学网 · 邮件同步", "一键全部已读", "if-mode-filter",
+                      "if-read-all", "read-all", "channelMeta",
+                      "/api/info_feed/add-ddl", "email_summary",
+                      "data-mode=\"unread\"", "data-mode=\"course_site\"",
+                      "data-mode=\"email\"",
                       'value="${esc(source.id)}"',
                       ".map(el=>el.dataset.source)"):
             self.assertIn(token, js, token)
+        self.assertNotIn("已加待办", js)
+        self.assertNotIn("取消已阅", js)
+        page = (ROOT / "src" / "web" / "page.py").read_text(encoding="utf-8")
+        for token in ("tab-unread", "setTabBadge", "renderTabBadge",
+                      "通知入库", "source_label === \"info_feed\""):
+            self.assertIn(token, page, token)
         self.assertEqual(js.count('id="if-w-filter"'), 1)
         self.assertNotIn("if-w-now-free", js)
         self.assertNotIn("if-w-all-free", js)
@@ -706,6 +976,45 @@ process.stdout.write(JSON.stringify([
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout),
                          [True, False, True, False])
+
+    def test_channel_meta_labels(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function line(prefix){
+  const start = src.indexOf(prefix);
+  if(start < 0) throw new Error('missing ' + prefix);
+  return src.slice(start, src.indexOf('\n', start) + 1);
+}
+function grab(sig){
+  const start = src.indexOf(sig);
+  if(start < 0) throw new Error('missing ' + sig);
+  const end = src.indexOf('\n  }\n', start);
+  return src.slice(start, end + 4);
+}
+eval(line('const CHANNEL_TONES =').replace('const CHANNEL_TONES', 'var CHANNEL_TONES'));
+eval(grab('function channelMeta('));
+process.stdout.write(JSON.stringify([
+  channelMeta({channels: ["course_site", "email"]}),
+  channelMeta({channels: ["course_site"]}),
+  channelMeta({channels: ["email"]}),
+  channelMeta({channels: []}),
+]));
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "channel.js").write_text(harness, encoding="utf-8")
+        result = subprocess.run([NODE, str(tmp / "channel.js"), str(js_path)],
+                                capture_output=True, text=True, timeout=60,
+                                encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = json.loads(result.stdout)
+        self.assertEqual(values[0],
+                         {"tone": "violet", "label": "教学网 · 邮件同步"})
+        self.assertEqual(values[1], {"tone": "blue", "label": "教学网"})
+        self.assertEqual(values[2], {"tone": "teal", "label": "邮箱"})
+        self.assertIsNone(values[3])
 
 
 if __name__ == "__main__":

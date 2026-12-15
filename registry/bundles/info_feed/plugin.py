@@ -56,12 +56,23 @@ def health_feed(workspace: Workspace) -> dict:
     return store.health(workspace)
 
 
+def nav_badge(workspace_root: str) -> dict:
+    """导航标签未读角标：资讯页未读条目数。"""
+    try:
+        workspace = Workspace.open(workspace_root)
+        return {"info_feed": store.unread_count(workspace)}
+    except Exception:  # noqa: BLE001 - 角标失败不影响页面
+        return {}
+
+
 get_feed = routes.get_feed
 post_subscriptions = routes.post_subscriptions
 post_add_ddl = routes.post_add_ddl
 post_sync = routes.post_sync
 post_catalog = routes.post_catalog
 post_read = routes.post_read
+post_read_all = routes.post_read_all
+post_notify = routes.post_notify
 get_academic_calendar = routes.get_academic_calendar
 post_academic_calendar = routes.post_academic_calendar
 post_calendar_parse_image = routes.post_calendar_parse_image

@@ -413,13 +413,31 @@ class PluginRegistry:
     def nav_tabs(self) -> list[dict[str, Any]]:
         tabs: list[dict[str, Any]] = []
         for manifest in self.enabled_manifests():
-            if self.module(manifest.plugin_id) is None:
+            module = self.module(manifest.plugin_id)
+            if module is None:
                 continue
+            badges: dict[str, Any] = {}
+            hook = getattr(module, "nav_badge", None)
+            if callable(hook):
+                try:
+                    result = hook(str(self.root))
+                    if isinstance(result, dict):
+                        badges = result
+                    elif isinstance(result, (int, float, str)):
+                        badges = {"*": result}
+                except Exception as exc:  # noqa: BLE001 - 角标失败不影响标签
+                    self.errors[manifest.plugin_id] = (
+                        f"nav_badge 钩子失败：{type(exc).__name__}: {exc}")
             for entry in manifest.nav_tabs:
                 tab = dict(entry)
                 tab["plugin_id"] = manifest.plugin_id
                 tab["plugin_name"] = manifest.name
                 tab["plugin_version"] = manifest.version
+                raw_badge = badges.get(entry["id"], badges.get("*", 0))
+                try:
+                    tab["badge"] = max(0, int(raw_badge or 0))
+                except (TypeError, ValueError):
+                    tab["badge"] = 0
                 tabs.append(tab)
         return tabs
 
