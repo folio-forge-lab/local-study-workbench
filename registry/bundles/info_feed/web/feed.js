@@ -895,14 +895,28 @@
           <div class="if-tree-hd"><b>${esc(group.name)}</b>
             <span class="hint">已订阅 ${group.subscribed_count}/${group.source_count}</span></div>
           ${group.sources.map(source=>`
-            <label class="if-tree-row">
-              <input type="checkbox" data-source="${esc(source.id)}"
-                value="${esc(source.id)}" ${source.subscribed ? "checked" : ""}>
-              <span class="if-tree-name">${esc(source.name)}</span>
-              ${badge("slate", source.type_label)}
-              <span class="hint">近期 ${source.recent_count} 条</span>
-            </label>`).join("")}
+            <div class="if-tree-row">
+              <label style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
+                <input type="checkbox" data-source="${esc(source.id)}"
+                  value="${esc(source.id)}" ${source.subscribed ? "checked" : ""}>
+                <span class="if-tree-name">${esc(source.name)}</span>
+                ${badge("slate", source.type_label)}
+                <span class="hint">近期 ${source.recent_count} 条</span>
+              </label>
+              ${source.custom ? `<span class="if-custom-actions">
+                <button type="button" class="btn ghost small"
+                  data-custom-preview="${esc(source.id)}">立即抓取预览</button>
+                <button type="button" class="btn ghost small"
+                  data-custom-delete="${esc(source.id)}">删除自定义源</button>
+              </span>` : ""}
+            </div>`).join("")}
         </section>`).join("")}</div>`;
+    box.querySelectorAll("[data-custom-preview]").forEach(btn=>{
+      btn.onclick = ()=>previewCustomSource(btn, mask);
+    });
+    box.querySelectorAll("[data-custom-delete]").forEach(btn=>{
+      btn.onclick = ()=>deleteCustomSource(btn, mask);
+    });
     box.querySelectorAll("[data-source]").forEach(input=>{
       input.onchange = async ()=>{
         const ids = Array.from(new Set(Array.from(
@@ -999,6 +1013,52 @@
       F.toast(err.message);
     }finally{
       if(btn){ btn.disabled = false; btn.textContent = "保存并订阅"; }
+    }
+  }
+
+  async function previewCustomSource(btn, mask){
+    const sourceId = btn.dataset.customPreview;
+    if(btn){ btn.disabled = true; btn.textContent = "抓取中…"; }
+    try{
+      const data = await F.api("/api/info_feed/custom-source/preview", {
+        method: "POST", body: JSON.stringify({source_id: sourceId}),
+      });
+      const msg = data.message || (data.ok ? "抓取完成" : "抓取失败");
+      F.toast(msg);
+      if(mask){
+        const box = mask.querySelector("#if-cs-msg");
+        if(box) box.textContent = msg;
+      }
+      if(data.ok && mask && mask._panel) await load(mask._panel);
+    }catch(err){
+      F.toast(err.message);
+      if(mask){
+        const box = mask.querySelector("#if-cs-msg");
+        if(box) box.textContent = err.message;
+      }
+    }finally{
+      if(btn){ btn.disabled = false; btn.textContent = "立即抓取预览"; }
+    }
+  }
+
+  async function deleteCustomSource(btn, mask){
+    const sourceId = btn.dataset.customDelete;
+    if(!window.confirm("删除这个自定义订阅源？已抓取的相关条目也会一并移除。")) return;
+    if(btn){ btn.disabled = true; btn.textContent = "删除中…"; }
+    try{
+      const data = await F.api("/api/info_feed/custom-source/delete", {
+        method: "POST", body: JSON.stringify({source_id: sourceId}),
+      });
+      if(DATA){
+        DATA.groups = data.groups || DATA.groups;
+        DATA.counts = data.counts || DATA.counts;
+      }
+      F.toast(data.message || "已删除自定义订阅源");
+      if(mask && mask._panel) await load(mask._panel);
+      if(mask) paintTree(mask);
+    }catch(err){
+      F.toast(err.message);
+      if(btn){ btn.disabled = false; btn.textContent = "删除自定义源"; }
     }
   }
 
@@ -1476,6 +1536,7 @@
   document.addEventListener("keydown", event=>{
     if(event.key === "Escape") closeModal();
   });
+  document.addEventListener("folioforge:tab-change", closeModal);
 
   F.registerTab(PLUGIN_ID, render);
 })();

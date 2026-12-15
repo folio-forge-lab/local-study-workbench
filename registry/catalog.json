@@ -41,7 +41,7 @@
       "version": "1.2.1",
       "host_api": "1.6",
       "category": "productivity",
-      "description": "把周期课表、待办与考试日程生成标准 .ics 订阅：GitHub Gist 托管、本地令牌 WebCal 与单次下载；支持合并单源或课表 / 待办分源订阅，课程与 DDL 变更后自动同步；内置可视化周 / 月日历视图与手机 / 桌面日历绑定教程。",
+      "description": "把课表、待办与考试日程生成日历订阅：支持订阅链接与单次下载，课程与待办变更后自动同步，并内置可视化的周 / 月日历视图。",
       "source_type": "official",
       "bundle_path": "registry/bundles/calendar_sync",
       "verified": true
@@ -52,7 +52,7 @@
       "version": "1.3.0",
       "host_api": "1.6",
       "category": "information",
-      "description": "按机构 / 院系两级分组聚合网页、RSS 与本地推送的公告与活动：快捷入口、订阅树、关键词搜索、时间轴卡片、已阅收纳与一键加待办；支持多源通知入库、跨源去重合并（教学网 · 邮件同步）、未读角标与全部已读、强行动类自动联动待办；内置多学期学年校历面板与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表等原生子视图，并提供通用的投递队列只读面板；全部数据保存在本机 state/ 目录，不含任何学校或机构绑定。",
+      "description": "把校园公告、院系通知、RSS 订阅与常用网页汇总到一条时间轴：按来源分组、支持关键词搜索、标为已读，并可一键转成待办；内置校历与常用信息快捷入口，所有数据仅保存在本机。",
       "source_type": "official",
       "bundle_path": "registry/bundles/info_feed",
       "verified": true
@@ -63,7 +63,7 @@
       "version": "1.1.6",
       "host_api": "1.6",
       "category": "productivity",
-      "description": "手机 / 平板零配置伴侣：同一 Wi-Fi 扫码直连、外出 5G 临时公网链接（Cloudflare Quick Tunnel）、Tailscale 进阶直连、访问预检与一键防火墙放行、Web Token 轮换、PWA 应用壳与 SSE 变更推送；支持多链路地址清单（/api/bridge/ping）、配对二维码多地址引导与离线自诊断页。默认关闭；只在显式开启 --lan 的本机部署中使用。",
+      "description": "用手机或平板访问同一台电脑上的工作台：扫码配对后即可查看资料、待办与提醒，支持同一 Wi-Fi 直连与外出时临时公网链接。默认关闭，可在插件中心按需启用。",
       "source_type": "official",
       "bundle_path": "registry/bundles/device_bridge",
       "verified": true

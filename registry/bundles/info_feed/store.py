@@ -705,7 +705,8 @@ def save_subscriptions(workspace: Workspace,
     return wanted
 
 
-def _upsert_watch_target(root: Path, target: dict[str, Any]) -> None:
+def _upsert_watch_target(root: Path, target: dict[str, Any], *,
+                         enable: bool = True) -> None:
     """把自定义订阅源同步写入 watch_rules.json（保留其它监控目标）。"""
     rules_path = Path(root) / "watch_rules.json"
     rules = _read_json(rules_path, {})
@@ -732,6 +733,9 @@ def _upsert_watch_target(root: Path, target: dict[str, Any]) -> None:
     if not replaced:
         targets.append(target)
     rules["targets"] = targets
+    if enable:
+        rules["enabled"] = True
+    rules["updated_at"] = _stamp()
     try:
         atomic_write_json(rules_path, rules)
     except OSError:
@@ -798,6 +802,7 @@ def save_custom_source(workspace: Workspace, payload: Any) -> dict[str, Any]:
         "url": url,
         "min_interval_sec": interval * 60,
         "custom": True,
+        "enabled": True,
         "source_id": source_id,
     }
     if source_type == "web":
@@ -815,8 +820,118 @@ def save_custom_source(workspace: Workspace, payload: Any) -> dict[str, Any]:
         "groups": view_data["groups"],
         "counts": view_data["counts"],
         "watch_target": watcher_target,
-        "message": f"已保存并订阅自定义信源：{name}",
+        "message": f"已保存并订阅自定义信源（监控规则已启用）：{name}",
     }
+
+
+def delete_custom_source(workspace: Workspace,
+                         payload: Any) -> dict[str, Any]:
+    """删除自定义订阅源：同步清理订阅表、watch_rules 与已抓取条目。"""
+    payload = payload if isinstance(payload, dict) else {}
+    source_id = _clean_text(payload.get("source_id") or payload.get("id"), 40)
+    if not source_id:
+        raise FeedError("缺少 source_id 参数。")
+    catalog = load_catalog(workspace)
+    found: dict[str, Any] | None = None
+    kept_groups: list[dict[str, Any]] = []
+    for group in catalog["groups"]:
+        kept_sources = []
+        for source in group.get("sources") or []:
+            if source.get("id") == source_id:
+                found = source
+            else:
+                kept_sources.append(source)
+        if kept_sources or group.get("id") == NOTIFY_GROUP_ID:
+            kept_group = dict(group)
+            kept_group["sources"] = kept_sources
+            kept_groups.append(kept_group)
+    if found is None:
+        raise FeedError("未找到该订阅源。")
+    if not found.get("custom"):
+        raise FeedError("只能删除自定义订阅源。")
+    catalog["groups"] = kept_groups
+    catalog["updated_at"] = _stamp()
+    _write_json(workspace, state_path(workspace, CATALOG_FILE.name),
+                normalize_catalog(catalog))
+    save_subscriptions(workspace, [sid for sid in load_subscriptions(workspace)
+                                   if sid != source_id])
+    rules_path = Path(workspace.root) / "watch_rules.json"
+    rules = _read_json(rules_path, {})
+    if isinstance(rules, dict):
+        found_url = str(found.get("url") or "")
+        kept_targets = []
+        for target in rules.get("targets") or []:
+            if not isinstance(target, dict):
+                continue
+            if str(target.get("source_id") or "") == source_id:
+                continue
+            if target.get("custom") and found_url and \
+                    str(target.get("url") or "") == found_url:
+                continue
+            kept_targets.append(target)
+        rules["targets"] = kept_targets
+        rules["updated_at"] = _stamp()
+        try:
+            atomic_write_json(rules_path, rules)
+        except OSError:
+            pass
+    items_path = state_path(workspace, ITEMS_FILE.name)
+    items_payload = _read_json(items_path, {})
+    if isinstance(items_payload, dict) and isinstance(items_payload.get("items"), list):
+        kept_items = [item for item in items_payload["items"]
+                      if not (isinstance(item, dict)
+                              and str(item.get("source_id") or "") == source_id)]
+        if len(kept_items) != len(items_payload["items"]):
+            items_payload["items"] = kept_items
+            items_payload["updated_at"] = _stamp()
+            _write_json(workspace, items_path, items_payload)
+    view_data = view(workspace, filter_mode="all")
+    return {
+        "ok": True,
+        "removed": source_id,
+        "groups": view_data["groups"],
+        "counts": view_data["counts"],
+        "message": f"已删除自定义订阅源：{found.get('name') or source_id}",
+    }
+
+
+def preview_custom_source(workspace: Workspace,
+                          payload: Any) -> dict[str, Any]:
+    """立即抓取一次自定义订阅源（演练模式，不写入事件或待办）。"""
+    payload = payload if isinstance(payload, dict) else {}
+    source_id = _clean_text(payload.get("source_id") or payload.get("id"), 40)
+    if not source_id:
+        raise FeedError("缺少 source_id 参数。")
+    catalog = load_catalog(workspace)
+    source = next((src for group in catalog["groups"]
+                   for src in group.get("sources") or []
+                   if src.get("id") == source_id), None)
+    if source is None:
+        raise FeedError("未找到该订阅源。")
+    if not source.get("url"):
+        raise FeedError("该订阅源没有可抓取的地址。")
+    try:
+        from src.watchers import run_watch
+        result = run_watch(workspace.root, targets=[f"feed:{source['name']}"],
+                           force=True, dry_run=True)
+    except Exception as exc:  # noqa: BLE001 - 抓取失败折叠成可读结果
+        message = f"抓取失败：{exc}"
+        return {"ok": False, "source_id": source_id, "fetched": 0,
+                "events": 0, "message": message, "warnings": [str(exc)]}
+    reports = [row for row in result.get("targets") or []
+               if isinstance(row, dict)]
+    fetched = sum(int(row.get("fetched") or 0) for row in reports)
+    events = sum(int(row.get("events") or 0) for row in reports)
+    errors = [str(row.get("error")) for row in reports if row.get("error")]
+    warnings = [str(item) for item in result.get("warnings") or []
+                if str(item).strip()]
+    errors.extend(warnings)
+    ok = bool(reports) and all(row.get("status") != "error" for row in reports) \
+        and not errors
+    message = (f"抓取到 {fetched} 条，匹配 {events} 条" if ok
+               else "抓取失败：" + ("；".join(errors) or "没有可用结果"))
+    return {"ok": ok, "source_id": source_id, "fetched": fetched,
+            "events": events, "message": message, "warnings": errors}
 
 
 # ------------------------------------------------------------ 已阅收纳 ----

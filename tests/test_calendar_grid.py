@@ -235,7 +235,8 @@ class CalendarPageWiringTests(unittest.TestCase):
         for probe in probes:
             self.assertIn(probe, PAGE, probe)
         self.assertNotIn('id="smart-parse-card"', PAGE)
-        self.assertIn("智能解析 · 300 秒核对确认", PAGE)
+        self.assertIn("智能解析待办", PAGE)
+        self.assertIn("quick-ddl-smart-fold", PAGE)
         self.assertIn("聚合健康", PAGE)
 
     def test_manifest_and_assets_are_plain(self) -> None:

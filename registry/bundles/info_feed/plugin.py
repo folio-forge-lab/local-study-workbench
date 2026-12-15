@@ -68,6 +68,8 @@ def nav_badge(workspace_root: str) -> dict:
 get_feed = routes.get_feed
 post_subscriptions = routes.post_subscriptions
 post_custom_source = routes.post_custom_source
+post_preview_custom_source = routes.post_preview_custom_source
+post_delete_custom_source = routes.post_delete_custom_source
 post_add_ddl = routes.post_add_ddl
 post_sync = routes.post_sync
 post_catalog = routes.post_catalog

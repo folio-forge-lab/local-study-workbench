@@ -251,6 +251,21 @@ def load_demo(workspace: Workspace, kind: str | None = None) -> dict[str, Any]:
                     write_sessions_index(fresh, binding.course_slug)
                 except Exception as exc:  # noqa: BLE001 - 演示加载不因单课索引失败中断
                     warnings.append(f"{binding.course_slug}：{exc}")
+            try:
+                from ..contracts.models import QuestionItem
+                from ..ingest.fts import build_index
+                for binding in fresh.courses:
+                    paths = fresh.paths(binding.course_slug)
+                    bank = _read_json(paths["question_bank"], {}) or {}
+                    raw_questions = (bank.get("questions")
+                                     if isinstance(bank, dict) else None) or []
+                    questions = [QuestionItem.from_dict(item)
+                                 for item in raw_questions
+                                 if isinstance(item, dict)]
+                    if questions:
+                        build_index(paths["fts_db"], questions)
+            except Exception as exc:  # noqa: BLE001 - 索引失败只告警，不阻断演示
+                warnings.append(f"演示题库索引构建失败：{exc}")
 
             ddls = _read_json(workspace.root / "ddls.json", [])
             ddl_keys = [[str(item.get("course") or ""),

@@ -1152,6 +1152,7 @@ def run_action(workspace: Workspace, action: str,
             place=str(args.get("place") or ""),
             note=str(args.get("note") or ""),
             repeat=str(args.get("repeat") or ""),
+            priority=str(args.get("priority") or ""),
             semester=str(args.get("semester")
                          or workspace.semester_id or ""),
             source_label=str(args.get("source_label") or "web"))
@@ -1160,7 +1161,7 @@ def run_action(workspace: Workspace, action: str,
     if action == "ddl.update":
         fields = {key: args[key] for key in (
             "course", "title", "due", "status", "kind", "place", "link",
-            "note", "source_label", "time_precision", "repeat")
+            "note", "source_label", "time_precision", "repeat", "priority")
             if key in args and args[key] is not None}
         if not fields:
             raise WebError("没有可更新的字段。")
@@ -2120,8 +2121,33 @@ def append_chat(root: Path, user: str, assistant: str,
         })
 
 
-def _gateway_base() -> str:
-    return (os.environ.get("STUDY_GATEWAY_URL") or "http://localhost:8766").rstrip("/")
+def _workspace_gateway_config(root: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads((root / "workspace.json").read_text(
+            encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    gateway = payload.get("gateway") if isinstance(payload, dict) else None
+    return gateway if isinstance(gateway, dict) else {}
+
+
+def _gateway_base(root: Path | None = None) -> str:
+    """显式配置的网关地址：环境变量优先，其次当前工作区 workspace.json.gateway.*。
+
+    不再默认回退到 localhost:8766：否则自定义 --data-dir 的独立实例会串读
+    同机其他工作区的网关会话。未显式配置时 chat() 始终走本地路由。
+    """
+    env = str(os.environ.get("STUDY_GATEWAY_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    if root is None:
+        return ""
+    config = _workspace_gateway_config(Path(root))
+    for key in ("base_url", "url", "gateway_url", "endpoint", "command_url"):
+        value = str(config.get(key) or "").strip()
+        if value:
+            return value.rstrip("/")
+    return ""
 
 
 def _gateway_token(root: Path) -> str:
@@ -2161,22 +2187,24 @@ def _post_json(url: str, payload: dict[str, Any], *, token: str = "",
 
 def chat(workspace: Workspace, message: str,
          session: str = "web") -> dict[str, Any]:
-    """网页助手：优先复用 8766 网关的多轮会话，网关离线时回退本地路由。"""
+    """网页助手：仅显式配置网关地址时转发，其余始终使用本工作区本地路由。"""
     text = str(message or "").strip()
     if not text:
         raise WebError("消息不能为空。")
     session = session or "web"
     response: dict[str, Any] | None = None
-    try:
-        remote = _post_json(
-            _gateway_base() + "/api/bot/command",
-            {"text": text, "session": session},
-            token=_gateway_token(workspace.root))
-        if isinstance(remote, dict):
-            response = remote
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
-            OSError, json.JSONDecodeError, WebError):
-        response = None
+    gateway_base = _gateway_base(workspace.root)
+    if gateway_base:
+        try:
+            remote = _post_json(
+                gateway_base + "/api/bot/command",
+                {"text": text, "session": session},
+                token=_gateway_token(workspace.root))
+            if isinstance(remote, dict):
+                response = remote
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
+                OSError, json.JSONDecodeError, WebError):
+            response = None
     if response is None:
         from ..gateway.router import CommandRouter
         response = CommandRouter(workspace).handle(

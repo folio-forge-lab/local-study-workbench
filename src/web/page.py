@@ -479,13 +479,13 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .demo-banner h2{font-size:16px}
 .empty-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.46);opacity:0;pointer-events:none;
-  transition:opacity .18s;z-index:50}
-.modal-mask.open{opacity:1;pointer-events:auto}
+  display:none;transition:opacity .18s;z-index:50}
+.modal-mask.open{display:block;opacity:1;pointer-events:auto}
 .modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-46%) scale(.98);opacity:0;
-  pointer-events:none;width:min(660px,calc(100vw - 24px));max-height:86vh;overflow:auto;
+  pointer-events:none;display:none;width:min(660px,calc(100vw - 24px));max-height:86vh;overflow:auto;
   background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);
   z-index:51;transition:opacity .18s,transform .18s}
-.modal.open{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+.modal.open{display:block;opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
 .modal>header{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line)}
 .modal>header b{font-size:15px}
 .modal .modal-body{padding:14px 16px 18px}
@@ -573,8 +573,6 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .parse-field input,.parse-field select,.parse-field textarea{width:100%}
 .parse-note{grid-column:1 / -1}
 .parse-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.countdown{font-variant-numeric:tabular-nums;color:var(--amber);font-weight:700}
-.countdown.expired{color:var(--red)}
 .parse-warnings{font-size:11.5px;color:#92400e;background:var(--amber-bg);
   border:1px solid var(--amber-line);border-radius:8px;padding:7px 9px;margin-top:8px}
 .affairs-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
@@ -1512,6 +1510,7 @@ body.nt-fs-open{overflow:hidden}
     <button class="btn ghost small" id="semester-config" title="配置开学日期 / 活跃学期">学期</button>
     <button class="svc" id="service-status" title="点击查看系统健康监控"><i></i><span id="service-status-text">本地</span></button>
     <button class="btn primary small pairing-entry" id="pairing-toggle" type="button"
+      style="display:none" aria-hidden="true"
       title="手机访问 / 配对码" aria-label="手机访问 / 配对码">
       <span class="pairing-ico" aria-hidden="true">▣</span>
       <span class="pairing-long">手机配对</span>
@@ -1538,9 +1537,6 @@ body.nt-fs-open{overflow:hidden}
       </div>
       <div class="kpi-strip" id="overview-stats">
         <div class="kpi-pill"><b>—</b><span>待办 DDL</span></div>
-        <div class="kpi-pill"><b>—</b><span>今日课数</span></div>
-        <div class="kpi-pill"><b>—</b><span>待冲刺红/黄砖</span></div>
-        <div class="kpi-pill"><b>—</b><span>最近考试倒计时</span></div>
       </div>
     </div>
     <div class="card triage-bar" id="triage-bar" style="display:none">
@@ -1570,7 +1566,7 @@ body.nt-fs-open{overflow:hidden}
         </div>
       </div>
       <div class="dash-col" id="dash-right">
-        <div class="card dash-card" id="study-summary-card">
+        <div class="card dash-card" id="study-summary-card" style="display:none">
           <div class="card-hd"><h2>考试倒计时与复习摘要</h2>
             <span class="sub" id="exam-summary-sub"></span></div>
           <div id="exam-list"></div>
@@ -1606,6 +1602,8 @@ body.nt-fs-open{overflow:hidden}
     </div>
     <div class="grid2" id="plugin-widgets" style="display:none"></div>
   </section>
+
+  <section class="panel" id="tab-plugin-guide"></section>
 
   <section class="panel" id="tab-spaces">
     <div class="card">
@@ -1809,8 +1807,8 @@ body.nt-fs-open{overflow:hidden}
 </aside>
 
 <div id="toast"></div>
-<div class="modal-mask" id="modal-mask"></div>
-<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+<div class="modal-mask" id="modal-mask" aria-hidden="true"></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
   <header><b id="modal-title"></b><span class="spacer"></span>
     <button class="btn ghost small" id="modal-close">关闭</button></header>
   <div class="modal-body" id="modal-body"></div>
@@ -2055,7 +2053,7 @@ function semesterized(path){
 var BRIDGE = null;
 function bridgeFetch(path, options){
   const target = semesterized(path);
-  if(BRIDGE && typeof BRIDGE.bridgeFetch === "function"){
+  if(deviceBridgeEnabled() && BRIDGE && typeof BRIDGE.bridgeFetch === "function"){
     return BRIDGE.bridgeFetch(target, options || {});
   }
   return fetch(target, options);
@@ -2503,7 +2501,10 @@ async function openPairingModal(){
   applyPairingLinks(root, data);
   runPairingProbes(root, data);
 }
-$("#pairing-toggle").onclick = ()=>openPairingModal();
+$("#pairing-toggle").onclick = ()=>{
+  if(!deviceBridgeEnabled()){ toast("手机配对插件尚未启用，可在插件中心启用"); return; }
+  openPairingModal();
+};
 
 /* ---------- 跨学期全域统一搜索 ---------- */
 const GSEARCH_FILTERS = [
@@ -2725,7 +2726,7 @@ document.addEventListener("keydown", event=>{
   }
 });
 
-/* ---------- 智能解析（300 秒确认） ---------- */
+/* ---------- 智能解析 ---------- */
 function closeParseTimer(){
   if(PARSE_TIMER){ clearInterval(PARSE_TIMER); PARSE_TIMER = null; }
 }
@@ -2739,9 +2740,8 @@ function parsePreviewHtml(data){
   return `
     <div class="parse-head">
       ${badge(data.confidence>=0.75?"green":data.confidence>=0.45?"amber":"slate",
-        "置信度 "+Math.round((data.confidence||0)*100)+"%")}
-      <span class="meta">核对时间 <span class="countdown" id="parse-countdown">--:--</span>
-        · 超时需重新解析</span>
+        "解析结果 · 置信度 "+Math.round((data.confidence||0)*100)+"%")}
+      <span class="meta">可直接修改下列字段后确认写入</span>
     </div>
     <div class="parse-row" style="margin-top:10px">
       <div class="parse-field"><label>标题</label>
@@ -2776,22 +2776,8 @@ function parsePreviewHtml(data){
     </div>`;
 }
 function bindParsePreview(data){
-  const countdown = $("#parse-countdown");
   const confirm = $("#parse-confirm");
-  const expires = new Date(data.expires_at).getTime();
   closeParseTimer();
-  const tick = ()=>{
-    const left = Math.max(0, Math.floor((expires - Date.now())/1000));
-    const mm = String(Math.floor(left/60)).padStart(2,"0");
-    const ss = String(left%60).padStart(2,"0");
-    if(countdown) countdown.textContent = `${mm}:${ss}`;
-    if(left <= 0){
-      closeParseTimer();
-      if(countdown){ countdown.classList.add("expired"); countdown.textContent = "已过期"; }
-      if(confirm){ confirm.disabled = true; confirm.textContent = "已过期，请重新解析"; }
-    }
-  };
-  tick(); PARSE_TIMER = setInterval(tick, 1000);
   const reparse = $("#parse-reparse");
   if(reparse) reparse.onclick = ()=>{
     const text = $("#smart-parse-text").value.trim();
@@ -2814,7 +2800,7 @@ function bindParsePreview(data){
       await api("/api/v1/affairs/confirm",{method:"POST",
         body:JSON.stringify({token:data.token, fields})});
       closeModal(); closeParseTimer();
-      toast("待办已写入（300 秒核对确认）");
+      toast("待办已写入");
       loadToday(); loadAffairs();
     }catch(err){
       toast(err.message);
@@ -2828,19 +2814,19 @@ async function runSmartParse(text){
   try{
     const data = await api("/api/v1/affairs/parse",{method:"POST",
       body:JSON.stringify({text:body})});
-    showModal("智能解析核对 · 300 秒", parsePreviewHtml(data));
+    showModal("智能解析核对", parsePreviewHtml(data));
     bindParsePreview(data);
   }catch(err){ toast(err.message); }
 }
 function openSmartParse(){
   if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期"); return; }
-  showModal("智能解析 · 300 秒核对确认", `
+  showModal("智能解析待办", `
     <div class="parse-zone">
       <textarea id="smart-parse-text"
         placeholder="例如：提醒我周五 18:00 前提交高数作业，地点教三 305。"></textarea>
       <div class="actions">
         <button class="btn primary small" id="smart-parse-run">智能解析</button>
-        <span class="meta">解析结果会给出结构化预览；300 秒内可核对并确认写入。</span>
+        <span class="meta">解析后会给出结构化预览，核对或修改后即可写入。</span>
       </div>
     </div>`);
   const run = $("#smart-parse-run");
@@ -2854,6 +2840,8 @@ function showModal(title, html){
   $("#modal-body").innerHTML = html;
   $("#modal").classList.add("open");
   $("#modal-mask").classList.add("open");
+  $("#modal").setAttribute("aria-hidden", "false");
+  $("#modal-mask").setAttribute("aria-hidden", "false");
   document.body.classList.add("modal-open");
   renderMath($("#modal-body"));
   const first = $("#modal-body input, #modal-body select, #modal-body button");
@@ -2863,6 +2851,8 @@ function closeModal(){
   closeParseTimer();
   $("#modal").classList.remove("open");
   $("#modal-mask").classList.remove("open");
+  $("#modal").setAttribute("aria-hidden", "true");
+  $("#modal-mask").setAttribute("aria-hidden", "true");
   document.body.classList.remove("modal-open");
   $("#modal-body").innerHTML = "";
 }
@@ -3237,12 +3227,17 @@ async function renderMarketTab(body){
         </div>
         <div class="market-actions">
           ${entry.installed
-            ? badge(entry.enabled?"green":"slate", entry.enabled?"已安装 · 已启用":"已安装 · 已停用")
+            ? (entry.enabled
+              ? badge("green","已安装 · 已启用")
+              : `${badge("slate","已安装 · 已停用")} <button class="btn primary small" data-market-enable="${esc(entry.id)}">启用</button>`)
             : `<button class="btn primary small" data-market-install="${esc(entry.id)}">安装并启用</button>`}
         </div>
       </div>`).join("") : `<div class="empty">没有符合筛选条件的插件。</div>`;
     list.querySelectorAll("[data-market-install]").forEach(btn=>{
       btn.onclick = ()=>installFromMarket(btn.dataset.marketInstall, btn);
+    });
+    list.querySelectorAll("[data-market-enable]").forEach(btn=>{
+      btn.onclick = ()=>enableFromMarket(btn.dataset.marketEnable, btn);
     });
   };
   body.querySelector("#market-cat").onchange = paint;
@@ -3285,6 +3280,20 @@ async function installFromMarket(pluginId, btn){
     if(btn){ btn.disabled = false; btn.textContent = "安装并启用"; }
   }
 }
+async function enableFromMarket(pluginId, btn){
+  if(btn){ btn.disabled = true; btn.textContent = "启用中…"; }
+  try{
+    await api("/api/plugins/" + encodeURIComponent(pluginId) + "/toggle",
+      {method:"POST", body:"{}"});
+    await refreshPlugins(true, true);
+    loadToday();
+    toast("插件已启用");
+    openPluginCenter("market");
+  }catch(err){
+    toast("启用失败：" + err.message);
+    if(btn){ btn.disabled = false; btn.textContent = "启用"; }
+  }
+}
 async function installFromUrl(form){
   const url = (form.querySelector("#market-repo-url").value || "").trim();
   if(!url){ toast("请填写 GitHub 仓库或 ZIP 地址"); return; }
@@ -3308,7 +3317,7 @@ async function installFromUrl(form){
 }
 /* ---------- 首次启动向导 ---------- */
 const CATEGORY_LABELS = {study:"学习", life:"生活", capture:"灵感收集",
-  productivity:"效率", other:"其他"};
+  productivity:"效率", information:"资讯", other:"其他"};
 const SOURCE_LABELS = {official:"官方", github:"社区仓库", zip:"社区 ZIP"};
 function sourceText(sourceType){ return SOURCE_LABELS[sourceType] || sourceType || "社区"; }
 function pluginSourceBadge(entry){
@@ -3697,10 +3706,90 @@ function setAffairsView(view, options){
 }
 
 /* ---------- 标签切换 ---------- */
+const PLUGIN_ROUTE_INFO = {
+  info_feed: {plugin:"info_feed", name:"资讯与公告聚合（Info Feed）",
+    desc:"校园公告、院系通知与常用网页订阅会集中显示在这里，支持标为已读与一键转待办。"},
+  notes: {plugin:"study_pack", name:"学习与考试（Study Pack）",
+    desc:"讲义阅读、合订本与笔记管理由「学习与考试」插件提供。"},
+  recall: {plugin:"study_pack", name:"学习与考试（Study Pack）",
+    desc:"间隔复习、知识砖与每日冲刺由「学习与考试」插件提供。"},
+  exam: {plugin:"study_pack", name:"学习与考试（Study Pack）",
+    desc:"模拟考试与错题练习由「学习与考试」插件提供。"},
+  board: {plugin:"study_pack", name:"学习与考试（Study Pack）",
+    desc:"知识砖看板与掌握度热力图由「学习与考试」插件提供。"},
+};
+function closePluginOverlays(){
+  document.querySelectorAll(".if-modal-mask, .nt-modal-mask").forEach(el=>el.remove());
+  try{ document.dispatchEvent(new CustomEvent("folioforge:tab-change")); }catch(err){}
+}
+function showPluginGuide(routeName){
+  const info = PLUGIN_ROUTE_INFO[routeName];
+  if(!info) return;
+  closePluginOverlays();
+  let panel = $("#tab-plugin-guide");
+  if(!panel){
+    panel = document.createElement("section");
+    panel.className = "panel";
+    panel.id = "tab-plugin-guide";
+    $("main").appendChild(panel);
+  }
+  $$("#tabs .tab").forEach(btn=>btn.classList.remove("active"));
+  $$("main > .panel").forEach(el=>el.classList.toggle("active", el === panel));
+  panel.innerHTML = `<div class="card"><div class="empty" style="padding:30px 16px">
+    <div class="onboard-kicker">插件模块</div>
+    <h2 style="margin:8px 0">${esc(info.name)}尚未启用</h2>
+    <p>${esc(info.desc)}</p>
+    <p class="meta">启用后即可在当前页面打开；你也可以随时在「插件中心」停用它。</p>
+    <div class="empty-actions" style="justify-content:center">
+      <button class="btn primary" type="button" data-enable-plugin-route="${esc(routeName)}">一键启用并打开</button>
+      <button class="btn ghost" type="button" data-guide-today="1">返回概览</button>
+    </div></div></div>`;
+  const enableBtn = panel.querySelector("[data-enable-plugin-route]");
+  if(enableBtn) enableBtn.onclick = ()=>enablePluginAndOpen(routeName, enableBtn);
+  const backBtn = panel.querySelector("[data-guide-today]");
+  if(backBtn) backBtn.onclick = ()=>switchTab("today");
+  scheduleNavOverflow();
+}
+async function enablePluginAndOpen(routeName, btn){
+  const info = PLUGIN_ROUTE_INFO[routeName];
+  if(!info) return;
+  if(btn){ btn.disabled = true; btn.textContent = "正在启用…"; }
+  try{
+    let catalog = null;
+    try{ catalog = await loadCatalog(); }catch(err){ catalog = null; }
+    const entry = catalog ? (catalog.plugins||[]).find(item=>item.id === info.plugin) : null;
+    if(entry && entry.enabled){
+      await refreshPlugins(true, true);
+      switchTab(routeName);
+      return;
+    }
+    if(entry && entry.installed){
+      await api("/api/plugins/" + encodeURIComponent(info.plugin) + "/toggle",
+        {method:"POST", body:"{}"});
+    }else{
+      const result = await api("/api/v1/plugins/install",
+        {method:"POST", body:JSON.stringify({ids:[info.plugin]})});
+      const failed = (result.results||[]).find(item=>!item.ok);
+      if(failed) throw new Error(failed.error || "启用失败");
+    }
+    await refreshPlugins(true, true);
+    try{ await loadSemesters(); }catch(err){}
+    toast(info.name + "已启用");
+    loadToday();
+    switchTab(routeName);
+  }catch(err){
+    toast("启用失败：" + err.message);
+    if(btn){ btn.disabled = false; btn.textContent = "一键启用并打开"; }
+  }
+}
 function switchTab(name){
   const isBase = Boolean(BASE_TABS[name]);
   const pluginTab = (PLUGIN_META.nav_tabs||[]).find(tab=>tab.id === name);
-  if(!isBase && !pluginTab) name = "today";
+  if(!isBase && !pluginTab){
+    if(PLUGIN_ROUTE_INFO[name]){ showPluginGuide(name); return; }
+    name = "today";
+  }
+  closePluginOverlays();
   $$("#tabs .tab").forEach(btn=>btn.classList.toggle("active",btn.dataset.tab===name));
   $$("main > .panel").forEach(panel=>panel.classList.toggle("active",panel.id==="tab-"+name));
   scheduleNavOverflow();
@@ -3743,6 +3832,18 @@ async function loadPluginTab(name){
 $$("#tabs .tab").forEach(btn=>btn.onclick=()=>switchTab(btn.dataset.tab));
 
 /* ---------- 新手引导 / 演示数据 ---------- */
+async function syncWorkspaceAfterDemoChange(){
+  try{
+    await loadSemesters();
+    SEMESTER.current = SEMESTER.active || SEMESTER.current;
+    applySemesterChrome();
+  }catch(err){ /* 学期接口不可用时保持当前值 */ }
+  try{ await refreshPlugins(false, true); }catch(err){}
+  try{ renderAssistantMeta(); }catch(err){}
+  try{ await loadHealth(); }catch(err){}
+  switchTab("today");
+  await loadToday();
+}
 async function loadDemo(btn, kind){
   if(ONBOARDING_BUSY) return;
   ONBOARDING_BUSY = true;
@@ -3753,9 +3854,7 @@ async function loadDemo(btn, kind){
       body: JSON.stringify(kind ? {kind} : {})});
     const label = kind === "study" ? "学习场景示例" : kind === "life" ? "生活场景示例" : "演示数据";
     toast(data.already ? "演示数据已经在工作区中" : label + "已加载");
-    try{ await refreshPlugins(false, true); }catch(err){}
-    switchTab("today");
-    loadToday();
+    await syncWorkspaceAfterDemoChange();
   }catch(err){
     toast("加载演示数据失败：" + err.message);
   }finally{
@@ -3772,9 +3871,7 @@ async function clearDemo(btn){
   try{
     const data = await api("/api/v1/onboarding/demo/clear", {method:"POST", body:"{}"});
     toast(data.status === "cleared" ? "演示数据已清空" : "当前没有演示数据");
-    try{ await refreshPlugins(false, true); }catch(err){}
-    switchTab("today");
-    loadToday();
+    await syncWorkspaceAfterDemoChange();
   }catch(err){
     toast("清空演示数据失败：" + err.message);
   }finally{
@@ -3783,7 +3880,7 @@ async function clearDemo(btn){
   }
 }
 async function openQuickModal(focus){
-  if(focus === "ddl"){ openSmartParse(); return; }
+  if(focus === "ddl"){ openDdlQuickAdd(); return; }
   showModal("新建空间", `
     <div class="form-grid" style="grid-template-columns:1fr">
       <section>
@@ -3800,25 +3897,21 @@ async function openQuickModal(focus){
             <option value="work">工作</option>
             <option value="study">学习</option>
           </select></div>
-        <div class="field"><label>领域 / 标签（可选）</label>
-          <input id="new-space-domain" placeholder="生活 / 项目 / 学习…"></div>
-        <div class="actions"><button class="btn primary" id="create-space-btn">创建空间</button>
-          <button class="btn ghost" id="quick-smart-ddl">改用智能解析添加待办</button></div>
+        <div class="actions"><button class="btn primary" id="create-space-btn">创建空间</button></div>
       </section>
     </div>
     <p class="meta" style="margin-top:10px">创建空间后，可把 PDF / Markdown 资料放进空间的资料目录，或打开 Note Studio 生成结构化笔记。</p>`);
-  const quickSmart = $("#quick-smart-ddl");
-  if(quickSmart) quickSmart.onclick = ()=>{ closeModal(); openSmartParse(); };
   const createSpace = $("#create-space-btn");
   createSpace.onclick = async ()=>{
     const name = $("#new-space-name").value.trim();
     if(!name){ toast("请填写空间名称"); $("#new-space-name").focus(); return; }
     createSpace.disabled = true; createSpace.textContent = "创建中…";
     try{
+      const category = $("#new-space-category").value;
+      const categoryLabels = {"":"通用", life:"生活", project:"项目", work:"工作", study:"学习"};
       const data = await api("/api/v1/onboarding/course", {method:"POST", body:JSON.stringify({
         name, slug:$("#new-space-slug").value.trim(),
-        category:$("#new-space-category").value,
-        domain:$("#new-space-domain").value.trim()})});
+        category, domain:categoryLabels[category] || ""})});
       closeModal();
       toast("空间已创建：" + data.course.name);
       switchTab("spaces");
@@ -4133,13 +4226,18 @@ function renderOverviewKpis(){
   const examText = nextExam
     ? (Number(nextExam.days_left) === 0 ? "今天" : `还有 ${nextExam.days_left} 天`)
     : "—";
-  box.innerHTML = `
+  const studyOn = pluginEnabled("study_pack");
+  let kpiHtml = `
     <div class="kpi-pill ${overdue ? "red" : pending ? "amber" : ""}">
-      <b>${pending}</b><span>待办 DDL${overdue ? " · 逾期 " + overdue : ""}</span></div>
+      <b>${pending}</b><span>待办 DDL${overdue ? " · 逾期 " + overdue : ""}</span></div>`;
+  if(studyOn){
+    kpiHtml += `
     <div class="kpi-pill ${todayCount ? "blue" : ""}"><b>${todayCount}</b><span>今日课数</span></div>
     <div class="kpi-pill ${rush ? "amber" : ""}"><b>${rush}</b><span>待冲刺红/黄砖</span></div>
     <div class="kpi-pill ${nextExam && Number(nextExam.days_left) <= 7 ? "red" : ""}">
       <b>${esc(examText)}</b><span>${nextExam ? esc(nextExam.name) : "最近考试倒计时"}</span></div>`;
+  }
+  box.innerHTML = kpiHtml;
 }
 function renderTodayDdls(affairs){
   const ddlBox = $("#today-ddls");
@@ -4280,7 +4378,7 @@ function renderExamCard(overview){
       ${badge(tone, days === 0 ? "今天" : `还有 ${days} 天`)}
     </div>`;
   }).join("")
-    : `<div class="empty">还没有设置考试日期；可在空间元数据中补充 exam.date。</div>`;
+    : `<div class="empty">还没有设置考试日期；可在空间设置中填写考试日期。</div>`;
 }
 function renderHealthBrief(){
   const box = $("#health-brief-body");
@@ -4337,9 +4435,21 @@ async function loadToday(){
     renderOnboarding(overview);
     renderOverviewKpis();
     renderTodayDdls(affairs);
-    renderSprintCard(overview);
-    renderExamCard(overview);
-    loadFirstPassGuide(overview);
+    const studyOn = pluginEnabled("study_pack");
+    const studyCard = $("#study-summary-card");
+    if(studyCard) studyCard.style.display = studyOn ? "" : "none";
+    if(studyOn){
+      renderSprintCard(overview);
+      renderExamCard(overview);
+      loadFirstPassGuide(overview);
+    }else{
+      const examBox = $("#exam-list"); if(examBox) examBox.innerHTML = "";
+      const sprintBox = $("#sprint-bars"); if(sprintBox) sprintBox.innerHTML = "";
+      const examSub = $("#exam-summary-sub"); if(examSub) examSub.textContent = "";
+      const sprintSub = $("#sprint-sub"); if(sprintSub) sprintSub.textContent = "";
+      const firstPass = $("#first-pass-guide"); if(firstPass) firstPass.innerHTML = "";
+      const startSprint = $("#start-sprint"); if(startSprint) startSprint.disabled = true;
+    }
     renderHealthBrief();
     const spacesBox = $("#today-spaces");
     const spaces = overview.spaces || [];
@@ -4488,11 +4598,11 @@ function renderSpace(space){
       </div>${compHtml}`;
   }
 
-  return `<details class="card space-card" data-space="${esc(space.slug)}">
+  return `<details class="card space-card" data-space="${esc(space.slug)}" title="空间标识：${esc(space.slug)}">
     <summary class="space-hd">
       <div>
         <h2>${esc(space.name)} ${spaceCategoryBadge(space)}</h2>
-        <div class="meta">${esc(space.domain||"通用")} · ${esc(space.semester||"当前阶段")} · ${esc(space.slug)}</div>
+        <div class="meta">${esc(space.domain || space.category_label || space.description || "通用")} · ${esc(!space.semester || space.semester === "current" ? "当前阶段" : space.semester)}</div>
       </div>
       <div class="badges">
         ${badge("blue",`笔记 ${(space.lectures||[]).length}`)}
@@ -5232,40 +5342,93 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
   const options = [`<option value="">通用 / 未归属</option>`].concat(
     rows.map(space=>`<option value="${esc(space.slug)}"
       ${space.slug === prefillCourse ? "selected" : ""}>${esc(space.name)}</option>`)).join("");
-  const due = prefillDate ? `${prefillDate} 23:59` : "";
+  const initDate = prefillDate || "";
+  const initTime = prefillDate ? "23:59" : "";
   showModal("添加待办", `
     <div class="form-grid" style="grid-template-columns:1fr">
       <section>
+        <details class="ddl-smart-fold" id="quick-ddl-smart-fold">
+          <summary>智能文本解析（可选）：粘贴通知自动填表</summary>
+          <div class="parse-zone">
+            <textarea id="quick-ddl-smart-text"
+              placeholder="例如：明天晚上8点 提交读书报告"></textarea>
+            <div class="actions">
+              <button class="btn small" type="button" id="quick-ddl-smart-fill">解析并填入表单</button>
+              <span class="meta" id="quick-ddl-smart-msg"></span>
+            </div>
+          </div>
+        </details>
         <div class="field"><label>标题</label>
           <input id="quick-ddl-title" placeholder="例如：提交本周作业"></div>
         <div class="parse-row">
-          <div class="parse-field"><label>所属空间</label>
+          <div class="parse-field"><label>截止日期</label>
+            <input id="quick-ddl-date" type="date" value="${esc(initDate)}"></div>
+          <div class="parse-field"><label>具体时间</label>
+            <input id="quick-ddl-time" type="time" value="${esc(initTime)}"></div>
+        </div>
+        <div class="parse-row">
+          <div class="parse-field"><label>所属空间 / 分类</label>
             <select id="quick-ddl-course">${options}</select></div>
-          <div class="parse-field"><label>截止时间</label>
-            <input id="quick-ddl-due" value="${esc(due)}" placeholder="YYYY-MM-DD HH:MM"></div>
+          <div class="parse-field"><label>优先级</label>
+            <select id="quick-ddl-priority">
+              <option value="normal">普通</option>
+              <option value="high">高</option>
+              <option value="low">低</option>
+            </select></div>
         </div>
         <div class="field"><label>备注（可选）</label>
           <input id="quick-ddl-note"></div>
         <div class="actions">
           <button class="btn primary" id="quick-ddl-save">保存</button>
-          <button class="btn ghost" id="quick-ddl-smart">改用智能解析</button>
         </div>
       </section>
     </div>`);
-  const smart = $("#quick-ddl-smart");
-  if(smart) smart.onclick = ()=>{ closeModal(); openSmartParse(); };
+  const smartFill = $("#quick-ddl-smart-fill");
+  if(smartFill) smartFill.onclick = async ()=>{
+    const msg = $("#quick-ddl-smart-msg");
+    const text = (($("#quick-ddl-smart-text") || {}).value || "").trim();
+    if(!text){ if(msg) msg.textContent = "请先粘贴通知或输入一句话待办"; return; }
+    smartFill.disabled = true; smartFill.textContent = "解析中…";
+    try{
+      const data = await api("/api/v1/affairs/parse",{method:"POST", body:JSON.stringify({text})});
+      const f = data.fields || {};
+      const titleEl = $("#quick-ddl-title");
+      const dateEl = $("#quick-ddl-date");
+      const timeEl = $("#quick-ddl-time");
+      if(titleEl && f.title) titleEl.value = f.title;
+      const dueText = String(f.due || "").trim();
+      if(dueText){
+        const parts = dueText.split(/\s+/);
+        if(dateEl && parts[0]) dateEl.value = parts[0];
+        if(timeEl && parts[1]) timeEl.value = parts[1];
+      }
+      const courseEl = $("#quick-ddl-course");
+      if(courseEl && f.course) courseEl.value = f.course;
+      const noteEl = $("#quick-ddl-note");
+      if(noteEl && f.note) noteEl.value = f.note;
+      if(msg) msg.textContent = (data.warnings||[]).length
+        ? (data.warnings||[]).join("；") : "已填入表单，请核对后保存";
+    }catch(err){
+      if(msg) msg.textContent = err.message;
+    }finally{
+      smartFill.disabled = false; smartFill.textContent = "解析并填入表单";
+    }
+  };
   const save = $("#quick-ddl-save");
   if(!save) return;
   save.onclick = async ()=>{
     const title = $("#quick-ddl-title").value.trim();
-    const dueText = $("#quick-ddl-due").value.trim();
-    if(!title || !dueText){ toast("标题与截止时间不能为空"); return; }
+    const dateText = $("#quick-ddl-date").value.trim();
+    const timeText = $("#quick-ddl-time").value.trim();
+    if(!title || !dateText){ toast("标题与截止日期不能为空"); return; }
+    const dueText = timeText ? (dateText + " " + timeText) : dateText;
     save.disabled = true; save.textContent = "保存中…";
     try{
       await api("/api/action", {method:"POST", body:JSON.stringify({
         action:"ddl.add", args:{
           course: $("#quick-ddl-course").value,
           title, due: dueText,
+          priority: $("#quick-ddl-priority").value,
           note: $("#quick-ddl-note").value.trim(),
           source_label: "web"}})});
       closeModal();
@@ -5279,6 +5442,7 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
       save.disabled = false; save.textContent = "保存";
     }
   };
+  setTimeout(()=>{ const target = $("#quick-ddl-title"); if(target) target.focus(); }, 30);
 }
 
 /* ---------- 周期课表 ---------- */
@@ -6297,6 +6461,19 @@ function stopDeviceHeartbeat(){
 }
 function applyDeviceBridgeState(){
   const enabled = deviceBridgeEnabled();
+  const pairingBtn = document.getElementById("pairing-toggle");
+  if(pairingBtn){
+    pairingBtn.style.display = enabled ? "" : "none";
+    pairingBtn.setAttribute("aria-hidden", enabled ? "false" : "true");
+    pairingBtn.disabled = !enabled;
+  }
+  if(BRIDGE) BRIDGE.disabled = !enabled;
+  if(enabled && BRIDGE && typeof BRIDGE.race === "function" && !document._bridgeRaced){
+    document._bridgeRaced = true;
+    Promise.resolve(BRIDGE.race()).then(()=>BRIDGE.replayOutbox()).then(result=>{
+      if(result && result.replayed) toast("离线暂存已回放 " + result.replayed + " 条");
+    }).catch(()=>{});
+  }
   let manifest = document.getElementById("folioforge-pwa-manifest");
   if(enabled){
     if(!manifest){
@@ -6354,11 +6531,6 @@ async function checkService(){
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
   AFFAIRS_VIEW = readAffairsView();
-  if(BRIDGE && typeof BRIDGE.race === "function"){
-    Promise.resolve(BRIDGE.race()).then(()=>BRIDGE.replayOutbox()).then(result=>{
-      if(result && result.replayed) toast("离线暂存已回放 " + result.replayed + " 条");
-    }).catch(()=>{});
-  }
   try{
     const calMode = new URLSearchParams(location.search || "").get("cal");
     if(calMode === "month" || calMode === "week"){
@@ -6372,16 +6544,22 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   let initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial === "ddl") initial = "affairs";
   if(initial === "affairs") AFFAIRS_FILTER.status = "pending";
-  if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial))){
+  if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial)
+      || PLUGIN_ROUTE_INFO[initial])){
     switchTab(initial);
   }else{
     switchTab("today");
   }
   window.addEventListener("hashchange", ()=>{
-    const hashTab = (location.hash||"").replace("#","").split("/")[0];
+    let hashTab = (location.hash||"").replace("#","").split("/")[0];
     if(hashTab === "ddl"){
       AFFAIRS_FILTER.status = "pending";
-      switchTab("affairs");
+      hashTab = "affairs";
+    }
+    if(!hashTab) return;
+    if(BASE_TABS[hashTab] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===hashTab)
+       || PLUGIN_ROUTE_INFO[hashTab]){
+      switchTab(hashTab);
     }
   });
   maybeShowSetupWizard();

@@ -860,6 +860,11 @@
 
   BridgeRouter.prototype.handleForeground = function (reason) {
     var self = this;
+    if (this.disabled) {
+      var skipped = { reason: reason || "foreground", online: false, replay: null };
+      this.notifyForeground(skipped);
+      return Promise.resolve(skipped);
+    }
     this.breaker.reset();
     this._racePromise = null;
     var probe = this._candidates().length ? this.race().then(function () {

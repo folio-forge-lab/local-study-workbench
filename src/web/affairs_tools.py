@@ -27,7 +27,13 @@ SYNC_FILE = Path("state") / "sync_status.json"
 DATE_RE = re.compile(r"(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})日?")
 MONTH_DAY_RE = re.compile(r"(\d{1,2})月(\d{1,2})日")
 TIME_RE = re.compile(r"(?:^|[^\d])([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)")
-REL_DAY_RE = re.compile(r"(今天|明天|后天)")
+REL_DAY_RE = re.compile(r"(今天|明天|后天|今晚|明晚|今早|明早)")
+REL_DAY_OFFSET = {"今天": 0, "明天": 1, "后天": 2,
+                  "今晚": 0, "明晚": 1, "今早": 0, "明早": 1}
+CN_CLOCK_RE = re.compile(
+    r"(?P<period>凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)?\s*"
+    r"(?P<hour>[0-2]?\d)\s*(?:点|时)\s*"
+    r"(?:(?P<half>半)|(?P<quarter>一刻)|(?P<minute>\d{1,2})\s*分?)?")
 WEEKDAY_RE = re.compile(r"(下{0,1})(?:周|星期|礼拜)([一二三四五六日天])")
 DAYS_LATER_RE = re.compile(r"(\d{1,2})\s*天(?:之)?内")
 PLACE_RE = re.compile(r"(?:地点|教室|考场)[:：\s]*([^\s，。,；;、]{2,24})")
@@ -43,6 +49,17 @@ REPEAT_RULES = (
 )
 TITLE_PREFIX_RE = re.compile(
     r"^(?:【[^】]*】|\[[^\]]*\])?\s*(?:提醒我|帮我|记得|请|通知)\s*[:：]?\s*")
+LEADING_DATE_RE = re.compile(
+    r"^\s*(?:(?:20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}日?)"
+    r"|(?:\d{1,2}月\d{1,2}日)"
+    r"|(?:今天|明天|后天|今晚|明晚|今早|明早)"
+    r"|(?:每?下{0,1}(?:周|星期|礼拜)[一二三四五六日天])"
+    r"|(?:\d{1,2}\s*天(?:之)?内))\s*")
+LEADING_TIME_RE = re.compile(
+    r"^\s*(?:(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)?\s*"
+    r"(?:(?:\d{1,2})[:：]\d{2}"
+    r"|(?:[0-2]?\d)\s*(?:点|时)\s*(?:半|一刻|\d{1,2}\s*分?)?))"
+    r"\s*(?:之?前|以前|截止)?\s*")
 WEEKDAY_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4,
                  "六": 5, "日": 6, "天": 6}
 
@@ -135,7 +152,7 @@ def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
     if not date_text:
         match = REL_DAY_RE.search(text)
         if match:
-            offset = {"今天": 0, "明天": 1, "后天": 2}[match.group(1)]
+            offset = REL_DAY_OFFSET[match.group(1)]
             date_text = (now.date() + timedelta(days=offset)).isoformat()
             matched_relative = True
     if not date_text:
@@ -156,10 +173,36 @@ def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
             matched_relative = True
 
     time_text = ""
-    match = TIME_RE.search(text)
-    if match:
-        hour, minute = int(match.group(1)), int(match.group(2))
-        time_text = f"{hour:02d}:{minute:02d}"
+    clock = CN_CLOCK_RE.search(text)
+    if clock:
+        hour = int(clock.group("hour"))
+        if clock.group("half"):
+            minute = 30
+        elif clock.group("quarter"):
+            minute = 15
+        elif clock.group("minute") is not None:
+            minute = int(clock.group("minute"))
+        else:
+            minute = 0
+        period = clock.group("period") or ""
+        if period in ("下午", "晚上", "傍晚", "夜里") and hour < 12:
+            hour += 12
+        elif period == "中午" and hour < 6:
+            hour += 12
+        elif period == "凌晨" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            time_text = f"{hour:02d}:{minute:02d}"
+    if not time_text:
+        match = TIME_RE.search(text)
+        if match:
+            hour, minute = int(match.group(1)), int(match.group(2))
+            before = text[max(0, match.start() - 4):match.start()]
+            if re.search(r"(下午|晚上|傍晚|夜里)", before) and hour < 12:
+                hour += 12
+            elif "中午" in before and hour < 6:
+                hour += 12
+            time_text = f"{hour:02d}:{minute:02d}"
     if not date_text and time_text:
         date_text = now.date().isoformat()
         warnings.append("只识别到时间，日期按今天处理。")
@@ -172,11 +215,31 @@ def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
     return "", False, warnings
 
 
+def _strip_title_when(text: str) -> str:
+    """剥离标题开头的日期 / 具体时刻短语（如「明天晚上8点」「每周五 18:00 前」）。"""
+    value = str(text or "").strip()
+    for _ in range(4):
+        changed = False
+        for pattern in (LEADING_DATE_RE, LEADING_TIME_RE):
+            match = pattern.match(value)
+            if not match or not match.group(0).strip():
+                continue
+            rest = value[match.end():].lstrip(" ,，:：-—")
+            if rest:
+                value = rest
+                changed = True
+        if not changed:
+            break
+    return value.strip()
+
+
 def _extract_title(text: str) -> str:
     for line in str(text or "").splitlines():
         line = re.sub(r"\s+", " ", line).strip()
         if not line:
             continue
+        line = TITLE_PREFIX_RE.sub("", line).strip()
+        line = _strip_title_when(line)
         line = TITLE_PREFIX_RE.sub("", line).strip()
         if line:
             return line[:80]

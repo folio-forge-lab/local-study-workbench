@@ -22,3 +22,8 @@ allow_text|src/web/assets/katex/*.md
 
 # device_bridge 的 PWA 图标（本仓原创、纯色几何图形，不含文字或元数据）：
 allow_binary|registry/bundles/device_bridge/web/icons/*.png
+
+# 演示工作区的最小合订本 PDF（由 src/onboarding/demo_life.py:minimal_pdf 生成，
+# 内容为虚构演示文本；xref 偏移表的 10 位零填充数字会误触外部的学号形态正则，
+# 因此豁免外部规则，内置令牌 / 证件号 / 邮箱检查仍生效）：
+allow_text|examples/demo_upstream/core_output/CALC/_compendium/CALC_compendium.pdf

@@ -30,15 +30,13 @@
   },
   "tex_generated": false,
   "compile": {
-    "status": "skipped",
-    "pdf_present": false,
-    "pdf_bytes": 0,
+    "status": "ok",
+    "pdf_present": true,
+    "pdf_bytes": 922,
     "rounds": 0,
     "log_fatal": false,
     "warnings": [],
     "preserved_previous_pdf": false
   },
-  "warnings": [
-    "演示快照未执行 XeLaTeX 编译，因此不包含 PDF。"
-  ]
+  "warnings": []
 }

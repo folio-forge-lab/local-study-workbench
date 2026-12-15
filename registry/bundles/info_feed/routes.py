@@ -62,6 +62,20 @@ def post_custom_source(workspace: Workspace,
     return store.save_custom_source(workspace, payload or {})
 
 
+def post_preview_custom_source(workspace: Workspace,
+                              payload: dict[str, Any] | None = None,
+                              query: dict[str, Any] | None = None
+                              ) -> dict[str, Any]:
+    return store.preview_custom_source(workspace, payload or {})
+
+
+def post_delete_custom_source(workspace: Workspace,
+                              payload: dict[str, Any] | None = None,
+                              query: dict[str, Any] | None = None
+                              ) -> dict[str, Any]:
+    return store.delete_custom_source(workspace, payload or {})
+
+
 def post_add_ddl(workspace: Workspace,
                  payload: dict[str, Any] | None = None,
                  query: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -1582,5 +1582,7 @@
     }
   });
 
+  document.addEventListener("folioforge:tab-change", closeNoteModal);
+
   F.registerTab("notes", render);
 })();

@@ -15,6 +15,7 @@ from ..common.atomic import atomic_write_json
 from .loader import PLUGIN_ID_RE, plugins_root
 
 SETUP_RELPATH = Path("state") / "setup.json"
+PLUGIN_STATE_RELPATH = Path("state") / "plugins.json"
 SCHEMA_VERSION = "1.0"
 
 
@@ -68,6 +69,66 @@ def installed_plugin_ids(plugins_dir: str | Path | None = None) -> list[str]:
     return ids
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def workspace_plugin_state(root: str | Path) -> dict[str, Any]:
+    """读取当前工作区自己的 ``state/plugins.json``（不扫描共享插件源码目录）。"""
+    base = Path(root).expanduser().resolve()
+    payload = _read_json(base / PLUGIN_STATE_RELPATH)
+    return payload if isinstance(payload, dict) else {}
+
+
+def enabled_plugin_ids(root: str | Path) -> list[str]:
+    """当前工作区 ``state/plugins.json`` 中已显式启用的插件 id。"""
+    payload = workspace_plugin_state(root)
+    plugins = payload.get("plugins") if isinstance(payload.get("plugins"), dict) else {}
+    ids: list[str] = []
+    for plugin_id, entry in plugins.items():
+        if not isinstance(plugin_id, str) or plugin_id.startswith("_"):
+            continue
+        if isinstance(entry, dict) and entry.get("enabled") is True:
+            ids.append(plugin_id)
+    return sorted(ids)
+
+
+def wizard_completed_in_state(root: str | Path) -> bool:
+    """工作区 ``state/plugins.json`` 是否带有显式初始化完成标记。"""
+    payload = workspace_plugin_state(root)
+    if _truthy(payload.get("wizard_completed")):
+        return True
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    return _truthy(meta.get("wizard_completed"))
+
+
+def _mark_wizard_completed(root: str | Path) -> None:
+    base = Path(root).expanduser().resolve()
+    path = base / PLUGIN_STATE_RELPATH
+    payload = _read_json(path)
+    if not isinstance(payload, dict):
+        payload = {"schema_version": SCHEMA_VERSION, "auto_enabled": [],
+                   "plugins": {}}
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    if meta.get("wizard_completed") is True:
+        return
+    meta["wizard_completed"] = True
+    payload["meta"] = meta
+    payload["wizard_completed"] = True
+    payload.setdefault("schema_version", SCHEMA_VERSION)
+    payload.setdefault("auto_enabled", [])
+    payload.setdefault("plugins", {})
+    payload["updated_at"] = _stamp()
+    try:
+        atomic_write_json(path, payload)
+    except OSError:
+        pass
+
+
 def status(root: str | Path, plugins_dir: str | Path | None = None
            ) -> dict[str, Any]:
     payload = load_setup(root)
@@ -75,8 +136,11 @@ def status(root: str | Path, plugins_dir: str | Path | None = None
     completed = payload is not None
     skipped = bool(payload.get("skipped")) if payload else False
     fresh = workspace_fresh(root)
+    enabled = enabled_plugin_ids(root)
+    wizard_completed = wizard_completed_in_state(root)
+    workspace_configured = bool(wizard_completed or enabled)
     wizard_required = bool(fresh and not completed and not skipped
-                           and not installed)
+                           and not workspace_configured)
     return {
         "completed": completed,
         "skipped": skipped,
@@ -86,6 +150,8 @@ def status(root: str | Path, plugins_dir: str | Path | None = None
                                (payload.get("installed") or [])
                                if isinstance(item, str)] if payload else [],
         "fresh": fresh,
+        "enabled_plugins": enabled,
+        "wizard_completed": wizard_completed,
         "wizard_required": wizard_required,
     }
 
@@ -110,4 +176,5 @@ def complete(root: str | Path, *, skipped: bool, installed: list[str],
         "mode": str(mode or "api")[:32],
     }
     atomic_write_json(setup_path(root), payload)
+    _mark_wizard_completed(root)
     return {"completed": True, "already": False, **status(root)}

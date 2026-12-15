@@ -16,6 +16,11 @@ from __future__ import annotations
 import re
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_TIME_RANGE_RE = re.compile(
+    r"(?<!\d)(\d{1,2}):([0-5]\d)(?::([0-5]\d))?\s*[-–—~至]\s*"
+    r"(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?!\d)")
+_TIME_TOKEN_RE = re.compile(
+    r"(?<!\d)(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?!\d)")
 _TIMELINE_BLOCK_RE = re.compile(
     r"<!--\s*folioforge:timeline:start\s*-->.*?<!--\s*folioforge:timeline:end\s*-->",
     re.S)
@@ -61,6 +66,16 @@ ESCAPE_MAP = {
 }
 
 
+def _strip_heading_time(text: str) -> str:
+    """去掉标题里的 ``[MM:SS-MM:SS]`` 时间戳，避免污染砖块标题与关键词。"""
+    raw = str(text or "").strip()
+    body = _TIME_RANGE_RE.sub("", raw)
+    body = _TIME_TOKEN_RE.sub("", body)
+    body = re.sub(r"\s*[\[【(（]\s*[-–—~至]?\s*[\]】)）]", "", body)
+    body = re.sub(r"\s{2,}", " ", body).strip(" -–—|·:：")
+    return body or raw
+
+
 def _iter_blocks(text: str) -> list[tuple]:
     text = _TIMELINE_BLOCK_RE.sub("", str(text or ""))
     lines = text.splitlines()
@@ -98,7 +113,7 @@ def _iter_blocks(text: str) -> list[tuple]:
         if heading:
             flush()
             blocks.append(("heading", len(heading.group(1)),
-                           heading.group(2).strip()))
+                           _strip_heading_time(heading.group(2))))
             i += 1
             continue
         callout = CALLOUT_RE.match(stripped)

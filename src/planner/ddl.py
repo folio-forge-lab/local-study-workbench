@@ -99,7 +99,7 @@ def _require_id(ddl_id: Any) -> int:
 def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             kind: str = "", place: str = "", link: str = "", note: str = "",
             source_label: str = "", time_precision: str = "",
-            repeat: str = "", semester: str = "",
+            repeat: str = "", semester: str = "", priority: str = "",
             now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
         raise PlannerError("DDL 标题不能为空。")
@@ -122,6 +122,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             time_precision=str(time_precision or "").strip()
             or ("exact" if ":" in str(due) else "date_only"),
             repeat=repeat,
+            priority=str(priority or "").strip().lower(),
             semester=str(semester or "").strip(),
         )
         item.validate()
@@ -134,7 +135,7 @@ def update_ddl(path: str | Path, ddl_id: Any,
                **fields: Any) -> dict[str, Any]:
     allowed = {"course", "title", "due", "status", "kind", "place", "link",
                "note", "source_label", "time_precision", "completed_at",
-               "completed_by", "repeat", "semester"}
+               "completed_by", "repeat", "semester", "priority"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")

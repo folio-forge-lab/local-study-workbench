@@ -677,6 +677,8 @@ class DdlItem:
     semester: str = ""
     # 周期性琐事：daily / weekly / monthly；空串表示一次性待办。
     repeat: str = ""
+    # 可选优先级：low / normal / high；空串表示未指定（兼容旧数据）。
+    priority: str = ""
     inferred_due: bool | None = None
     early_lecture: bool | None = None
     source_notes: list[str] = field(default_factory=list)
@@ -711,6 +713,7 @@ class DdlItem:
             category=_text(src.get("category")),
             semester=_text(src.get("semester")).strip(),
             repeat=_text(src.get("repeat")),
+            priority=_text(src.get("priority")).strip().lower(),
             inferred_due=_bool_or_none(src.get("inferred_due")),
             early_lecture=_bool_or_none(src.get("early_lecture")),
             source_notes=_str_list(src.get("source_notes")),
@@ -756,6 +759,7 @@ class DdlItem:
             "category": self.category,
             "semester": self.semester,
             "repeat": self.repeat,
+            "priority": self.priority,
             "inferred_due": self.inferred_due,
             "early_lecture": self.early_lecture,
             "source_notes": list(self.source_notes),
