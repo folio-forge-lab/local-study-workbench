@@ -238,6 +238,33 @@ def notification_dedup_key(course: Any = "", course_id: Any = "",
     return "nf-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:20]
 
 
+def _parse_deadline_dt(value: Any) -> datetime | None:
+    """解析 YYYY-MM-DD[ HH:MM[:SS]] 形式的截止时间；仅日期按当天 23:59 处理。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = re.match(
+        r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?",
+        text)
+    if not match:
+        return None
+    try:
+        year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if match.group(4) is not None:
+            return datetime(year, month, day, int(match.group(4)),
+                            int(match.group(5)))
+        return datetime(year, month, day, 23, 59)
+    except ValueError:
+        return None
+
+
+def deadline_expired(value: Any, now: datetime | None = None) -> bool:
+    parsed = _parse_deadline_dt(value)
+    if parsed is None:
+        return False
+    return parsed < (now or _now())
+
+
 def channel_label(channels: Any) -> str:
     values = [item for item in (channels or []) if item in NOTIFY_CHANNELS]
     if CHANNEL_COURSE in values and CHANNEL_EMAIL in values:
@@ -249,9 +276,14 @@ def channel_label(channels: Any) -> str:
     return ""
 
 
-def infer_tier(payload: dict[str, Any]) -> str:
+def infer_tier(payload: dict[str, Any], now: datetime | None = None) -> str:
     tier = str(payload.get("tier") or "").strip().lower()
-    if tier in (TIER_ACTION, TIER_INFO, TIER_SYSTEM):
+    if tier == TIER_SYSTEM:
+        return TIER_SYSTEM
+    moment = now or _now()
+    if deadline_expired(payload.get("deadline"), now=moment):
+        return TIER_INFO
+    if tier in (TIER_ACTION, TIER_INFO):
         return tier
     kind = str(payload.get("kind") or "").strip().lower()
     if kind in ACTION_KINDS or str(payload.get("deadline") or "").strip():
@@ -1078,7 +1110,7 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
     """
     payload = payload if isinstance(payload, dict) else {}
     moment = now or _now()
-    tier = infer_tier(payload)
+    tier = infer_tier(payload, now=moment)
     if tier == TIER_SYSTEM:
         return {
             "ok": True, "action": "ignored", "reason": "system_ops",
@@ -1106,6 +1138,8 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
             " ".join((title, summary)), now=moment)
         deadline = parsed_deadline
         event_time = parsed_event
+    if tier == TIER_ACTION and deadline_expired(deadline, now=moment):
+        tier = TIER_INFO
     url = _safe_url(payload.get("url"))
     email_url = _safe_url(payload.get("email_url"))
     if channel == CHANNEL_EMAIL:
@@ -1214,6 +1248,10 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 changes = True
             elif not merged.get("tier"):
                 merged["tier"] = tier
+                changes = True
+            if merged.get("tier") == TIER_ACTION and deadline_expired(
+                    merged.get("deadline"), now=moment):
+                merged["tier"] = TIER_INFO
                 changes = True
             if kind and not merged.get("kind"):
                 merged["kind"] = kind

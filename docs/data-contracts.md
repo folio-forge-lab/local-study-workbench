@@ -2191,8 +2191,10 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   条目 `id` 不变，未读只计 1 次，已读状态不被覆盖；同源重复投递返回 `action=duplicate`；
 - **分层路由**：`tier=action`（强行动类：含明确截止时间、新作业发布、考试 / 调课通知）
   自动写入工作台待办（`source_label=info_feed`，首页「近期紧急 DDL」展示「通知入库」角标）
-  并在 `feed_added.json` 记录 `auto=true`；`tier=info` 只沉淀进资讯流；
-  `tier=system`（系统运维类）直接忽略并返回 `action=ignored`，不进入学习通知流；
+  并在 `feed_added.json` 记录 `auto=true`；若解析出的截止时间已早于当前系统时间
+  （已过期），自动降级为 `tier=info`，仅进资讯流留档、不再自动写入待办；
+  `tier=info` 只沉淀进资讯流；`tier=system`（系统运维类）直接忽略并返回
+  `action=ignored`，不进入学习通知流；
 - **响应**：`{ok, action: created|merged|duplicate|ignored, item_id, dedup_key, base_key,
   channels[], channel_label, tier, ddl_id, ddl_created, unread, item}`；
 - **前端**：「资讯」页提供「全部 / 未读 / 教学网 / 邮箱」筛选与未读数、导航未读角标、

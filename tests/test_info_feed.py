@@ -417,6 +417,46 @@ class FeedStoreTests(unittest.TestCase):
                 if row.title == "第六章作业"]
         self.assertEqual(len(ddls), 1)
 
+    def test_expired_deadline_downgrades_to_info_without_ddl(self) -> None:
+        now = datetime(2026, 12, 15, 10, 0)
+        self.assertTrue(store.deadline_expired("2026-11-20 23:59", now=now))
+        self.assertFalse(store.deadline_expired("2026-12-20 23:59", now=now))
+        self.assertFalse(store.deadline_expired("2026-12-15", now=now))
+        result = store.ingest_notification(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "action",
+            "course": "示例课程A", "title": "过期作业通知",
+            "summary": "请于 2026-11-20 23:59 前提交",
+            "deadline": "2026-11-20 23:59",
+            "published_at": "2026-12-15 10:00",
+        }, now=now)
+        self.assertEqual(result["action"], "created")
+        self.assertEqual(result["tier"], "info")
+        self.assertEqual(result["ddl_id"], 0)
+        self.assertFalse(result["ddl_created"])
+        self.assertEqual(result["unread"], 9)
+        card = next(row for row in store.load_items(self.workspace)
+                    if row["id"] == result["item_id"])
+        self.assertEqual(card["tier"], "info")
+        self.assertEqual(card["deadline"], "2026-11-20 23:59")
+        self.assertFalse(any(row.title == "过期作业通知"
+                             for row in load_items(self.wb / "ddls.json")))
+        # 正文里解析出的过期截止时间同样降级（即使 payload 未显式带 deadline）
+        parsed = store.ingest_notification(self.workspace, {
+            "channel": "email", "kind": "mail", "tier": "action",
+            "course": "示例课程A", "title": "往期作业归档提醒",
+            "summary": "请于 2026-11-20 23:59 前提交",
+            "published_at": "2026-12-15 10:00",
+        }, now=now)
+        self.assertEqual(parsed["tier"], "info")
+        self.assertEqual(parsed["ddl_id"], 0)
+        future = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "assignment", "tier": "action",
+            "course": "示例课程A", "title": "第五章作业",
+            "deadline": "2026-12-20 23:59",
+            "published_at": "2026-12-15 10:00",
+        }, now=now)
+        self.assertEqual(future["tier"], "action")
+        self.assertGreater(future["ddl_id"], 0)
 
     def test_read_state_filters_and_sync_keeps(self) -> None:
         default = store.view(self.workspace, filter_mode="all")
