@@ -130,6 +130,32 @@ button{font:inherit}
 .pairing-entry .pairing-ico{font-size:12px;line-height:1}
 .pairing-short{display:none}
 @media(max-width:1100px){.pairing-long{display:none}.pairing-short{display:inline}}
+@media(max-width:1440px){
+  .topbar{gap:8px;padding:7px 12px}
+  .topbar .brand{gap:7px}
+  .topbar .logo{width:29px;height:29px;border-radius:9px;font-size:12px}
+  .topbar .brand b{font-size:14px}
+  .topbar .brand small{display:none}
+  .topbar .tabs{gap:2px;padding:1px 0}
+  .topbar .tab{padding:5px 8px;font-size:12.5px;min-height:30px;border-radius:8px}
+  .topbar .tab .tab-icon{margin-right:3px;font-size:11px}
+  .topbar .tab .tab-unread{margin-left:3px;min-width:15px;height:15px;
+    line-height:15px;font-size:10px;padding:0 4px}
+  .topbar .top-actions{gap:4px}
+  .topbar .top-actions .btn{padding:4px 7px;min-height:30px;font-size:12px}
+  .topbar .top-actions .semester-select{max-width:118px;height:30px;font-size:12px;
+    padding:0 21px 0 7px}
+  .topbar .top-actions .week-badge{font-size:10.5px;padding:1px 6px}
+  .topbar .top-actions .svc{gap:4px;padding:3px 7px;font-size:11.5px}
+}
+@media(max-width:1366px){
+  .topbar .tab{padding:5px 6px}
+  .topbar .top-actions{gap:3px}
+  .topbar .top-actions .btn{padding:4px 6px;font-size:11.5px}
+  .topbar .top-actions .semester-select{max-width:104px}
+  .topbar .top-actions .week-badge{display:none}
+  .topbar .top-actions .svc{padding:3px 6px;font-size:11px}
+}
 
 /* ---------- 基础控件 ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
@@ -1323,8 +1349,8 @@ body.nt-fs-open{overflow:hidden}
     <button class="btn primary small pairing-entry" id="pairing-toggle" type="button"
       title="手机访问 / 配对码" aria-label="手机访问 / 配对码">
       <span class="pairing-ico" aria-hidden="true">▣</span>
-      <span class="pairing-long">手机访问 / 配对码</span>
-      <span class="pairing-short">配对码</span>
+      <span class="pairing-long">手机配对</span>
+      <span class="pairing-short">手机配对</span>
     </button>
     <button class="btn ghost small" id="global-search">搜索</button>
     <button class="btn ghost small" id="plugin-center">插件中心</button>
@@ -2527,7 +2553,8 @@ function loadScript(src){
   return TAB_SCRIPTS[src];
 }
 function setTabBadge(tabId, count){
-  const btn = document.querySelector(`#tabs .tab[data-tab="${tabId}"]`);
+  const btn = Array.from(document.querySelectorAll("#tabs .tab"))
+    .find(el=>el.dataset.tab === tabId);
   if(!btn) return;
   const n = Math.max(0, Math.floor(Number(count || 0)));
   let node = btn.querySelector(".tab-unread");

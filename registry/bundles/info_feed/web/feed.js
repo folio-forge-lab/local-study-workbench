@@ -839,20 +839,16 @@
   function paintModeFilter(panel){
     const root = panel || PANEL || document;
     const counts = (DATA && DATA.counts) || {};
-    const unreadCh = counts.unread_channels || {};
-    const values = {
-      all: counts.total || 0,
-      unread: counts.unread || 0,
-      course_site: unreadCh.course_site || 0,
-      email: unreadCh.email || 0,
-    };
+    const unread = Math.max(0, Number(counts.unread || 0));
     root.querySelectorAll("#if-mode-filter [data-mode]").forEach(btn=>{
       const mode = btn.dataset.mode || "all";
       const label = MODE_LABELS[mode] || mode;
-      const count = Number(values[mode] || 0);
       btn.classList.toggle("active", mode === STATE.mode);
-      btn.innerHTML = `${esc(label)}${count > 0
-        ? ` <span class="if-unread-count">${count > 99 ? "99+" : count}</span>` : ""}`;
+      // 红色未读角标只跟随「未读」按钮，且严格仅在存在未读时显示；未读为 0 时彻底隐藏。
+      const badge = mode === "unread" && unread > 0
+        ? ` <span class="if-unread-count">${unread > 99 ? "99+" : unread}</span>`
+        : "";
+      btn.innerHTML = `${esc(label)}${badge}`;
     });
   }
 

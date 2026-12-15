@@ -892,8 +892,13 @@ class FeedWiringTests(unittest.TestCase):
         self.assertNotIn("取消已阅", js)
         page = (ROOT / "src" / "web" / "page.py").read_text(encoding="utf-8")
         for token in ("tab-unread", "setTabBadge", "renderTabBadge",
-                      "通知入库", "source_label === \"info_feed\""):
+                      "通知入库", "source_label === \"info_feed\"",
+                      "手机配对", 'title="手机访问 / 配对码"',
+                      "@media(max-width:1440px)", ".topbar .tab",
+                      ".topbar .top-actions .btn"):
             self.assertIn(token, page, token)
+        self.assertNotIn('<span class="pairing-long">手机访问 / 配对码</span>',
+                         page)
         self.assertEqual(js.count('id="if-w-filter"'), 1)
         self.assertNotIn("if-w-now-free", js)
         self.assertNotIn("if-w-all-free", js)
@@ -1015,6 +1020,57 @@ process.stdout.write(JSON.stringify([
         self.assertEqual(values[1], {"tone": "blue", "label": "教学网"})
         self.assertEqual(values[2], {"tone": "teal", "label": "邮箱"})
         self.assertIsNone(values[3])
+
+    def test_mode_filter_badge_only_on_unread_when_unread_positive(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function grab(sig){
+  const start = src.indexOf(sig);
+  if(start < 0) throw new Error('missing ' + sig);
+  const end = src.indexOf('\n  }\n', start);
+  return src.slice(start, end + 4);
+}
+const MODE_LABELS = {all: "全部", unread: "未读", course_site: "教学网", email: "邮箱"};
+const esc = value => String(value);
+let STATE = {mode: "all"};
+let DATA = null;
+let PANEL = null;
+eval(grab('function paintModeFilter('));
+function run(counts){
+  DATA = {counts};
+  const nodes = ["all", "unread", "course_site", "email"].map(mode=>({
+    dataset: {mode}, innerHTML: "", active: false,
+    classList: {toggle(cls, on){ if(cls === "active") this._active = on; }},
+  }));
+  const root = {querySelectorAll: ()=>nodes};
+  paintModeFilter(root);
+  return Object.fromEntries(nodes.map(node=>[node.dataset.mode, node.innerHTML]));
+}
+process.stdout.write(JSON.stringify({
+  zero: run({total: 8, unread: 0, unread_channels: {course_site: 0, email: 0}}),
+  three: run({total: 8, unread: 3, unread_channels: {course_site: 2, email: 1}}),
+}));
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "mode_badge.js").write_text(harness, encoding="utf-8")
+        result = subprocess.run([NODE, str(tmp / "mode_badge.js"), str(js_path)],
+                                capture_output=True, text=True, timeout=60,
+                                encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = json.loads(result.stdout)
+        zero = values["zero"]
+        three = values["three"]
+        for mode in ("all", "unread", "course_site", "email"):
+            self.assertNotIn("if-unread-count", zero[mode])
+        for mode in ("all", "course_site", "email"):
+            self.assertNotIn("if-unread-count", three[mode])
+            self.assertEqual(three[mode], {"all": "全部", "course_site": "教学网",
+                                           "email": "邮箱"}[mode])
+        self.assertEqual(three["unread"],
+                         '未读 <span class="if-unread-count">3</span>')
 
 
 if __name__ == "__main__":
