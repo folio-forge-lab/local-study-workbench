@@ -429,6 +429,23 @@ def materials_view(workspace: Workspace, slug: str = "") -> dict[str, Any]:
             "status_labels": view["status_labels"]}
 
 
+def _media_root_for(workspace: Workspace, binding) -> Path | None:
+    """安全媒体根目录映射：workspace.json.media_roots[slug] -> 只读音视频目录。"""
+    raw = (workspace.workspace or {}).get("media_roots")
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(binding.course_slug) or raw.get(binding.display_name or "")
+    if not value:
+        return None
+    base = Path(str(value)).expanduser()
+    try:
+        base = (base if base.is_absolute()
+                else workspace.root / base).resolve()
+    except OSError:
+        return None
+    return base if base.is_dir() else None
+
+
 def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
                      source_id: str = "") -> dict[str, Any]:
     binding = workspace.binding(slug)
@@ -448,6 +465,11 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
             raise WebError(f"未找到上游源：{source_id}")
         base = resolve_source_root(source, workspace.root).resolve()
         target = (base / rel).resolve()
+    elif root == "media":
+        base = _media_root_for(workspace, binding)
+        if base is None:
+            raise WebError("该空间未配置安全媒体根目录或目录不存在。")
+        target = (base / rel).resolve()
     else:
         raise WebError(f"不支持的资料根：{root}")
     try:
@@ -456,12 +478,15 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
         raise WebError("资料路径越界。") from None
     if not target.is_file():
         raise WebError("资料文件不存在。")
-    if target.suffix.lower() not in PREVIEW_SUFFIXES:
+    suffix = target.suffix.lower()
+    if root == "media" and suffix not in MEDIA_SUFFIXES:
+        raise WebError("媒体根目录仅允许音视频文件。")
+    if suffix not in PREVIEW_SUFFIXES:
         raise WebError("该文件类型不支持内嵌预览。")
-    if target.stat().st_size > 256 * 1024 * 1024:
+    if suffix not in MEDIA_SUFFIXES and \
+            target.stat().st_size > 256 * 1024 * 1024:
         raise WebError("资料文件过大，无法内嵌预览。")
-    return {"path": target, "suffix": target.suffix.lower(),
-            "name": target.name}
+    return {"path": target, "suffix": suffix, "name": target.name}
 
 
 def set_material_status(workspace: Workspace, slug: str, root: str, rel: str,
@@ -914,11 +939,16 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
         except Exception:  # noqa: BLE001 - 清单不可读时按其它线索降级
             pass
     resolved: tuple[str, str, str, str] | None = None
+    media_root = _media_root_for(workspace, binding)
     if stem_media_path:
         materials_dir = (workspace.course_dir(binding.course_slug)
                          / "materials")
-        for root_kind, base in (("upstream", Path(source_root)),
-                                ("materials", materials_dir)):
+        candidates: list[tuple[str, Path]] = []
+        if media_root is not None:
+            candidates.append(("media", media_root))
+        candidates.extend([("upstream", Path(source_root)),
+                           ("materials", materials_dir)])
+        for root_kind, base in candidates:
             base_resolved = base.resolve()
             try:
                 target = (base_resolved / stem_media_path).resolve()
@@ -930,6 +960,8 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
                 if root_kind == "upstream":
                     resolved = ("upstream", str(entry.get("source_id") or ""),
                                 rel, target.name)
+                elif root_kind == "media":
+                    resolved = ("media", "", rel, target.name)
                 else:
                     resolved = ("materials", "", rel, target.name)
                 break
@@ -937,6 +969,8 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
         search_roots: list[Path] = []
         if notes_dir is not None:
             search_roots.append(notes_dir)
+        if media_root is not None:
+            search_roots.append(media_root)
         prefix = str(entry.get("notes_prefix") or binding.prefix or "").strip()
         if prefix:
             search_roots.append(Path(source_root) / prefix)
@@ -965,6 +999,13 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
                     break
             if found is None:
                 continue
+            if media_root is not None:
+                try:
+                    rel = found.relative_to(media_root.resolve()).as_posix()
+                    resolved = ("media", "", rel, found.name)
+                    break
+                except ValueError:
+                    pass
             try:
                 rel = found.relative_to(source_resolved).as_posix()
                 resolved = ("upstream", str(entry.get("source_id") or ""),
@@ -997,6 +1038,9 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
         url = "/api/file?course=%s&root=upstream&source=%s&path=%s" % (
             quote(binding.course_slug, safe=""), quote(source_id, safe=""),
             quote(rel, safe="/"))
+    elif root_kind == "media":
+        url = "/api/file?course=%s&root=media&path=%s" % (
+            quote(binding.course_slug, safe=""), quote(rel, safe="/"))
     else:
         url = "/api/file?course=%s&root=materials&path=%s" % (
             quote(binding.course_slug, safe=""), quote(rel, safe="/"))

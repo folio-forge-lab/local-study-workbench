@@ -250,6 +250,70 @@ class MediaStreamingAndLectureTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 400)
 
 
+class MediaRootMappingTests(unittest.TestCase):
+    """workspace.json.media_roots 允许读取工作区外的只读音视频目录。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        base = Path(self._tmp.name)
+        self.wb = copy_demo(base)
+        self.external = base / "external_replays"
+        self.external.mkdir()
+        (self.external / "lecture.mp4").write_bytes(
+            b"\x00\x00\x00\x18ftypmp42" + b"z" * 256)
+        (self.external / "secret.txt").write_text("nope", encoding="utf-8")
+        workspace_json = self.wb / "workspace.json"
+        payload = load_json(workspace_json)
+        payload["media_roots"] = {"calculus-1": str(self.external)}
+        save_json(workspace_json, payload)
+        sessions_path = (self.wb / "courses" / "calculus-1"
+                         / "sessions_index.json")
+        sessions = load_json(sessions_path)
+        for entry in sessions["sessions"]:
+            if entry["session_id"] == "2026-09-07_limits":
+                entry["media_path"] = "lecture.mp4"
+                entry["duration_sec"] = 90
+        save_json(sessions_path, sessions)
+        self.server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
+
+    def _request(self, path: str, headers: dict | None = None):
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+
+    def test_lecture_media_uses_safe_media_root(self) -> None:
+        view = web_data.lecture_view(Workspace.open(self.wb),
+                                     "calculus-1", "2026-09-07_limits")
+        self.assertTrue(view["media"]["available"])
+        self.assertIn("root=media", view["media"]["url"])
+        self.assertEqual(view["duration_sec"], 90.0)
+        status, body, headers = self._request(view["media"]["url"])
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "video/mp4")
+        self.assertGreater(len(body), 100)
+        status, chunk, headers = self._request(
+            view["media"]["url"], {"Range": "bytes=0-13"})
+        self.assertEqual(status, 206)
+        self.assertEqual(len(chunk), 14)
+
+    def test_media_root_rejects_traversal_and_non_media(self) -> None:
+        with self.assertRaises(web_data.WebError):
+            web_data.resolve_material(Workspace.open(self.wb), "calculus-1",
+                                      "media", "../secret.txt")
+        with self.assertRaises(web_data.WebError):
+            web_data.resolve_material(Workspace.open(self.wb), "calculus-1",
+                                      "media", "secret.txt")
+        with self.assertRaises(web_data.WebError):
+            web_data.resolve_material(Workspace.open(self.wb), "calculus-1",
+                                      "media", "missing.mp4")
+
+
 class NotesReaderUiWiringTests(unittest.TestCase):
     def test_notes_js_has_media_toc_and_selection_tools(self) -> None:
         js = NOTES_JS.read_text(encoding="utf-8")
