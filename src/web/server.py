@@ -9,6 +9,7 @@ from __future__ import annotations
 import gzip
 
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -85,6 +86,7 @@ PREFLIGHT_PATH = "/api/device-bridge/preflight"
 FIX_FIREWALL_PATH = "/api/device-bridge/fix-firewall"
 BRIDGE_PING_PATH = "/api/bridge/ping"
 BIND_CODE_PATH = "/api/bridge/bind-code"
+LOCAL_BOOTSTRAP_PATH = "/api/auth/local_bootstrap"
 WEB_PUSH_KEY_PATH = "/api/bridge/web-push/key"
 WEB_PUSH_SUBSCRIBE_PATH = "/api/bridge/web-push/subscribe"
 WEB_PUSH_VAPID_FILE = Path("state") / "web_push_vapid.json"
@@ -576,10 +578,43 @@ class WebHandler(BaseHTTPRequestHandler):
                               "Path=/; Max-Age=2592000; HttpOnly; "
                               "SameSite=Strict"}
 
+    def _host_header_is_local(self) -> bool:
+        host = (self.headers.get("Host") or "").strip()
+        if not host:
+            return False
+        hostname = (urlsplit("//" + host).hostname or "").strip().lower()
+        if hostname == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            return False
+
+    def _handle_local_bootstrap(self) -> None:
+        """仅本机回环同源：下发当前有效 Web Token 供桌面端自动登录。"""
+        if not self._is_local_request() or not self._host_header_is_local():
+            self._json({"ok": False,
+                        "error": {"code": "local_only",
+                                  "message": "仅限本机回环访问"}}, status=403)
+            return
+        self.server.refresh_token()
+        token = str(self.server.token or "")
+        headers = self._cookie_header() if (self.server.require_token and token) else {}
+        self._json({
+            "ok": True,
+            "local": True,
+            "require_token": bool(self.server.require_token),
+            "token": token,
+            "token_source": str(self.server.token_source or ""),
+        }, extra_headers=headers)
+
     # ------------------------------------------------------------ GET 路由 ----
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
+        if path == LOCAL_BOOTSTRAP_PATH:
+            self._handle_local_bootstrap()
+            return
         auth = self._authorize(parsed)
         allowed = bool(auth.get("allowed"))
         via_query = bool(auth.get("via_query"))
@@ -1044,6 +1079,9 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlsplit(self.path)
+        if parsed.path == LOCAL_BOOTSTRAP_PATH:
+            self._handle_local_bootstrap()
+            return
         auth = self._authorize(parsed)
         if not auth.get("allowed"):
             self._reject_auth(auth)

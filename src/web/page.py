@@ -22,6 +22,7 @@ PAGE = r"""<!doctype html>
   try{
     var url = new URL(window.location.href);
     var token = url.searchParams.get("token");
+    var hadTokenParam = Boolean(token);
     if(token){
       try{ localStorage.setItem("folioforge_token", token); }catch(err){}
       url.searchParams.delete("token");
@@ -60,7 +61,29 @@ PAGE = r"""<!doctype html>
     if(token || bridge){
       history.replaceState(null, "", url.pathname + (url.search || "") + (url.hash || ""));
     }
-  }catch(err){}
+    var host = String((window.location && window.location.hostname) || "").toLowerCase();
+    var localHost = host === "localhost" || host === "::1" || host === "[::1]" ||
+      host.split(".")[0] === "127";
+    window.__FOLIO_LOCAL_ORIGIN__ = localHost;
+    if(localHost && !hadTokenParam && typeof window.fetch === "function"){
+      window.__FOLIO_AUTH_READY__ = window.fetch("/api/auth/local_bootstrap", {
+        method: "GET", credentials: "same-origin", cache: "no-store"
+      }).then(function(res){
+        return res && res.ok ? res.json() : null;
+      }).then(function(data){
+        var fresh = String((data && data.token) || "").trim();
+        if(fresh){
+          try{ localStorage.setItem("folioforge_token", fresh); }catch(err){}
+          window.__FOLIO_BOOTSTRAP_TOKEN__ = fresh;
+        }
+        return fresh || null;
+      }).catch(function(){ return null; });
+    }else{
+      window.__FOLIO_AUTH_READY__ = Promise.resolve(null);
+    }
+  }catch(err){
+    try{ window.__FOLIO_AUTH_READY__ = Promise.resolve(null); }catch(e){}
+  }
 })();
 </script>
 <title>FolioForge · 个人事务与空间工作台</title>
@@ -233,6 +256,11 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .card-hd h2{font-size:15px;font-weight:700;letter-spacing:-.01em}
 .card-hd .sub{color:var(--muted);font-size:12px;margin-top:2px}
 .card-hd .actions{margin-left:auto}
+.auth-hint{border:1px solid var(--amber-line);background:var(--amber-bg);color:var(--amber);
+  border-radius:999px;padding:2px 9px;font-size:11px;font-weight:650;line-height:1.55;
+  cursor:pointer;white-space:nowrap;min-height:26px}
+.auth-hint:hover{filter:brightness(.97)}
+.auth-hint.is-busy{opacity:.7;cursor:wait}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 12px}
 .toolbar .spacer{flex:1}
 .hero{display:flex;align-items:center;gap:18px;flex-wrap:wrap;
@@ -2097,6 +2125,7 @@ let ONBOARDING_ACTIVE = false;
 let PLUGIN_META = {plugins: [], nav_tabs: [], studio: {}, widgets: []};
 let SEMESTER = {active: "", current: "", list: []};
 let HEALTH = null;
+let HEALTH_STATE = "loading";
 let AI_STATUS = {llm_enabled: false, llm_mode: "", assistant_tools: []};
 let DDL_SUBMIT_ENABLED = false;
 let PARSE_TIMER = null;
@@ -2153,12 +2182,51 @@ function semesterized(path){
     encodeURIComponent(SEMESTER.current);
 }
 var BRIDGE = null;
-function bridgeFetch(path, options){
+let LOCAL_AUTH_PROMISE = (window.__FOLIO_AUTH_READY__ && typeof window.__FOLIO_AUTH_READY__.then === "function")
+  ? window.__FOLIO_AUTH_READY__ : Promise.resolve(null);
+let LOCAL_AUTH_APPLIED = false;
+let LAST_BOOTSTRAP_TOKEN = "";
+function applyBootstrapToken(token){
+  const fresh = String(token || "").trim();
+  if(!fresh) return;
+  try{ localStorage.setItem("folioforge_token", fresh); }catch(err){}
+  if(LAST_BOOTSTRAP_TOKEN === fresh) return;
+  LAST_BOOTSTRAP_TOKEN = fresh;
+  if(BRIDGE && typeof BRIDGE.setToken === "function"){
+    try{ BRIDGE.setToken(fresh); }catch(err){}
+  }
+}
+async function waitLocalAuth(){
+  let token = null;
+  try{ token = await LOCAL_AUTH_PROMISE; }catch(err){ token = null; }
+  if(token && !LOCAL_AUTH_APPLIED){
+    LOCAL_AUTH_APPLIED = true;
+    applyBootstrapToken(token);
+  }
+  return token;
+}
+async function bridgeFetch(path, options){
+  await waitLocalAuth();
   const target = semesterized(path);
   if(deviceBridgeEnabled() && BRIDGE && typeof BRIDGE.bridgeFetch === "function"){
     return BRIDGE.bridgeFetch(target, options || {});
   }
   return fetch(target, options);
+}
+async function localBootstrapToken(){
+  try{
+    const res = await fetch("/api/auth/local_bootstrap", {
+      method: "GET", credentials: "same-origin", cache: "no-store"
+    });
+    if(!res || !res.ok) return "";
+    const data = await res.json();
+    const token = String((data && data.token) || "").trim();
+    if(token){
+      applyBootstrapToken(token);
+      window.__FOLIO_BOOTSTRAP_TOKEN__ = token;
+    }
+    return token;
+  }catch(err){ return ""; }
 }
 async function api(path, options){
   options = options || {};
@@ -2189,9 +2257,19 @@ async function api(path, options){
     }
     throw err;
   }
-  let data; try{ data = await res.json(); }catch(e){ throw new Error("响应不是 JSON"); }
+  let data; try{ data = await res.json(); }catch(e){
+    const parseError = new Error(res.status === 401
+      ? "需要 Web Token（?token= 或 Authorization: Bearer）" : "响应不是 JSON");
+    parseError.status = res.status;
+    throw parseError;
+  }
   if(!res.ok || data.ok === false){
-    const err = data.error; throw new Error(typeof err === "string" ? err : (err && err.message) || "请求失败");
+    const err = data.error;
+    const error = new Error(typeof err === "string" ? err
+      : (err && err.message) || "请求失败");
+    error.status = res.status;
+    error.code = (err && typeof err === "object" && err.code) || "";
+    throw error;
   }
   return data;
 }
@@ -2444,6 +2522,7 @@ const DAEMON_HEARTBEAT_STATUS = {
   error: ["red", "异常"],
 };
 let DAEMON_HEARTBEATS = null;
+let DAEMON_HEARTBEATS_AUTH = false;
 function daemonHeartbeatLabel(id){
   const text = String(id || "");
   const hit = DAEMON_HEARTBEAT_LABEL_SUFFIXES.find(row=>text.endsWith(row[0]));
@@ -2469,7 +2548,10 @@ function daemonHeartbeatBody(data){
   const headMeta = info.available
     ? `健康 ${Number(summary.healthy || 0)} / 延迟 ${Number(summary.stale || 0)} / 异常 ${Number(summary.error || 0)}${info.updated_at ? " · 更新 " + fmtWhen(info.updated_at) : ""}`
     : (info.message || "心跳文件尚未生成");
-  const head = `<div class="daemon-hb-head"><b>后台守护心跳</b><span class="meta">${esc(headMeta)}</span><span class="spacer"></span><button class="btn ghost small" type="button" data-daemon-refresh>刷新</button></div>`;
+  const authHint = DAEMON_HEARTBEATS_AUTH
+    ? `<button class="auth-hint" type="button" data-auth-reconnect="heartbeats">未鉴权 / 点击自动重连</button>`
+    : "";
+  const head = `<div class="daemon-hb-head"><b>后台守护心跳</b><span class="meta">${esc(headMeta)}</span><span class="spacer"></span>${authHint}<button class="btn ghost small" type="button" data-daemon-refresh>刷新</button></div>`;
   if(!ids.length){
     return `${head}<div class="empty" style="padding:8px 0">暂无守护心跳记录</div>`;
   }
@@ -2503,8 +2585,21 @@ async function loadDaemonHeartbeats(){
   let ok = false;
   try{
     DAEMON_HEARTBEATS = await api("/api/daemons/heartbeats");
+    DAEMON_HEARTBEATS_AUTH = false;
     ok = true;
   }catch(err){
+    if(isAuthError(err) && hasCachedDaemonHeartbeats()){
+      DAEMON_HEARTBEATS_AUTH = true;
+      if(!DAEMON_HEARTBEATS){
+        const snap = readHomeSnapshot();
+        if(snap && snap.daemons && typeof snap.daemons === "object"){
+          DAEMON_HEARTBEATS = snap.daemons;
+        }
+      }
+      renderDaemonHeartbeatCards();
+      return DAEMON_HEARTBEATS || daemonHeartbeatFallback();
+    }
+    DAEMON_HEARTBEATS_AUTH = false;
     DAEMON_HEARTBEATS = daemonHeartbeatFallback("守护心跳暂不可用：" + ((err && err.message) || "请求失败"));
   }
   if(ok) writeHomeSnapshot({daemons: DAEMON_HEARTBEATS});
@@ -2517,6 +2612,14 @@ document.addEventListener("click", event=>{
   if(!btn) return;
   event.preventDefault();
   loadDaemonHeartbeats();
+});
+document.addEventListener("click", event=>{
+  const target = event.target;
+  const btn = target && target.closest ? target.closest("[data-auth-reconnect]") : null;
+  if(!btn) return;
+  event.preventDefault();
+  event.stopPropagation();
+  reconnectAuth(btn);
 });
 let WEAKNESS_SUMMARY = null;
 let WEAKNESS_SUBJECT = "";
@@ -2619,6 +2722,119 @@ function writeHomeSnapshot(patch){
     localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify(next));
   }catch(err){ /* 隐私模式或配额不足时静默降级 */ }
 }
+function isAuthError(err){
+  if(!err) return false;
+  if(Number(err.status) === 401) return true;
+  if(String(err.code || "") === "unauthorized") return true;
+  return /需要 Web Token|unauthorized/i.test(String(err.message || ""));
+}
+function ddlTodayCard(){
+  if(typeof $ !== "function") return null;
+  const box = $("#today-ddls");
+  return box && box.closest ? box.closest(".card") : null;
+}
+function affairsCard(){
+  if(typeof $ !== "function") return null;
+  const body = $("#affairs-body");
+  if(!body) return null;
+  return (body.querySelector && body.querySelector(".card")) || body;
+}
+function ensureAuthHint(card, key){
+  if(!card || !card.querySelector) return null;
+  const hd = card.querySelector(".card-hd") || card;
+  let actions = hd.querySelector ? hd.querySelector(".actions") : null;
+  if(!actions){
+    if(typeof document === "undefined" || !document.createElement) return null;
+    actions = document.createElement("div");
+    actions.className = "actions";
+    actions.style.marginLeft = "auto";
+    hd.appendChild(actions);
+  }
+  let hint = actions.querySelector ? actions.querySelector("[data-auth-reconnect]") : null;
+  if(!hint){
+    if(typeof document === "undefined" || !document.createElement) return null;
+    hint = document.createElement("button");
+    hint.type = "button";
+    hint.className = "auth-hint";
+    hint.setAttribute("data-auth-reconnect", String(key || "1"));
+    hint.textContent = "未鉴权 / 点击自动重连";
+    actions.appendChild(hint);
+  }
+  return hint;
+}
+function showAuthHint(cardOrSelector, key){
+  const card = typeof cardOrSelector === "string"
+    ? (typeof $ === "function" ? $(cardOrSelector) : null) : cardOrSelector;
+  const hint = ensureAuthHint(card, key);
+  if(hint){
+    hint.disabled = false;
+    hint.classList.remove("is-busy");
+    hint.textContent = "未鉴权 / 点击自动重连";
+  }
+  return hint;
+}
+function hideAuthHint(cardOrSelector){
+  const card = typeof cardOrSelector === "string"
+    ? (typeof $ === "function" ? $(cardOrSelector) : null) : cardOrSelector;
+  if(!card || !card.querySelectorAll) return;
+  card.querySelectorAll("[data-auth-reconnect]").forEach(node=>{
+    if(node && node.parentNode) node.parentNode.removeChild(node);
+    else if(node && node.remove) node.remove();
+  });
+}
+function hasCachedAffairs(){
+  const snap = readHomeSnapshot();
+  if(snap && ((snap.affairs && typeof snap.affairs === "object") ||
+      (snap.today && snap.today.affairs && typeof snap.today.affairs === "object"))) return true;
+  return Boolean((typeof LAST_AFFAIRS !== "undefined" && LAST_AFFAIRS) ||
+    (typeof AFFAIRS_DATA !== "undefined" && AFFAIRS_DATA));
+}
+function hasCachedDaemonHeartbeats(){
+  const snap = readHomeSnapshot();
+  if(snap && snap.daemons && typeof snap.daemons === "object") return true;
+  return Boolean((typeof DAEMON_HEARTBEATS !== "undefined" && DAEMON_HEARTBEATS && DAEMON_HEARTBEATS.source !== "fallback"));
+}
+let AUTH_RECONNECTING = false;
+async function reconnectAuth(btn){
+  if(AUTH_RECONNECTING) return;
+  AUTH_RECONNECTING = true;
+  const buttons = (typeof document !== "undefined" && document.querySelectorAll)
+    ? Array.from(document.querySelectorAll("[data-auth-reconnect]")) : [];
+  buttons.forEach(node=>{
+    if(node === btn || !btn){
+      node.disabled = true;
+      node.classList.add("is-busy");
+      node.textContent = "自动重连中…";
+    }
+  });
+  try{
+    const token = await localBootstrapToken();
+    const active = (typeof document !== "undefined" && document.querySelector)
+      ? document.querySelector("#tabs .tab.active") : null;
+    const tasks = [loadHealth(), loadDaemonHeartbeats(), refreshTodayCore()];
+    const affairsActive = (typeof AFFAIRS_DATA !== "undefined" && AFFAIRS_DATA) ||
+      (active && active.dataset && active.dataset.tab === "affairs");
+    if(affairsActive) tasks.push(loadAffairs());
+    await Promise.allSettled(tasks.map(task=>Promise.resolve(task).catch(err=>null)));
+    const still = (typeof document !== "undefined" && document.querySelector)
+      ? document.querySelector("[data-auth-reconnect]") : null;
+    if(still){
+      toast(token ? "自动重连未完全成功，请稍后重试"
+        : "自动重连失败：请在手机端重新扫码配对或检查访问令牌");
+    }else{
+      toast(token ? "已自动补全本机访问令牌并重新连接" : "已重新连接");
+    }
+  }finally{
+    AUTH_RECONNECTING = false;
+    buttons.forEach(node=>{
+      if(node && node.isConnected !== false){
+        node.disabled = false;
+        node.classList.remove("is-busy");
+        node.textContent = "未鉴权 / 点击自动重连";
+      }
+    });
+  }
+}
 function applyInfoFeedSummary(data, reason){
   if(!data || typeof data !== "object") return;
   const counts = data.counts || {};
@@ -2715,6 +2931,7 @@ function applyTodayBundle(bundle){
   try{ if(TIMETABLE){ renderTodayTimetable(); renderTimetableBody(); } }catch(err){}
   try{ renderOverviewKpis(); }catch(err){}
   try{ renderHealthBrief(); }catch(err){}
+  if(data.affairs){ try{ hideAuthHint(ddlTodayCard()); }catch(err){} }
   return data;
 }
 async function refreshTodayCore(){
@@ -2767,6 +2984,8 @@ async function openHealthDrawer(){
 async function loadHealth(){
   try{
     HEALTH = await api("/api/v1/health");
+    HEALTH_STATE = "ok";
+    hideAuthHint($("#overview-health"));
     const status = $("#service-status");
     const text = $("#service-status-text");
     status.classList.toggle("warn", HEALTH.status === "degraded");
@@ -2776,8 +2995,16 @@ async function loadHealth(){
     renderHealthStrip(HEALTH);
   }catch(err){
     const status = $("#service-status");
-    status.classList.add("offline");
-    $("#service-status-text").textContent = "本地";
+    const text = $("#service-status-text");
+    const authFailed = isAuthError(err);
+    if(status){
+      status.classList.add("offline");
+      if(authFailed) status.classList.add("auth-required"); else status.classList.remove("auth-required");
+    }
+    if(text) text.textContent = authFailed ? "未鉴权" : "本地";
+    HEALTH_STATE = authFailed ? "auth" : "offline";
+    if(authFailed) showAuthHint($("#overview-health"), "health");
+    renderHealthBrief();
   }
 }
 $("#service-status").onclick = openHealthDrawer;
@@ -4907,11 +5134,15 @@ function renderHealthBrief(){
     lastSync = ((sync.entries || []).map(entry=>String(entry.last_run_at || ""))
       .filter(Boolean).sort().pop()) || "";
   }
-  const healthText = HEALTH ? `${HEALTH.healthy}/${HEALTH.total} 正常` : "读取中…";
+  const healthState = HEALTH ? "ok" : HEALTH_STATE;
+  const healthText = HEALTH ? `${HEALTH.healthy}/${HEALTH.total} 正常`
+    : healthState === "auth" ? "未鉴权"
+    : healthState === "offline" ? "暂不可用" : "读取中…";
   const healthCls = HEALTH
     ? (HEALTH.status === "healthy" ? "green"
       : HEALTH.status === "error" ? "red" : "amber")
-    : "slate";
+    : healthState === "auth" ? "amber"
+    : healthState === "offline" ? "red" : "slate";
   const weekText = (sem.teaching_week !== null && sem.teaching_week !== undefined)
     ? ` · 第 ${sem.teaching_week} 教学周` : "";
   box.innerHTML = `
@@ -4998,6 +5229,17 @@ async function loadToday(){
     else loadTimetable();
     bindEmptyActions($("#tab-today"));
   }catch(err){
+    if(isAuthError(err)){
+      if(!LAST_AFFAIRS && readHomeSnapshot()){
+        try{ hydrateHomeFromCache(); }catch(hydrateErr){}
+      }
+      showAuthHint(ddlTodayCard(), "today-ddls");
+      if(!hasCachedAffairs()){
+        const box = $("#today-ddls");
+        if(box) box.innerHTML = `<div class="empty">未鉴权：请点击卡片右上角「未鉴权 / 点击自动重连」恢复数据。</div>`;
+      }
+      return;
+    }
     $("#today-ddls").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
   }
 }
@@ -5739,7 +5981,36 @@ async function loadAffairs(){
       mountAffairsCalendar(CALENDAR_MOUNT_OPTIONS);
       CALENDAR_MOUNT_OPTIONS = null;
     }
-  }catch(err){ $("#affairs-body").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+    hideAuthHint(affairsCard());
+  }catch(err){
+    const body = $("#affairs-body");
+    if(isAuthError(err) && hasCachedAffairs()){
+      if(!LAST_AFFAIRS && readHomeSnapshot()){
+        try{ hydrateHomeFromCache(); }catch(hydrateErr){}
+      }
+      if(body && !(body.querySelector && body.querySelector(".card")) && LAST_AFFAIRS){
+        try{
+          AFFAIRS_DATA = LAST_AFFAIRS;
+          applyAffairsChrome();
+          renderAffairsList(LAST_AFFAIRS);
+          renderAffairsSideCards(LAST_AFFAIRS);
+          renderAffairsShortcuts();
+        }catch(renderErr){}
+      }
+      showAuthHint(affairsCard(), "affairs");
+      return;
+    }
+    if(isAuthError(err)){
+      if(body && !(body.querySelector && body.querySelector(".card"))){
+        body.innerHTML = `<div class="card"><div class="card-hd"><div><h2>待办清单</h2>
+          <p class="sub">未鉴权，暂无已缓存内容。</p></div></div>
+          <div class="empty">请点击右上角「未鉴权 / 点击自动重连」恢复数据。</div></div>`;
+      }
+      showAuthHint(affairsCard(), "affairs");
+      return;
+    }
+    if(body) body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
 }
 $("#watch-run").onclick = async ()=>{
   try{ const result = await action("watchers.run",{dry_run:true});
@@ -6901,6 +7172,7 @@ if(window.BridgeRouterCore){
   });
   BRIDGE.outbox = new window.BridgeRouterCore.Outbox(bridgeStore, {});
   BRIDGE.persistState();
+  if(window.__FOLIO_BOOTSTRAP_TOKEN__) applyBootstrapToken(window.__FOLIO_BOOTSTRAP_TOKEN__);
   window.FOLIOFORGE_BRIDGE = BRIDGE;
   BRIDGE.onForeground(info=>{
     deviceEventRetries = 0;

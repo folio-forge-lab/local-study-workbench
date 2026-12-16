@@ -1529,6 +1529,10 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   与 `state/web_token_rotation.json` 完成热更新；轮换支持 `grace_seconds`（0–3600，
   默认 0 立即失效），宽限期内旧 Token 仍有效并返回 `X-Token-Grace-Active: 1` /
   `X-Token-Grace-Until`，元数据仅保存旧 Token 的 SHA-256 哈希与截止时间。
+  本机回环访问首页 `/` 且 URL 未带 `?token` 时，前端初始化脚本自动请求
+  `GET /api/auth/local_bootstrap`（同时接受 POST；仅回环同源且校验 Host 为本机，
+  否则 403 `local_only`），响应返回当前有效 `token` 并下发同源 `HttpOnly` Cookie，
+  前端写入 `localStorage` 供 BridgeRouter 等链路使用；Token 热轮换后重连会再次自动刷新。
 - 鉴权失败限流：配对 `?token=` 与受保护 API 共用来源计数，同一来源 15 分钟内连续
   校验失败达到 5 次即锁定 15 分钟（第 5 次失败当场返回 HTTP 429 + `Retry-After`；
   锁定期间正确 Token 亦 429），成功校验或锁定到期后清零；直连回环豁免，经反代 /
@@ -2253,7 +2257,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v9`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v10`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
@@ -2274,6 +2278,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-16 | 1.26 | 桌面端本机自动鉴权与 401 快照降级：新增 `GET/POST /api/auth/local_bootstrap`（仅本机回环同源，校验 Host，返回当前有效 Web Token 与同源 `HttpOnly` Cookie，热读取轮换后的 `state/web_token.txt`）；前端初始化脚本在本机回环且 URL 未带 `?token` 时自动换取 Token 写入 `localStorage` 并供 BridgeRouter 携带，重连时自动刷新；`api()` 错误保留 HTTP `status` / `code`，首页 `/api/today` / `/api/affairs` / `/api/daemons/heartbeats` / `/api/v1/health` 返回 401 且 `folioforge_home_snapshot_v1` 有缓存时保留已渲染的 DDL / 心跳 / 健康快照，仅在卡片右上角显示「未鉴权 / 点击自动重连」并支持点击自动刷新 Token 重连；健康简报不再停留在「读取中…」；应用壳缓存升级 `folioforge-shell-v10` |
 | 2026-12-16 | 1.25 | 待办起止双时间：`ddls.json` 新增可选 `start_at`（与 `due` 共同构成起止区间，留空兼容仅截止时间；同时存在时校验 `start_at <= due`），`/api/today`、`/api/affairs`、搜索与 `.ics` / 日历网格完整透出；「添加待办 / 编辑待办」表单升级为开始 / 结束双时间输入组（开始日期自动带出结束日期、移动端单列大触控），日历浮层可修改起止时间；智能文本解析支持 `10:10-12:00`、`14:00~16:30`、`上午9点至11点` 等时间区间并保留单截止时间点；首页紧急 DDL 与待办列表同日显示 `MM-DD HH:MM ~ HH:MM`、跨日显示 `MM-DD HH:MM ~ MM-DD HH:MM`；`calendar_sync` 按 `[start_at, due]` 真实跨度生成 VEVENT 与周日历时段块（含跨日展开）；应用壳缓存升级 `folioforge-shell-v9` |
 | 2026-12-16 | 1.24 | 后台守护心跳看板：新增只读 `GET /api/daemons/heartbeats`（别名 `/api/v1/health/daemons`），解析外部守护脚本写入的 `state/daemon_heartbeats.json`（节点清单与名称由 `expected_daemons` / `daemons` 动态提供，按任务名后缀映射中文标签）并按 `next_expected_interval_sec × 2` 计算 `healthy / stale / error`，文件缺失 / 损坏 / 字段缺失优雅降级为空状态或占位记录；「设置」弹窗与「系统健康监控」抽屉新增紧凑「后台守护心跳」卡片，`createForegroundSync` 前台同步并行刷新该接口 |
 | 2026-12-16 | 1.23 | 公网鉴权加固：配对 / 受保护 API 按来源限流（15 分钟连续 5 次失败锁定 15 分钟，429 + `Retry-After`；直连回环豁免，反代 / 隧道按真实来源 IP 计数）；访问密钥轮换支持 `grace_seconds` 0–3600 可配置宽限（旧 Token 仅存 SHA-256 哈希，`state/web_token_rotation.json`，宽限期响应带 `X-Token-Grace-Active` / `X-Token-Grace-Until`，默认立即失效）；`info_feed` 1.3.1 新增轻量 `GET /api/info_feed?summary=1`；全局 `visibilitychange` / `online` 4 秒前缘防抖前台唤醒，并行健康探针、未读摘要 / 角标与 BridgeRouter 复位回放；应用壳缓存升级 `folioforge-shell-v6`，`device_bridge` 1.1.7 / `info_feed` 1.3.1 |
