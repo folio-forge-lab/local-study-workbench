@@ -47,6 +47,7 @@ from ..common.workspace import Workspace, WorkspaceError
 from ..contracts.models import ContractError
 from ..onboarding import (bind_local_folder, clear_demo, create_course,
                           import_space_files, load_demo)
+from ..gateway import assistant as assistant_ops
 from ..plugins import PluginRegistry, RegistryError
 from ..plugins import api as plugin_api
 from ..plugins.health import (
@@ -208,7 +209,8 @@ class WebServer(ThreadingHTTPServer):
     def __init__(self, address, data_dir: Path, token: str = "",
                  require_token: bool = False,
                  plugins_dir: Path | None = None,
-                 token_source: str = "explicit") -> None:
+                 token_source: str = "explicit",
+                 mail_hook: Any = None) -> None:
         super().__init__(address, WebHandler)
         self.data_dir = Path(data_dir)
         self.plugins_dir = (Path(plugins_dir) if plugins_dir
@@ -216,6 +218,7 @@ class WebServer(ThreadingHTTPServer):
         self.token = token
         self.require_token = require_token
         self.token_source = token_source
+        self.mail_hook = mail_hook
         self.token_file = self.data_dir / "state" / "web_token.txt"
         try:
             self.token_mtime = self.token_file.stat().st_mtime_ns
@@ -816,12 +819,38 @@ class WebHandler(BaseHTTPRequestHandler):
                            extra_headers={
                                "Content-Disposition":
                                    "inline; filename*=UTF-8''calendar.ics"})
+            elif path.startswith(assistant_ops.ASSISTANT_ATTACHMENT_PREFIX) \
+                    and path.endswith("/preview"):
+                ident = path[len(assistant_ops.ASSISTANT_ATTACHMENT_PREFIX):
+                             -len("/preview")].strip("/")
+                target = assistant_ops.attachment_file(
+                    self.server.data_dir, ident)
+                if target is None:
+                    self._json({"ok": False,
+                                "error": {"code": "attachment_missing",
+                                          "message": "附件不存在"}},
+                               status=404)
+                    return
+                meta = assistant_ops.get_attachment(
+                    self.server.data_dir, ident) or {}
+                self._send(target.read_bytes(),
+                           content_type=meta.get("mime")
+                           or "application/octet-stream",
+                           extra_headers={
+                               "Content-Disposition":
+                                   "inline; filename*=UTF-8''"
+                                   + assistant_ops.quote(
+                                       meta.get("name") or ident)})
             elif path == "/api/chat":
                 client_id = (query.get("client_id") or [""])[0]
+                session = self._chat_session(client_id)
+                active_draft = assistant_ops.get_active_draft(
+                    workspace.root, self.server.mail_hook, session)
                 self._json({"ok": True,
                             "messages": data.load_chat(
-                                workspace.root,
-                                self._chat_session(client_id))})
+                                workspace.root, session),
+                            "session": session,
+                            "mail_draft": active_draft})
             else:
                 route = public_route or self._registry().find_route_entry(
                     "GET", path)
@@ -1113,10 +1142,31 @@ class WebHandler(BaseHTTPRequestHandler):
             limit = MAX_UPLOAD_BODY_BYTES
         if parsed.path == "/api/ddl/submit":
             limit = 36 * 1024 * 1024
+        if parsed.path == assistant_ops.ASSISTANT_ATTACHMENTS_PATH:
+            limit = assistant_ops.MAX_UPLOAD_TOTAL_BYTES + 1024 * 1024
         if size <= 0 or size > limit:
             self._json({"ok": False, "error": "请求体为空或过大"}, status=400)
             return
         raw = self.rfile.read(size)
+        if parsed.path == assistant_ops.ASSISTANT_ATTACHMENTS_PATH:
+            try:
+                result = assistant_ops.save_upload_payload(
+                    self.server.data_dir,
+                    self.headers.get("Content-Type") or "", raw)
+            except assistant_ops.AssistantError as exc:
+                self._json({"ok": False,
+                            "error": {"code": "upload_invalid",
+                                      "message": str(exc)}}, status=400)
+                return
+            except Exception as exc:  # noqa: BLE001 - 上传失败不拖垮服务
+                self._json({"ok": False,
+                            "error": {
+                                "code": "upload_failed",
+                                "message": f"{type(exc).__name__}: {exc}"}},
+                           status=500)
+                return
+            self._json(result)
+            return
         if binary_route is not None:
             try:
                 query = parse_qs(parsed.query or "")
@@ -1305,10 +1355,20 @@ class WebHandler(BaseHTTPRequestHandler):
                             "enabled": bool(saved.get("enabled"))})
             elif path == "/api/ddl/submit":
                 self._json(data.submit_ddl_attachment(workspace, payload))
+            elif path.startswith(assistant_ops.ASSISTANT_MAIL_DRAFT_PREFIX):
+                action = path[len(assistant_ops.ASSISTANT_MAIL_DRAFT_PREFIX):
+                               ].strip("/")
+                self._json(assistant_ops.handle_mail_draft(
+                    workspace.root, self.server.mail_hook, action, payload,
+                    query=parse_qs(parsed.query or "")))
             elif path == "/api/chat":
+                raw_ids = payload.get("attachment_ids")
                 self._json(data.chat(
                     workspace, str(payload.get("message") or ""),
-                    session=self._chat_session(payload.get("client_id"))))
+                    session=self._chat_session(payload.get("client_id")),
+                    attachment_ids=raw_ids if isinstance(raw_ids, list)
+                    else [],
+                    mail_hook=self.server.mail_hook))
             elif path == "/api/v1/onboarding/demo/load":
                 self._json(load_demo(workspace, kind=payload.get("kind")))
             elif path == "/api/v1/onboarding/demo/clear":
@@ -1365,7 +1425,8 @@ class WebHandler(BaseHTTPRequestHandler):
 def create_web_server(data_dir: str | Path, *, host: str = "localhost",
                       port: int = 8765, require_token: bool = False,
                       token: str | None = None,
-                      plugins_dir: str | Path | None = None) -> WebServer:
+                      plugins_dir: str | Path | None = None,
+                      mail_hook: Any = None) -> WebServer:
     root = Path(data_dir).expanduser().resolve()
     plugin_root = (Path(plugins_dir).expanduser().resolve()
                    if plugins_dir else plugins_root())
@@ -1374,21 +1435,25 @@ def create_web_server(data_dir: str | Path, *, host: str = "localhost",
     token_source = "explicit" if token else "file"
     if ensure_token_needed:
         effective_token = token or ensure_token(root)
+    resolved_hook = assistant_ops.resolve_mail_hook(root, mail_hook)
     PluginRegistry(root, plugins_dir=plugin_root).bootstrap()
     return WebServer((host, int(port)), root,
                      token=effective_token, require_token=require_token,
-                     plugins_dir=plugin_root, token_source=token_source)
+                     plugins_dir=plugin_root, token_source=token_source,
+                     mail_hook=resolved_hook)
 
 
 def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8765,
-          lan: bool = False, plugins_dir: str | Path | None = None) -> int:
+          lan: bool = False, plugins_dir: str | Path | None = None,
+          mail_hook: Any = None) -> int:
     if lan:
         host = "0.0.0.0"
     os.environ["STUDY_WEB_LAN"] = "1" if lan else "0"
     require_token = lan or not is_local_host(host)
     server = create_web_server(data_dir, host=host, port=port,
                                require_token=require_token,
-                               plugins_dir=plugins_dir)
+                               plugins_dir=plugins_dir,
+                               mail_hook=mail_hook)
     actual = server.server_address
     try:
         state_dir = Path(data_dir) / "state"

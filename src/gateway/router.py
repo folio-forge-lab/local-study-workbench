@@ -45,10 +45,12 @@ from ..planner import (
 )
 from ..plugins import PluginRegistry
 from ..plugins.health import collect_health
+from . import assistant as assistant_ops
 from .agent import AgentEngine, sanitize_session_id
 
 CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok",
                  "发吧", "发", "行", "可以", "执行"}
+MAIL_CONFIRM_WORDS = CONFIRM_WORDS | {"发送"}
 STRICT_CONFIRM_WORDS = {"确认", "确定", "confirm"}
 CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了", "不用了"}
 STRICT_CANCEL_WORDS = {"取消", "放弃", "cancel"}
@@ -134,7 +136,8 @@ class CommandRouter:
     def __init__(self, workspace: Workspace, *, llm=None,
                  now_provider: Callable[[], datetime] | None = None,
                  confirmation_ttl_sec: int = 60,
-                 registry: PluginRegistry | None = None) -> None:
+                 registry: PluginRegistry | None = None,
+                 mail_hook=None) -> None:
         self.workspace = workspace
         self.registry = registry or PluginRegistry(workspace.root)
         self.study_enabled = self.registry.enabled("study_pack")
@@ -142,6 +145,8 @@ class CommandRouter:
         self.llm = resolve_llm(workspace) if llm is None else llm
         self.now_provider = now_provider or _now_default
         self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
+        self.mail_hook = (mail_hook if mail_hook is not None
+                          else assistant_ops.resolve_mail_hook(workspace.root))
         self.agent = AgentEngine(self, self.llm_config) if self.llm else None
 
     def help_text(self) -> str:
@@ -178,6 +183,42 @@ class CommandRouter:
             return self._error("empty_request", "请输入指令，例如 /help", request_id)
 
         word = _norm_word(raw)
+        attachment_ids = payload.get("attachment_ids")
+        if not isinstance(attachment_ids, list):
+            attachment_ids = []
+        attachments = assistant_ops.resolve_attachment_ids(
+            self.workspace.root, attachment_ids)
+        active_draft = assistant_ops.get_active_draft(
+            self.workspace.root, self.mail_hook, session_id)
+        mail_updated: dict[str, Any] | None = None
+        if active_draft is not None and attachments:
+            upd = assistant_ops.handle_mail_draft(
+                self.workspace.root, self.mail_hook, "update",
+                {"session": session_id,
+                 "add_attachment_ids": [item["id"] for item in attachments]})
+            if upd.get("ok") and upd.get("mail_draft"):
+                active_draft = upd["mail_draft"]
+                mail_updated = active_draft
+        if active_draft is not None and (
+                word in MAIL_CONFIRM_WORDS or word in CANCEL_WORDS):
+            action = "confirm" if word in MAIL_CONFIRM_WORDS else "cancel"
+            result = assistant_ops.handle_mail_draft(
+                self.workspace.root, self.mail_hook, action,
+                {"session": session_id})
+            reply = str(result.get("message") or result.get("reason") or "")
+            draft = result.get("mail_draft")
+            response = self._response(
+                True, raw, reply, {
+                    "mode": "mail", "mail_action": action,
+                    "sent": bool(result.get("sent")),
+                    "blocked": bool(result.get("blocked")),
+                    "code": str(result.get("code") or ""),
+                    "mail_draft": draft,
+                }, request_id=request_id)
+            if isinstance(draft, dict):
+                response["mail_draft"] = draft
+            response["intent"] = "mail"
+            return self._with_session(response, session_id)
         if word in CONFIRM_WORDS or word in CANCEL_WORDS:
             if self._load_pending(session_id) is not None:
                 return self._with_session(
@@ -205,9 +246,15 @@ class CommandRouter:
                 {"handled": False, "guidance": True}, request_id=request_id),
                 session_id)
 
-        return self._with_session(
-            self.agent.respond(raw, session_id=session_id,
-                               request_id=request_id), session_id)
+        response = self.agent.respond(
+            raw, session_id=session_id, request_id=request_id,
+            attachments=attachments, mail_draft=active_draft)
+        if mail_updated is not None and not response.get("mail_draft"):
+            response["mail_draft"] = mail_updated
+            result = response.get("result")
+            if isinstance(result, dict):
+                result["mail_draft"] = mail_updated
+        return self._with_session(response, session_id)
 
     @staticmethod
     def _with_session(response: dict[str, Any], session_id: str

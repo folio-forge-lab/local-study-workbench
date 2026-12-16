@@ -119,7 +119,11 @@ Windows PowerShell 把 `./my-workbench` 换成 `.\my-workbench` 即可。打开
    命令行等价物：`python tools/setup.py --data-dir ./my-workbench`。
    同一个向导还会询问「是否启用自然语言 AI 助手」，三选一：暂不启用（零依赖纯指令）/
    接入 HTTP API（云端兼容接口或本地 Ollama）/ 接入本机 CLI 命令；填完参数可先
-   「测试连接」再保存，之后也能在右上角「设置 → AI 助手」里随时修改。
+   「测试连接」再保存，之后也能在右上角「设置 → AI 助手」里随时修改。AI 助手输入区
+   支持按钮多选、拖拽与 `Ctrl+V` 粘贴图片/文件；通过私有邮件钩子（外部 Bot 桥接
+   自动注入 `STUDY_WORKBENCH_MAIL_HOOK`）可在对话中
+   生成带附件的可编辑 `MailDraftCard` 邮件草稿并确认发送，正文提到「附件」但附件为空
+   时禁用发送并高亮提示。
 4. **唤醒 Note Studio（可选）**：在空间卡片或「插件中心」点 Note Studio。
    首次使用需另行安装 `local-study-core`；服务默认在本机 8768 端口启动，
    生成完成后可以把讲义推回当前空间。没安装时界面会给出安装提示，不影响主工作台。
@@ -199,6 +203,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 考前速查 / 薄弱点卡片 | 只读解析与工作区同级的 `state/exam_weakness_summary.json`（可用 `WORKBENCH_EXAM_WEAKNESS_SUMMARY_FILE` 覆盖），按科目展示 Top 薄弱知识点、错误频次徽标、正确率、一行核心公式 / 避坑摘要与最近练习时间；首页卡片可折叠并支持按科目切换筛选，窄屏单列布局，`createForegroundSync` 前台同步时顺带刷新；文件缺失/无数据时返回 200 `available:false` 并显示空态 | `src/web/weakness_summary.py`、`src/web/page.py`、`GET /api/study/weakness_summary` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 多轮对话 Agent（chat / tool / confirm）、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
+| 网页助手附件与邮件草稿 | `POST /api/assistant/attachments` 多文件上传（本地临时目录 + 缩略图预览 URL）、`/api/chat` 与 `/api/bot/command` 接收 `attachment_ids` 并传给多模态 LLM、`/api/assistant/mail_draft/{confirm\|update\|cancel}` 复用 `MailDraftManager` 钩子（`STUDY_WORKBENCH_MAIL_HOOK`）与空附件硬拦截；前端 `MailDraftCard` 可编辑收件人/主题/正文/附件并做发送前防呆校验 | `src/gateway/assistant.py`、`src/gateway/agent.py`、`src/web/page.py` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
 | 隐私门禁 | 提交前 / CI 强制扫描，命中只输出打码片段 | `tools/check_privacy.py` |
 
@@ -299,7 +304,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新、`GET /api/study/weakness_summary` 考前速查卡片刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
-| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（`/api/today` 今日概览 / 课表 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）在页面脚本顶层同步水合 0ms 渲染；`@media (max-width:768px)` 纯 CSS 首帧隐藏桌面顶栏模块导航并显示底部导航；`Promise.allSettled` 完全并行刷新健康 / 资讯 / 心跳 / 薄弱点 / 今日聚合接口；Service Worker 导航 Cache-First + 后台静默更新（`folioforge-shell-v10`）；后端文本响应 >1KB 自动 Gzip；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py`、`src/web/server.py`、`registry/bundles/device_bridge/plugin.py` |
+| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（`/api/today` 今日概览 / 课表 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）在页面脚本顶层同步水合 0ms 渲染；`@media (max-width:768px)` 纯 CSS 首帧隐藏桌面顶栏模块导航并显示底部导航；`Promise.allSettled` 完全并行刷新健康 / 资讯 / 心跳 / 薄弱点 / 今日聚合接口；Service Worker 导航 Cache-First + 后台静默更新（`folioforge-shell-v11`）；后端文本响应 >1KB 自动 Gzip；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py`、`src/web/server.py`、`registry/bundles/device_bridge/plugin.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -379,6 +384,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/ddl/submit` | DDL 卡片「投递附件」：把 `course_id`、`ddl_id`、`title` 与 Base64 附件转发到 `workspace.json.ddl.submit_webhook`（只允许本机回环地址；未配置时界面不显示按钮） |
 | POST | `/api/llm/test` | LLM 连通性测试（可带临时配置覆盖）；Web 与网关同路径 |
 | GET / POST | `/api/llm/config` | 读取 / 保存 `workspace.json.llm`，读取时密钥打码 |
+| POST | `/api/assistant/attachments` | 助手附件上传（`multipart/form-data`，单文件 ≤15MB、总大小 ≤30MB、单次 ≤9 个），落盘 `state/assistant_attachments/`，返回 `attachment_ids`、`attachments[{id,name,path,size,mime,created_at,preview_url}]` |
+| GET | `/api/assistant/attachments/<id>/preview` | 助手附件内联预览（同宿主鉴权） |
+| POST | `/api/assistant/mail_draft/<action>` | 邮件草稿操作：`confirm` / `update` / `cancel`（`get` 只读）；`session` / `session_id` / `client_id` 隔离会话，`update` 支持 `to/subject/body/add_attachment_ids/remove_attachment_ids`；`confirm` 复用私有邮件钩子的发信器与空附件硬拦截 |
 | GET | `/api/bridge/ping` | device_bridge 插件：多链路健康探测与 `endpoints[]` 清单（`lan` / `mesh` / `tunnel_named` / `tunnel_quick`，按优先级排序）；支持跨源 CORS 与 `OPTIONS` 预检，供手机端 `BridgeRouter` 竞速与离线自诊断页探测 |
 | POST | `/api/bridge/bind-code` | 生成 5 分钟有效的 6 位消息通道绑定码（仅本机回环；写入 `state/channel_bind.json`，仅存哈希；工作台「设置 → 消息通道」与命令行共用） |
 | GET | `/api/bridge/web-push/key` | 读取 VAPID 公钥快照（`state/web_push_vapid.json`，供已配对 PWA 订阅锁屏通知） |
@@ -613,10 +621,20 @@ curl -s http://localhost:8766/api/bot/command \
     （`state/pending_actions.json`，`llm.confirm_writes=false` 可关闭二次确认）；
   - `tool` 结果里的教学周 / 校历来自 info_feed 插件，空教室与场所负载来自
     其快捷视图（`classroom`、`canteen`），无需额外配置；
+  - 请求体可带 `attachment_ids`（`POST /api/assistant/attachments` 返回值）；附件路径
+    同时传入多模态 LLM 上下文（`CliChatLLM` 追加 `--attachment <path>`，`HttpChatLLM`
+    转 OpenAI `image_url` data URL）与邮件草稿；模型可调用邮件工具
+    `draft_email` / `mail_confirm` / `mail_cancel` / `mail_update`，活跃草稿时精确
+    「确认/发/发送/取消」走快速通道，自然语言修改/确认复用同一草稿状态机；空附件
+    硬拦截与安全校验由钩子（`workspace.json.assistant.mail_hook` 或环境变量
+    `STUDY_WORKBENCH_MAIL_HOOK`，支持模块名或 `.py` 路径）统一提供，未加载钩子时
+    返回 `mail_unavailable`；
 - LLM 双模式与向后兼容：`llm.mode=http` 走标准 OpenAI 兼容
-  `POST {base_url}/chat/completions`（云端 API 或本地 Ollama 均可）；
+  `POST {base_url}/chat/completions`（云端 API 或本地 Ollama 均可），
+  `complete_messages(..., attachments=...)` 将图片附件转为 `image_url` data URL；
   `llm.mode=cli` 把完整提示词经 stdin 交给任意命令，或在命令模板里写
-  `{prompt}` 占位符；源码不写死任何具体 CLI 工具名。旧版
+  `{prompt}` 占位符，命令后追加 `--attachment <path>` 传递图片/文件；源码不写死
+  任何具体 CLI 工具名。旧版
   `{enabled, command, timeout}` 会自动迁移到 `cli` 模式，缺失字段回填默认值；
 - 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
   可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
@@ -887,7 +905,8 @@ python tools/check_privacy.py                            # 0 处敏感命中
 笔记 FTS5 检索、两级热力图、微内核插件加载、host_api 兼容校验、官方 /
 GitHub / ZIP / 本地目录安装、路径穿越拦截、故障插件熔断隔离、卸载保数据、
 首启向导 API、升级自动补齐、热切换、双模式（纯净底座 / 学习模式）、
-导入钩子与桥接契约；CI 在 ubuntu / windows 上
+导入钩子与桥接契约、网页助手附件上传 / 多模态传递 / 邮件草稿状态机与前端接线；
+CI 在 ubuntu / windows 上
 分别运行隐私门禁与单元测试（Python 3.11 / 3.12）；所有网络相关测试使用
 `localhost` 本地服务或 `unittest.mock`，不访问外网。
 

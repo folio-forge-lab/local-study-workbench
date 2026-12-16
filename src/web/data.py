@@ -2190,19 +2190,26 @@ def _post_json(url: str, payload: dict[str, Any], *, token: str = "",
 
 
 def chat(workspace: Workspace, message: str,
-         session: str = "web") -> dict[str, Any]:
+         session: str = "web",
+         attachment_ids: list[Any] | None = None,
+         mail_hook: Any = None) -> dict[str, Any]:
     """网页助手：仅显式配置网关地址时转发，其余始终使用本工作区本地路由。"""
     text = str(message or "").strip()
     if not text:
         raise WebError("消息不能为空。")
     session = session or "web"
+    ids = ([str(item).strip() for item in attachment_ids if str(item).strip()]
+           if isinstance(attachment_ids, (list, tuple)) else [])
     response: dict[str, Any] | None = None
     gateway_base = _gateway_base(workspace.root)
     if gateway_base:
         try:
+            remote_payload = {"text": text, "session": session}
+            if ids:
+                remote_payload["attachment_ids"] = ids
             remote = _post_json(
                 gateway_base + "/api/bot/command",
-                {"text": text, "session": session},
+                remote_payload,
                 token=_gateway_token(workspace.root))
             if isinstance(remote, dict):
                 response = remote
@@ -2211,12 +2218,21 @@ def chat(workspace: Workspace, message: str,
             response = None
     if response is None:
         from ..gateway.router import CommandRouter
-        response = CommandRouter(workspace).handle(
-            {"text": text, "session": session})
+        local_payload: dict[str, Any] = {"text": text, "session": session}
+        if ids:
+            local_payload["attachment_ids"] = ids
+        response = CommandRouter(workspace, mail_hook=mail_hook).handle(
+            local_payload)
     reply = str(response.get("message") or "（无回复）")
     append_chat(workspace.root, text, reply, session=session)
+    result_payload = response.get("result")
+    mail_draft = response.get("mail_draft")
+    if mail_draft is None and isinstance(result_payload, dict):
+        mail_draft = result_payload.get("mail_draft")
     return {"ok": True, "reply": reply, "response": response,
             "confirm": response.get("confirm"),
+            "mail_draft": mail_draft,
+            "attachment_ids": ids,
             "session": response.get("session") or session,
             "history": load_chat(workspace.root, session)[-20:]}
 

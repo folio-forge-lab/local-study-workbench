@@ -469,6 +469,52 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .llm-form .llm-fields[hidden]{display:none}
 .llm-form .llm-result{font-size:11.5px;color:var(--muted)}
 #chat-form textarea{min-height:44px;flex:1}
+#chat-form{display:flex;align-items:flex-end;gap:6px;padding:8px 10px;
+  border-top:1px solid var(--line);background:#fff}
+.chat-attach-btn{flex:none;height:44px;min-width:44px;padding:0 8px;font-size:16px}
+.chat-attachment-strip{display:flex;gap:8px;align-items:center;padding:8px 12px;
+  border-top:1px solid var(--line);background:#fbfcff;overflow-x:auto;flex-wrap:wrap}
+.chat-attachment-strip[hidden]{display:none}
+.chat-att-count{font-size:11px;color:var(--muted);font-weight:600;flex:none}
+.chat-att-item{position:relative;width:62px;flex:none;text-align:center;font-size:10.5px;
+  color:var(--muted)}
+.chat-att-thumb{width:58px;height:58px;border-radius:9px;border:1px solid var(--line);
+  background:var(--soft);overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font-size:20px}
+.chat-att-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.chat-att-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-att-remove{position:absolute;top:-5px;right:0;border:0;width:20px;height:20px;
+  border-radius:50%;background:#111827;color:#fff;font-size:12px;line-height:1;
+  cursor:pointer;padding:0}
+#chat-panel.chat-dragover{outline:2px dashed var(--blue);outline-offset:-4px}
+.mail-draft-card{border:1px solid var(--line);border-radius:12px;background:#fbfcff;
+  padding:10px 11px;margin:8px 0;font-size:12.5px;max-width:100%}
+.mail-draft-card .md-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  margin-bottom:6px}
+.mail-draft-card .md-head b{font-size:13px}
+.mail-draft-card .md-field{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.mail-draft-card .md-field label{font-size:11px;color:var(--muted);font-weight:600}
+.mail-draft-card input,.mail-draft-card textarea{width:100%;border:1px solid var(--line-2);
+  border-radius:8px;padding:6px 8px;font:inherit;font-size:12.5px;background:#fff}
+.mail-draft-card textarea{min-height:82px;resize:vertical}
+.mail-draft-attachments{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
+.mail-draft-att{display:flex;align-items:center;gap:6px;border:1px solid var(--line);
+  border-radius:8px;padding:4px 6px;background:#fff}
+.mail-draft-att img{width:34px;height:34px;object-fit:cover;border-radius:6px;
+  border:1px solid var(--line);flex:none}
+.mail-draft-att .md-att-icon{width:34px;height:34px;display:flex;align-items:center;
+  justify-content:center;border-radius:6px;background:var(--soft);flex:none;font-size:16px}
+.mail-draft-att .md-att-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-size:11.5px}
+.mail-draft-warning{border:1px solid var(--amber-line);background:var(--amber-bg);
+  color:var(--amber);border-radius:8px;padding:6px 8px;font-size:11.5px;margin:4px 0}
+.mail-draft-warning[hidden]{display:none}
+.mail-draft-card .md-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.mail-draft-card .md-head input[type=file]{display:none}
+.mail-draft-card .btn[disabled]{opacity:.5;cursor:not-allowed}
+.layout-mobile .chat-attachment-strip{padding:6px 10px}
+.layout-mobile .chat-att-item{width:56px}
+.layout-mobile .chat-att-thumb{width:52px;height:52px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#111827;
   color:#fff;border-radius:9px;padding:8px 15px;font-size:12.5px;opacity:0;
   pointer-events:none;transition:opacity .2s;z-index:60;max-width:90vw;text-align:center;
@@ -1930,8 +1976,14 @@ body.nt-fs-open{overflow:hidden}
   <div id="chat-tools"></div>
   <div id="chat-log"></div>
   <div id="chat-quick-actions"></div>
+  <div id="chat-attachment-strip" class="chat-attachment-strip" hidden></div>
   <form id="chat-form">
-    <textarea id="chat-input" placeholder="直接聊天、问答或 /help；多轮上下文自动保留"></textarea>
+    <input type="file" id="chat-attach-input" multiple hidden
+      accept="image/*,.pdf,.doc,.docx,.txt,.md,.zip,.xlsx,.ppt,.pptx">
+    <button class="btn ghost small chat-attach-btn" type="button"
+      id="chat-attach-btn" title="添加图片/文件（支持拖拽与 Ctrl+V 粘贴截图）"
+      aria-label="添加图片或文件">📎</button>
+    <textarea id="chat-input" placeholder="直接聊天、问答或 /help；可点击 📎、拖拽文件或 Ctrl+V 粘贴图片"></textarea>
     <button class="btn primary" type="submit">发送</button>
   </form>
 </aside>
@@ -2269,6 +2321,7 @@ async function api(path, options){
       : (err && err.message) || "请求失败");
     error.status = res.status;
     error.code = (err && typeof err === "object" && err.code) || "";
+    error.payload = data;
     throw error;
   }
   return data;
@@ -6839,6 +6892,330 @@ function appendChatConfirm(log, confirm){
   log.appendChild(wrap);
   log.scrollTop = log.scrollHeight;
 }
+let CHAT_ATTACHMENTS = [];
+let CHAT_UPLOADING = 0;
+let MAIL_DRAFT_STATE = null;
+let MAIL_DRAFT_BUSY = false;
+function renderChatAttachments(){
+  const strip = $("#chat-attachment-strip");
+  if(!strip) return;
+  if(!CHAT_ATTACHMENTS.length){ strip.hidden = true; strip.innerHTML = ""; return; }
+  strip.hidden = false;
+  strip.innerHTML = `<span class="chat-att-count">已选 ${CHAT_ATTACHMENTS.length} 个附件</span>` +
+    CHAT_ATTACHMENTS.map(item=>`
+      <div class="chat-att-item" data-chat-att="${esc(item.id)}" title="${esc(item.name || "")}">
+        <div class="chat-att-thumb">${item.local_url && /^image\//.test(String(item.mime || item.type || ""))
+          ? `<img src="${esc(item.local_url)}" alt="${esc(item.name || "")}">` : "📎"}</div>
+        <span class="chat-att-name">${esc(item.name || "")}</span>
+        <button type="button" class="chat-att-remove" data-chat-att-remove="${esc(item.id)}"
+          title="移除" aria-label="移除附件">×</button>
+      </div>`).join("");
+  strip.querySelectorAll("[data-chat-att-remove]").forEach(btn=>{
+    btn.onclick = ()=>removeChatAttachment(btn.dataset.chatAttRemove);
+  });
+}
+function removeChatAttachment(id){
+  const index = CHAT_ATTACHMENTS.findIndex(item=>String(item.id) === String(id));
+  if(index < 0) return;
+  const item = CHAT_ATTACHMENTS[index];
+  if(item.local_url && String(item.local_url).startsWith("blob:")){
+    try{ URL.revokeObjectURL(item.local_url); }catch(err){}
+  }
+  CHAT_ATTACHMENTS.splice(index, 1);
+  renderChatAttachments();
+}
+function clearChatAttachments(){
+  CHAT_ATTACHMENTS.forEach(item=>{
+    if(item.local_url && String(item.local_url).startsWith("blob:")){
+      try{ URL.revokeObjectURL(item.local_url); }catch(err){}
+    }
+  });
+  CHAT_ATTACHMENTS = [];
+  renderChatAttachments();
+}
+async function uploadFilesToServer(files){
+  if(!files.length) return [];
+  if(files.length > 9){ toast("一次最多添加 9 个附件"); return []; }
+  if(files.some(file=>file.size > 15 * 1024 * 1024)){ toast("单个附件需在 15MB 以内"); return []; }
+  CHAT_UPLOADING += 1;
+  const attachBtn = $("#chat-attach-btn");
+  if(attachBtn) attachBtn.disabled = true;
+  try{
+    const form = new FormData();
+    files.forEach((file, idx)=>{
+      form.append("file" + idx, file, file.name || ("pasted-" + (idx + 1) + ".png"));
+    });
+    const res = await bridgeFetch("/api/assistant/attachments", {
+      method: "POST", body: form, credentials: "same-origin", timeoutMs: 120000
+    });
+    let data = null;
+    try{ data = await res.json(); }catch(err){ data = null; }
+    if(!res.ok || !data || data.ok === false){
+      const err = data && data.error;
+      throw new Error(typeof err === "string" ? err : (err && err.message) || "附件上传失败");
+    }
+    return Array.isArray(data.attachments) ? data.attachments : [];
+  }catch(err){
+    toast((err && err.message) || "附件上传失败");
+    return [];
+  }finally{
+    CHAT_UPLOADING = Math.max(0, CHAT_UPLOADING - 1);
+    if(attachBtn) attachBtn.disabled = CHAT_UPLOADING > 0;
+  }
+}
+async function uploadChatFiles(fileList){
+  const files = Array.from(fileList || []).filter(file=>file && file.size > 0);
+  if(!files.length) return [];
+  if(CHAT_ATTACHMENTS.length + files.length > 9){
+    toast("一次最多添加 9 个附件");
+    return [];
+  }
+  const uploaded = await uploadFilesToServer(files);
+  if(!uploaded.length) return [];
+  uploaded.forEach((item, idx)=>{
+    const localFile = files[idx] || files[0] || null;
+    const isImage = /^image\//.test(String(item.mime || ""));
+    CHAT_ATTACHMENTS.push(Object.assign({}, item, {
+      local_url: localFile && isImage && window.URL && URL.createObjectURL
+        ? URL.createObjectURL(localFile) : ""
+    }));
+  });
+  renderChatAttachments();
+  return uploaded;
+}
+(async function bindChatAttachmentInputs(){
+  const input = $("#chat-attach-input");
+  const btn = $("#chat-attach-btn");
+  if(btn && input) btn.onclick = ()=>{ input.value = ""; input.click(); };
+  if(input) input.onchange = async ()=>{
+    const files = Array.from(input.files || []);
+    input.value = "";
+    await uploadChatFiles(files);
+  };
+  const chatInput = $("#chat-input");
+  if(chatInput) chatInput.addEventListener("paste", event=>{
+    const items = (event.clipboardData && event.clipboardData.items) || [];
+    const files = [];
+    for(const item of items){
+      if(item && item.kind === "file"){
+        const file = item.getAsFile && item.getAsFile();
+        if(file) files.push(file);
+      }
+    }
+    if(files.length){
+      event.preventDefault();
+      uploadChatFiles(files);
+    }
+  });
+  if(chatPanel){
+    chatPanel.addEventListener("dragover", event=>{
+      const types = event.dataTransfer && Array.from(event.dataTransfer.types || []);
+      if(types && types.includes("Files")){
+        event.preventDefault();
+        chatPanel.classList.add("chat-dragover");
+      }
+    });
+    chatPanel.addEventListener("dragleave", event=>{
+      if(event.target === chatPanel) chatPanel.classList.remove("chat-dragover");
+    });
+    chatPanel.addEventListener("drop", event=>{
+      const files = event.dataTransfer && event.dataTransfer.files
+        ? Array.from(event.dataTransfer.files) : [];
+      if(!files.length) return;
+      event.preventDefault();
+      chatPanel.classList.remove("chat-dragover");
+      uploadChatFiles(files);
+    });
+  }
+})();
+function mailDraftNeedsAttachment(draft){
+  const body = String((draft && draft.body) || "");
+  const attachments = (draft && draft.attachments) || [];
+  return /附件|attach/i.test(body) && attachments.length === 0;
+}
+function removeMailDraftCards(){
+  document.querySelectorAll(".mail-draft-card-wrap").forEach(node=>node.remove());
+}
+function mailDraftAttachmentsHtml(draft){
+  const attachments = (draft && draft.attachments) || [];
+  if(!attachments.length) return `<span class="meta">尚未绑定附件</span>`;
+  return attachments.map(item=>{
+    const key = item.id || item.path || item.name || "";
+    const isImage = /\.(png|jpe?g|webp|gif|bmp)$/i.test(String(item.name || "")) ||
+      /^image\//.test(String(item.mime || ""));
+    return `<div class="mail-draft-att" data-md-att="${esc(key)}">
+      ${isImage && item.preview_url
+        ? `<img src="${esc(item.preview_url)}" alt="${esc(item.name || "")}">`
+        : `<span class="md-att-icon">📎</span>`}
+      <span class="md-att-name">${esc(item.name || "附件")}</span>
+      <button class="btn ghost small" type="button" data-md-remove="${esc(key)}">移除</button>
+    </div>`;
+  }).join("");
+}
+function refreshMailDraftCard(card, draft){
+  if(!card) return;
+  const bodyInput = card.querySelector("[data-md-body]");
+  const warning = card.querySelector(".mail-draft-warning");
+  const confirmBtn = card.querySelector("[data-md-confirm]");
+  const draftNow = Object.assign({}, draft || {}, {
+    body: bodyInput ? bodyInput.value : (draft && draft.body) || "",
+    attachments: (draft && draft.attachments) || []
+  });
+  const warn = mailDraftNeedsAttachment(draftNow);
+  if(warning){
+    warning.hidden = !warn;
+    warning.textContent = warn
+      ? "正文提到「附件」但附件列表为空，请先添加附件后再确认发送。" : "";
+  }
+  if(confirmBtn) confirmBtn.disabled = warn || MAIL_DRAFT_BUSY;
+}
+function mailDraftRequest(action, payload){
+  return api("/api/assistant/mail_draft/" + action, {
+    method: "POST",
+    body: JSON.stringify(Object.assign({client_id: CLIENT_ID}, payload || {}))
+  }).catch(err=>{
+    if(err && err.payload) return err.payload;
+    return {ok: false, message: (err && err.message) || "请求失败"};
+  });
+}
+function bindMailDraftCard(card, draft){
+  if(!card) return;
+  const bodyInput = card.querySelector("[data-md-body]");
+  const toInput = card.querySelector("[data-md-to]");
+  const subjectInput = card.querySelector("[data-md-subject]");
+  const fileInput = card.querySelector("[data-md-file]");
+  const addBtn = card.querySelector("[data-md-add]");
+  const currentFields = ()=>({
+    to: toInput ? toInput.value.trim() : (draft.to || ""),
+    subject: subjectInput ? subjectInput.value.trim() : (draft.subject || ""),
+    body: bodyInput ? bodyInput.value : (draft.body || "")
+  });
+  if(bodyInput) bodyInput.addEventListener("input", ()=>refreshMailDraftCard(card, draft));
+  refreshMailDraftCard(card, draft);
+  if(addBtn && fileInput){
+    addBtn.onclick = ()=>{ fileInput.value = ""; fileInput.click(); };
+    fileInput.onchange = async ()=>{
+      const files = Array.from(fileInput.files || []).filter(file=>file && file.size > 0);
+      if(!files.length) return;
+      const existing = ((MAIL_DRAFT_STATE || draft).attachments || []).length;
+      if(existing + files.length > 9){ toast("一次最多绑定 9 个附件"); return; }
+      const uploaded = await uploadFilesToServer(files);
+      if(!uploaded.length) return;
+      const result = await mailDraftRequest("update", Object.assign(currentFields(), {
+        add_attachment_ids: uploaded.map(item=>item.id)
+      }));
+      if(result && result.ok && result.mail_draft){
+        renderMailDraftCard(result.mail_draft);
+        toast("已添加附件");
+      }else{ toast((result && result.message) || "添加附件失败"); }
+    };
+  }
+  card.querySelectorAll("[data-md-remove]").forEach(btn=>{
+    btn.onclick = async ()=>{
+      const key = btn.dataset.mdRemove || "";
+      const result = await mailDraftRequest("update", Object.assign(currentFields(), {
+        remove_attachment_ids: key ? [key] : []
+      }));
+      if(result && result.ok && result.mail_draft){
+        renderMailDraftCard(result.mail_draft);
+        toast("已移除附件");
+      }else{ toast((result && result.message) || "移除附件失败"); }
+    };
+  });
+  const saveBtn = card.querySelector("[data-md-save]");
+  if(saveBtn) saveBtn.onclick = async ()=>{
+    saveBtn.disabled = true;
+    const result = await mailDraftRequest("update", currentFields());
+    saveBtn.disabled = false;
+    if(result && result.ok && result.mail_draft){
+      renderMailDraftCard(result.mail_draft);
+      toast("邮件草稿已更新");
+    }else{ toast((result && result.message) || "更新邮件草稿失败"); }
+  };
+  const confirmBtn = card.querySelector("[data-md-confirm]");
+  if(confirmBtn) confirmBtn.onclick = async ()=>{
+    const fields = currentFields();
+    const draftNow = Object.assign({}, MAIL_DRAFT_STATE || draft, fields);
+    if(mailDraftNeedsAttachment(draftNow)){
+      refreshMailDraftCard(card, draftNow);
+      toast("正文提到「附件」但附件列表为空，请先添加附件后再确认发送。");
+      return;
+    }
+    MAIL_DRAFT_BUSY = true;
+    if(confirmBtn) confirmBtn.disabled = true;
+    const result = await mailDraftRequest("confirm", fields);
+    MAIL_DRAFT_BUSY = false;
+    if(result && result.sent){
+      removeMailDraftCards();
+      MAIL_DRAFT_STATE = null;
+      toast(result.message || "邮件已发送");
+      await loadChat();
+      return;
+    }
+    if(result && result.blocked){
+      if(result.mail_draft) renderMailDraftCard(result.mail_draft);
+      const cardNow = document.querySelector(".mail-draft-card");
+      if(cardNow){
+        refreshMailDraftCard(cardNow, result.mail_draft || draftNow);
+        const warnBox = cardNow.querySelector(".mail-draft-warning");
+        if(warnBox){
+          warnBox.hidden = false;
+          warnBox.textContent = result.message || "请先补充附件后再确认发送。";
+        }
+      }
+      toast(result.message || "请先补充附件后再确认发送。");
+      return;
+    }
+    if(confirmBtn && !MAIL_DRAFT_BUSY) refreshMailDraftCard(card, draftNow);
+    toast((result && result.message) || "邮件发送失败");
+  };
+  const cancelBtn = card.querySelector("[data-md-cancel]");
+  if(cancelBtn) cancelBtn.onclick = async ()=>{
+    cancelBtn.disabled = true;
+    const result = await mailDraftRequest("cancel", {});
+    removeMailDraftCards();
+    MAIL_DRAFT_STATE = null;
+    toast((result && result.message) || "已取消邮件草稿");
+    await loadChat();
+  };
+}
+function renderMailDraftCard(draft){
+  removeMailDraftCards();
+  if(!draft || typeof draft !== "object") return;
+  const log = $("#chat-log");
+  if(!log) return;
+  MAIL_DRAFT_STATE = JSON.parse(JSON.stringify(draft));
+  const wrap = document.createElement("div");
+  wrap.className = "bubble assistant mail-draft-card-wrap";
+  wrap.style.maxWidth = "100%";
+  wrap.innerHTML = `<div class="mail-draft-card" data-mail-draft-card="1">
+    <div class="md-head"><b>📧 邮件草稿待确认</b>${badge("amber", "待确认")}
+      <span class="meta">5 分钟内有效 · 可直接修改</span></div>
+    <div class="md-field"><label>收件人</label>
+      <input data-md-to value="${esc(draft.to || "")}" placeholder="联系人或邮箱"></div>
+    <div class="md-field"><label>主题</label>
+      <input data-md-subject value="${esc(draft.subject || "")}" placeholder="邮件主题"></div>
+    <div class="md-field"><label>正文</label>
+      <textarea data-md-body placeholder="邮件正文">${esc(draft.body || "")}</textarea></div>
+    <div class="md-field"><label>已绑定附件</label>
+      <div class="mail-draft-attachments">${mailDraftAttachmentsHtml(draft)}</div>
+      <div class="actions">
+        <button class="btn small" type="button" data-md-add>+ 添加附件</button>
+        <input type="file" data-md-file multiple hidden
+          accept="image/*,.pdf,.doc,.docx,.txt,.md,.zip,.xlsx,.ppt,.pptx">
+      </div>
+    </div>
+    <div class="mail-draft-warning" hidden></div>
+    <div class="md-actions">
+      <button class="btn primary small" type="button" data-md-confirm>确认发送</button>
+      <button class="btn small" type="button" data-md-save>保存修改</button>
+      <button class="btn ghost small" type="button" data-md-cancel>取消</button>
+    </div>
+  </div>`;
+  log.appendChild(wrap);
+  log.scrollTop = log.scrollHeight;
+  bindMailDraftCard(wrap.querySelector(".mail-draft-card"), draft);
+}
 async function loadChat(){
   try{
     const data = await api("/api/chat" + chatSessionQuery());
@@ -6849,17 +7226,24 @@ async function loadChat(){
       div.textContent = msg.content;
       log.appendChild(div); renderMath(div);
     });
+    if(data.mail_draft) renderMailDraftCard(data.mail_draft);
+    else { removeMailDraftCards(); MAIL_DRAFT_STATE = null; }
     log.scrollTop = log.scrollHeight;
   }catch(err){ /* 聊天历史读取失败不打扰主界面 */ }
 }
 async function sendChatMessage(message){
   const text = String(message||"").trim();
-  if(!text) return;
+  const attachment_ids = CHAT_ATTACHMENTS.map(item=>item.id).filter(Boolean);
+  if(!text && !attachment_ids.length) return;
+  if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
   try{
     const data = await api("/api/chat",{method:"POST",
-      body:JSON.stringify({message:text, client_id:CLIENT_ID})});
+      body:JSON.stringify({message:text || "请查看附件", client_id:CLIENT_ID,
+        attachment_ids})});
+    clearChatAttachments();
     await loadChat();
     const log = $("#chat-log");
+    if(data.mail_draft) renderMailDraftCard(data.mail_draft);
     if(data.confirm) appendChatConfirm(log, data.confirm);
     if(data.response && data.response.result && data.response.result.guidance){
       const tip = document.createElement("div");
@@ -6878,7 +7262,8 @@ $("#chat-form").onsubmit = async (event)=>{
   event.preventDefault();
   const input = $("#chat-input");
   const message = input.value.trim();
-  if(!message) return;
+  if(!message && !CHAT_ATTACHMENTS.length) return;
+  if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
   input.value = "";
   await sendChatMessage(message);
 };

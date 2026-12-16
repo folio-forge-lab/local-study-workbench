@@ -14,7 +14,9 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
+import os
 import re
 import unicodedata
 from datetime import datetime, timedelta
@@ -23,6 +25,7 @@ from typing import Any
 
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
+from . import assistant as assistant_ops
 
 SCHEMA_VERSION = "1.0"
 SESSION_FILE = Path("state") / "agent_sessions.json"
@@ -37,6 +40,8 @@ WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify")
 SPECIAL_READ_TOOLS = ("academic_calendar", "feed_widgets")
 PLUGIN_TOOL = "plugin"
+MAIL_TOOLS = ("draft_email", "mail_confirm", "mail_cancel", "mail_update")
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 
 AGENT_SYSTEM = (
     "你是 FolioForge 本地学习工作台的对话助手。说话自然、简洁、靠谱，默认用中文。"
@@ -49,6 +54,15 @@ AGENT_SYSTEM = (
     "插件指令用 tool=\"plugin\"，args={\"name\":\"<指令名>\",\"argv\":[\"参数\"]}。\n"
     "写入类操作（增删改 DDL、标记砖块、发通知、发邮件、插件写操作）只能走 confirm；"
     "summary 用一句话说清将要做什么，不要出现 JSON、内部编号以外的术语。\n"
+    "邮件助手：用户要求发邮件（尤其带本次上传的图片/文件）时用 "
+    "{\"mode\":\"tool\",\"tool\":\"draft_email\",\"args\":{\"to\":\"收件人\","
+    "\"subject\":\"主题\",\"body\":\"正文\"}} 生成可确认的邮件草稿卡片，"
+    "本次上传的附件会自动绑定到草稿；绝不声称已发送。"
+    "根据图片内容自动识别页数、题号等信息并写进主题/正文（如“共 3 页”“第 2 题”）。"
+    "当前已有待确认邮件草稿时，可用 tool=\"mail_confirm\" / \"mail_cancel\" / "
+    "\"mail_update\"（args 可含 to、subject、body、add_attachment_ids、"
+    "remove_attachment_ids）处理用户的口语确认、取消或修改；"
+    "引用附件 ID 只能使用上下文中给出的真实 ID，绝不编造。\n"
     "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
 )
 
@@ -266,7 +280,8 @@ class AgentEngine:
         return "、".join(read_tools), "、".join(write_tools), \
             ("插件指令：\n" + "\n".join(plugin_lines)) if plugin_lines else ""
 
-    def _system_prompt(self) -> str:
+    def _system_prompt(self, *, attachments: list[dict[str, Any]] | None = None,
+                       mail_draft: dict[str, Any] | None = None) -> str:
         workspace = self.router.workspace
         now = self.router.now_provider()
         week = None
@@ -307,19 +322,80 @@ class AgentEngine:
                   .replace("{read_tools}", read_tools)
                   .replace("{write_tools}", write_tools)
                   .replace("{plugin_lines}", plugin_lines))
-        return (system + "\n人设：" + persona + "\n"
+        extras: list[str] = []
+        if attachments:
+            lines = ["【本次上传附件】"]
+            for item in attachments:
+                ident = str(item.get("id") or "")
+                lines.append("- %s（名称：%s；路径：%s；ID：%s）" % (
+                    ident or "附件", item.get("name") or "附件",
+                    item.get("path") or "", ident or "无"))
+            lines.append("以上图片已随本次请求附带，可直接查看并按内容识别页数、题号、"
+                         "收件人/主题/正文；使用 draft_email 时本次附件会自动绑定到草稿。")
+            extras.append("\n".join(lines))
+        if mail_draft:
+            payload = {
+                "id": mail_draft.get("id") or "",
+                "to": mail_draft.get("to") or "",
+                "subject": mail_draft.get("subject") or "",
+                "body": mail_draft.get("body") or "",
+                "attachments": [
+                    {"id": item.get("id") or "", "name": item.get("name") or ""}
+                    for item in mail_draft.get("attachments") or []
+                    if isinstance(item, dict)],
+                "needs_attachment": bool(mail_draft.get("needs_attachment")),
+            }
+            extras.append(
+                "【当前待确认邮件草稿】\n"
+                + json.dumps(payload, ensure_ascii=False)
+                + "\n用户口语确认发送用 tool=\"mail_confirm\"，取消用 "
+                  "tool=\"mail_cancel\"，修改用 tool=\"mail_update\""
+                  "（args 可含 to/subject/body/add_attachment_ids/"
+                  "remove_attachment_ids）；空附件硬拦截由本地状态机执行。")
+        tail = ("\n人设：" + persona + "\n"
                 "工作区上下文（只读，不要照抄）：" +
                 json.dumps(context, ensure_ascii=False))
+        if extras:
+            tail += "\n\n" + "\n\n".join(extras)
+        return system + tail
+
+    def _complete_with_attachments(self, messages: list[dict[str, Any]],
+                                   system: str,
+                                   attachments: list[dict[str, Any]] | None
+                                   ) -> str:
+        image_paths = [str(item.get("path") or "")
+                       for item in attachments or []
+                       if os.path.splitext(str(item.get("path") or ""))[1]
+                       .lower() in IMAGE_SUFFIXES
+                       and os.path.isfile(str(item.get("path") or ""))]
+        if image_paths:
+            try:
+                sig = inspect.signature(
+                    self.router.llm.complete_messages)
+                supports = ("attachments" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()))
+            except (TypeError, ValueError):
+                supports = False
+            if supports:
+                return self.router.llm.complete_messages(
+                    messages, system=system, attachments=image_paths)
+        return self.router.llm.complete_messages(messages, system=system)
 
     # ------------------------------------------------------------ 主入口 ----
     def respond(self, text: str, *, session_id: str = "default",
-                request_id: str = "") -> dict[str, Any]:
+                request_id: str = "",
+                attachments: list[dict[str, Any]] | None = None,
+                mail_draft: dict[str, Any] | None = None) -> dict[str, Any]:
         session_id = sanitize_session_id(session_id)
         history = self.store.history(session_id)
         messages = history + [{"role": "user", "content": text}]
         try:
-            raw = self.router.llm.complete_messages(
-                messages, system=self._system_prompt())
+            raw = self._complete_with_attachments(
+                messages,
+                self._system_prompt(attachments=attachments,
+                                    mail_draft=mail_draft),
+                attachments)
         except Exception as exc:  # noqa: BLE001 - LLM 故障降级
             response = self.router._response(
                 True, text,
@@ -335,6 +411,11 @@ class AgentEngine:
             reply = str(raw or "").strip()[:MAX_REPLY_CHARS] or "我在。"
             return self._finish_chat(text, session_id, reply, request_id)
         mode = str(data.get("mode") or "").strip().lower()
+        tool, args = self._tool_spec(data)
+        if mode in ("tool", "confirm") and tool in MAIL_TOOLS:
+            return self._handle_mail_tool(
+                text, session_id, request_id, tool, args,
+                attachments=attachments, mail_draft=mail_draft)
         if mode == "tool":
             return self._handle_tool(text, session_id, data, request_id)
         if mode == "confirm":
@@ -351,6 +432,82 @@ class AgentEngine:
                                      result={"tool": "feed_widgets",
                                              "tool_ok": ok})
         return self._finish_chat(text, session_id, reply, request_id)
+
+    def _mail_response(self, text: str, session_id: str, request_id: str,
+                       tool: str, result: dict[str, Any],
+                       *, reply: str) -> dict[str, Any]:
+        draft = result.get("mail_draft") or result.get("draft")
+        payload = {
+            "mode": "mail",
+            "tool": tool,
+            "mail_ok": bool(result.get("ok")),
+            "sent": bool(result.get("sent")),
+            "blocked": bool(result.get("blocked")),
+            "code": str(result.get("code") or ""),
+            "mail_draft": draft,
+        }
+        response = self._finish_chat(
+            text, session_id, reply, request_id, mode="mail", result=payload)
+        if isinstance(draft, dict):
+            response["mail_draft"] = draft
+        return response
+
+    def _handle_mail_tool(self, text: str, session_id: str,
+                          request_id: str, tool: str,
+                          args: dict[str, Any], *,
+                          attachments: list[dict[str, Any]] | None = None,
+                          mail_draft: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+        root = self.router.workspace.root
+        hook = getattr(self.router, "mail_hook", None)
+        if hook is None:
+            hook = assistant_ops.resolve_mail_hook(root)
+            self.router.mail_hook = hook
+        if tool == "draft_email":
+            result = assistant_ops.create_mail_draft(
+                root, hook, session_id=session_id,
+                to=args.get("to") or "",
+                subject=args.get("subject") or "",
+                body=args.get("body") or "",
+                attachments=attachments or [])
+            err = result.get("error")
+            err_msg = (str(err.get("message") or "")
+                       if isinstance(err, dict) else str(err or ""))
+            reply = str(result.get("message") or err_msg or "邮件草稿生成失败。")
+            return self._mail_response(
+                text, session_id, request_id, tool, result, reply=reply)
+        if tool in ("mail_confirm", "mail_cancel"):
+            action = "confirm" if tool == "mail_confirm" else "cancel"
+            result = assistant_ops.handle_mail_draft(
+                root, hook, action, {"session": session_id})
+            reply = str(result.get("message") or result.get("reason")
+                        or ("邮件已发送。" if result.get("sent")
+                            else "邮件草稿操作已完成。"))
+            return self._mail_response(
+                text, session_id, request_id, tool, result, reply=reply)
+        payload: dict[str, Any] = {"session": session_id}
+        for field in ("to", "subject", "body"):
+            if field in args and args[field] is not None:
+                payload[field] = str(args[field])
+        for field in ("add_attachment_ids", "remove_attachment_ids"):
+            value = args.get(field)
+            if isinstance(value, (list, tuple)) and value:
+                payload[field] = [str(item) for item in value if str(item).strip()]
+        if "attachment_ids" in args and "add_attachment_ids" not in payload:
+            value = args.get("attachment_ids")
+            if isinstance(value, (list, tuple)) and value:
+                payload["add_attachment_ids"] = [
+                    str(item) for item in value if str(item).strip()]
+        result = assistant_ops.handle_mail_draft(
+            root, hook, "update", payload)
+        err = result.get("error")
+        err_msg = (str(err.get("message") or "")
+                   if isinstance(err, dict) else str(err or ""))
+        reply = str(result.get("message") or err_msg
+                    or ("已更新邮件草稿。" if result.get("ok")
+                        else "更新邮件草稿失败。"))
+        return self._mail_response(
+            text, session_id, request_id, tool, result, reply=reply)
 
     def _forced_widget_lookup(self, text: str
                               ) -> tuple[bool, str, dict[str, Any]] | None:

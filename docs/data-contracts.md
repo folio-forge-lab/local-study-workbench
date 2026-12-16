@@ -165,7 +165,8 @@
 | `layout` | str | `"courses/<course_slug>"` | 布局标识，固定值 |
 | `upstream_policy` | str | `"read_only"` | 固定 `read_only`，写入端必须遵守 |
 | `sync_dir` | str | `""` | 可选；成功编译后把最新速查表 PDF 原子复制到该目录（相对工作区根） |
-| `llm` | obj | 关闭 | 可选 LLM：`{enabled, mode:"http"\|"cli", persona, confirm_writes, history_turns, history_ttl_min, http:{...}, cli:{command[],timeout}}`；旧版 `{enabled,command[],timeout}` 自动迁移到 `cli` 模式（见 6.1.2） |
+| `llm` | obj | 关闭 | 可选 LLM：`{enabled, mode:"http"\|"cli", persona, confirm_writes, history_turns, history_ttl_min, http:{...}, cli:{command[],timeout}}`；旧版 `{enabled,command[],timeout}` 自动迁移到 `cli` 模式；`complete_messages(..., attachments=...)` 支持图片/文件多模态（HTTP 转 `image_url` data URL，CLI 追加 `--attachment <path>`）（见 6.1.2） |
+| `assistant` | obj | — | 可选：`{mail_hook}` 网页助手邮件钩子（模块名或 `.py` 路径；也可用环境变量 `STUDY_WORKBENCH_MAIL_HOOK` 或显式注入；见 6.1.4） |
 | `plugins` | obj | — | 可选：`{extra_dirs:[...]}` 工作区内附加插件目录（相对路径，越界忽略；见 7.1） |
 | `ddl` | obj | — | 可选：`{submit_webhook}` DDL 卡片外部投递钩子（只允许本机回环，见 6.1.3） |
 | `tex` | obj | — | 可选：`{xelatex}` 指定 XeLaTeX 可执行文件路径 |
@@ -1306,7 +1307,12 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 - 插件的 `api_handlers`（GET / POST）在 8766 与 8765 同路径动态注册；
   POST 插件路由与其它网关 POST 共用 Bearer Token 校验；
 - 响应 `message` 为可直接转发到 IM 的纯文本；`confirm` 在自然语言写操作
-  待确认时返回 `{id, summary, expires_at}`。
+  待确认时返回 `{id, summary, expires_at}`；
+- 请求体可带 `attachment_ids: ["att-..."]`（来自 6.1.4 上传接口）：有效附件路径
+  会传给多模态 LLM 上下文并自动追加到当前会话活跃邮件草稿；活跃草稿存在时精确
+  「确认 / 发 / 发送 / 取消」走本地快速通道（不调用 LLM）；LLM 可返回邮件工具
+  `draft_email` / `mail_confirm` / `mail_cancel` / `mail_update`，响应可携带
+  `mail_draft` 结构供前端渲染 `MailDraftCard`。
 
 #### 6.1.1 插件指令发现 `GET /api/bot/commands`
 
@@ -1466,8 +1472,11 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 
 - `http`：标准 OpenAI 兼容 `POST {base_url}/chat/completions`（云端 API、
   本地 Ollama 的 `/v1` 基址均可）；响应用 `choices[0].message.content`；
+  带图片附件时最后一条 user 消息内容转为 `[{type:"text",...},{type:"image_url",...}]`
+  且图片为 `data:<mime>;base64,...`；
 - `cli`：把完整的多轮转录经 stdin 交给命令；命令模板里含 `{prompt}`
-  时改为参数替换，不再写 stdin；本仓库不硬编码任何具体 CLI 名称；
+  时改为参数替换，不再写 stdin；带附件时为每个本地路径追加
+  `--attachment <path>`（私有 CLI 桥可转发给多模态模型）；本仓库不硬编码任何具体 CLI 名称；
 - 旧版顶层 `{enabled, command[], timeout}` 在加载时自动迁移为
   `mode="cli"` + `cli.command`/`cli.timeout`，缺失字段回填默认值；
 - `POST /api/llm/test`（8765 / 8766 同路径）接受可选
@@ -1498,6 +1507,37 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 - 请求/响应均为 JSON，附件上限 25MB（原始字节）；
 - 钩子返回 `{ok:true, message}` 时界面用 `message` 作为投递回执；
 - 投递钩子本身不写 DDL 状态，是否登记附件由外部系统自行决定。
+
+#### 6.1.4 网页助手附件与邮件草稿接口
+
+网关 8766 与网页 8765 同路径提供（均按宿主当前鉴权方式保护）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/assistant/attachments` | `multipart/form-data` 多文件上传（不限定字段名，需带 filename）；单文件 ≤15MB、总大小 ≤30MB、单次 ≤9 个；落盘 `<工作区>/state/assistant_attachments/<att-id>_<安全文件名>` 并写 `state/assistant_attachments.json` 索引；返回 `{ok, attachment_ids, attachments:[{id, name, path, size, mime, created_at, preview_url}], count}`；非 multipart 或空文件返回 400 `upload_invalid` |
+| GET | `/api/assistant/attachments/<id>/preview` | 同宿主鉴权，按索引校验路径位于附件目录内后内联返回原始字节；不存在返回 404 |
+| POST | `/api/assistant/mail_draft/<action>` | `action` ∈ `confirm` / `update` / `cancel` / `get`；JSON 会话键支持 `session` / `session_id` / `client_id`（后者映射 `web:<client_id>`，缺省 `web`），可用同名 query 参数回退 |
+
+- `update` 请求字段：`to` / `subject` / `body`、`add_attachment_ids`（别名
+  `attachment_ids`）、`remove_attachment_ids`（别名 `remove_attachments`，可传 id /
+  路径 / 文件名）；返回 `{ok, session, mail_draft, draft, message, preview}`；
+  无活跃草稿返回 `ok:false` 与 `error.code="no_draft"`；
+- `confirm` 可同时带 `to` / `subject` / `body` 更新后再校验发送；成功返回
+  `{ok:true, sent:true, code:"sent", message}` 并清空草稿；空附件硬拦截返回
+  `{ok:false, sent:false, blocked:true, code:"attachment_required", message}`
+  并保留草稿，工作台侧 `message` 为「正文提到「附件」但附件列表为空，请先添加
+  附件后再确认发送，或取消草稿。」；校验失败字段 `draft` / `mail_draft` 始终为完整
+  公开草稿（含 `attachments[].{id,name,path,preview_url}`、`attachment_count`、
+  `needs_attachment`、`warning`、`preview`、`status:"pending"`）；
+- `cancel` 返回 `{ok, cancelled, message}` 并清空当前会话草稿；`get` 返回活跃草稿或
+  `null`；
+- 邮件钩子解析顺序：显式注入 > 环境变量 `STUDY_WORKBENCH_MAIL_HOOK`（模块名或
+  `.py` 路径）> `workspace.json.assistant.mail_hook`；钩子需提供
+  `create_draft(channel, session_id, to=, subject=, body=, attachments=, workspace_root=)`、
+  `get_draft`、`update_draft(channel, session_id, patch, workspace_root=)`、
+  `confirm_draft(channel, session_id, workspace_root=)`、`cancel_draft`（可选 `get_hook`）。
+  未加载钩子时返回 `ok:false` 与 `error.code="mail_unavailable"`，不静默降级；
+- 附件索引与文件保留时间与工作区生命周期一致（测试与生产数据隔离由调用方负责）。
 
 ### 6.2 Web 控制台
 
@@ -1551,6 +1591,13 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   聊天历史按会话过滤；`pending_actions` 按 session 哈希拆分为
   `state/pending_actions/<hash>.json`（`default` 会话仍用旧路径），
   多端确认互不串线。
+- 网页 AI 助手附件：输入区支持按钮多选、拖拽上传与 `Ctrl+V` 粘贴截图，发送前在
+  输入框上方展示缩略图列表（单张移除 + 数量统计）；`POST /api/chat` 支持
+  `{message, client_id, attachment_ids}`，GET `/api/chat?client_id=` 同时返回当前会话
+  活跃 `mail_draft`；「指令缺失」时用 `请查看附件` 作为纯附件消息文本。消息流中的
+  `MailDraftCard` 展示收件人、主题、可编辑正文与已绑定附件（可增删附件、保存、确认
+  发送、取消），正文匹配 `附件|attach` 且附件列表为空时禁用「确认发送」并高亮提示；
+  后端仍执行 6.1.4 的空附件硬拦截。
 - PWA：device_bridge 插件启用时提供 `/manifest.webmanifest` 与 `/sw.js`；
   Service Worker 只缓存应用壳、`/offline-diag` 离线自诊断页与 `/assets/`、
   `/plugin-assets/` 静态资源，`/api/*` 与 `/ws/*` 永不缓存；仅在安全上下文注册。
@@ -1602,7 +1649,10 @@ HTTP API（宿主）：
 | GET | `/api/lecture?course=&stem=` | 只读笔记 Markdown |
 | GET | `/api/file?course=&root=&source=&path=` | 资料内嵌预览（PDF/图片/文本，支持 Range） |
 | GET | `/api/calendar.ics` | 按需生成并返回 RFC 5545 日历（不触发 Gist 同步） |
-| GET / POST | `/api/chat` | 隔离问答（GET 读历史，可带 `client_id`；POST `{message, client_id}`） |
+| GET / POST | `/api/chat` | 隔离问答（GET 读历史，可带 `client_id`，返回活跃 `mail_draft`；POST `{message, client_id, attachment_ids?}`） |
+| POST | `/api/assistant/attachments` | 助手附件上传（`multipart/form-data`，单文件 ≤15MB、总大小 ≤30MB、单次 ≤9 个），返回 `attachment_ids` 与附件元数据 / 预览 URL |
+| GET | `/api/assistant/attachments/<id>/preview` | 助手附件内联预览（同宿主鉴权） |
+| POST | `/api/assistant/mail_draft/<action>` | 邮件草稿 `confirm` / `update` / `cancel`（`get` 只读）：复用私有 `MailDraftManager` 钩子、空附件硬拦截与发信器 |
 | GET | `/api/bridge/ping` | device_bridge：多链路健康探测，返回 `service`、`port`、`heartbeat_sec` 与按优先级排序的 `endpoints[]`（`kind`/`label`/`url`/`priority`）；支持 CORS 与 OPTIONS 预检 |
 | POST | `/api/bridge/bind-code` | 生成 6 位通道绑定码（仅本机回环；`state/channel_bind.json` 仅存 `sha256(secret:code)`，默认 5 分钟有效） |
 | GET | `/api/bridge/web-push/key` | 返回 `state/web_push_vapid.json` 中的 VAPID 公钥（`configured` / `key`） |
@@ -2257,7 +2307,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v10`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v11`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
@@ -2278,6 +2328,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-16 | 1.27 | 网页 AI 助手附件与邮件草稿对齐：新增 `POST /api/assistant/attachments`（multipart 多图/多文件上传至 `state/assistant_attachments/`，返回 `attachment_ids`、本地路径与缩略图 `preview_url`）、`GET /api/assistant/attachments/<id>/preview`、`POST /api/assistant/mail_draft/{confirm\|update\|cancel\|get}`；`/api/chat` 与 `/api/bot/command` 支持 `attachment_ids`，附件同时传入多模态 LLM（`CliChatLLM` 追加 `--attachment`，`HttpChatLLM` 转 `image_url` data URL）与邮件草稿；Agent 新增 `draft_email` / `mail_confirm` / `mail_cancel` / `mail_update` 工具与活跃草稿快速确认/取消通道；通过 `STUDY_WORKBENCH_MAIL_HOOK` / `workspace.json.assistant.mail_hook` 复用私有 `MailDraftManager` 与空附件硬拦截（未加载钩子返回 `mail_unavailable`）；前端输入区支持多选/拖拽/粘贴缩略图列表，消息流渲染可编辑 `MailDraftCard` 并在正文提到附件但附件为空时禁用「确认发送」；应用壳缓存升级 `folioforge-shell-v11` |
 | 2026-12-16 | 1.26 | 桌面端本机自动鉴权与 401 快照降级：新增 `GET/POST /api/auth/local_bootstrap`（仅本机回环同源，校验 Host，返回当前有效 Web Token 与同源 `HttpOnly` Cookie，热读取轮换后的 `state/web_token.txt`）；前端初始化脚本在本机回环且 URL 未带 `?token` 时自动换取 Token 写入 `localStorage` 并供 BridgeRouter 携带，重连时自动刷新；`api()` 错误保留 HTTP `status` / `code`，首页 `/api/today` / `/api/affairs` / `/api/daemons/heartbeats` / `/api/v1/health` 返回 401 且 `folioforge_home_snapshot_v1` 有缓存时保留已渲染的 DDL / 心跳 / 健康快照，仅在卡片右上角显示「未鉴权 / 点击自动重连」并支持点击自动刷新 Token 重连；健康简报不再停留在「读取中…」；应用壳缓存升级 `folioforge-shell-v10` |
 | 2026-12-16 | 1.25 | 待办起止双时间：`ddls.json` 新增可选 `start_at`（与 `due` 共同构成起止区间，留空兼容仅截止时间；同时存在时校验 `start_at <= due`），`/api/today`、`/api/affairs`、搜索与 `.ics` / 日历网格完整透出；「添加待办 / 编辑待办」表单升级为开始 / 结束双时间输入组（开始日期自动带出结束日期、移动端单列大触控），日历浮层可修改起止时间；智能文本解析支持 `10:10-12:00`、`14:00~16:30`、`上午9点至11点` 等时间区间并保留单截止时间点；首页紧急 DDL 与待办列表同日显示 `MM-DD HH:MM ~ HH:MM`、跨日显示 `MM-DD HH:MM ~ MM-DD HH:MM`；`calendar_sync` 按 `[start_at, due]` 真实跨度生成 VEVENT 与周日历时段块（含跨日展开）；应用壳缓存升级 `folioforge-shell-v9` |
 | 2026-12-16 | 1.24 | 后台守护心跳看板：新增只读 `GET /api/daemons/heartbeats`（别名 `/api/v1/health/daemons`），解析外部守护脚本写入的 `state/daemon_heartbeats.json`（节点清单与名称由 `expected_daemons` / `daemons` 动态提供，按任务名后缀映射中文标签）并按 `next_expected_interval_sec × 2` 计算 `healthy / stale / error`，文件缺失 / 损坏 / 字段缺失优雅降级为空状态或占位记录；「设置」弹窗与「系统健康监控」抽屉新增紧凑「后台守护心跳」卡片，`createForegroundSync` 前台同步并行刷新该接口 |

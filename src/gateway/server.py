@@ -28,6 +28,7 @@ from ..plugins import PluginRegistry
 from ..plugins import api as plugin_api
 from ..plugins.health import collect_health, register_external_probes
 from ..plugins.loader import plugins_root
+from . import assistant as assistant_ops
 from .imports import (
     MAX_IMPORT_BYTES,
     BundleConflict,
@@ -100,13 +101,15 @@ class GatewayServer(ThreadingHTTPServer):
 
     def __init__(self, address, router_factory: Callable[[], CommandRouter],
                  token: str = "", data_dir: str | Path | None = None,
-                 plugins_dir: str | Path | None = None) -> None:
+                 plugins_dir: str | Path | None = None,
+                 mail_hook: Any = None) -> None:
         super().__init__(address, GatewayHandler)
         self.router_factory = router_factory
         self.token = token
         self.data_dir = Path(data_dir) if data_dir is not None else None
         self.plugins_dir = (Path(plugins_dir).expanduser().resolve()
                             if plugins_dir else plugins_root())
+        self.mail_hook = mail_hook
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -132,7 +135,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                        "message": "raw 处理器必须返回 body"}},
                             status=500)
             return
-        body = str(spec.get("body") or "").encode("utf-8")
+        raw_body = spec.get("body")
+        body = raw_body if isinstance(raw_body, (bytes, bytearray)) \
+            else str(raw_body or "").encode("utf-8")
         self.send_response(int(spec.get("status") or 200))
         self.send_header("Content-Type",
                          str(spec.get("content_type")
@@ -367,6 +372,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "commands": commands,
             })
             return
+        if path.startswith(assistant_ops.ASSISTANT_ATTACHMENT_PREFIX) \
+                and path.endswith("/preview"):
+            if not self._authorized():
+                self._send_json({"ok": False,
+                                 "error": {"code": "unauthorized",
+                                           "message": "Bearer Token 校验失败"}},
+                                status=401)
+                return
+            data_dir = getattr(self.server, "data_dir", None)
+            ident = path[len(assistant_ops.ASSISTANT_ATTACHMENT_PREFIX):
+                         -len("/preview")].strip("/")
+            target = (assistant_ops.attachment_file(data_dir, ident)
+                      if data_dir is not None else None)
+            if target is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "attachment_missing",
+                                           "message": "附件不存在"}},
+                                status=404)
+                return
+            meta = assistant_ops.get_attachment(data_dir, ident) or {}
+            self._send_raw({
+                "status": 200,
+                "content_type": meta.get("mime")
+                or "application/octet-stream",
+                "headers": {
+                    "Content-Disposition":
+                        "inline; filename*=UTF-8''"
+                        + assistant_ops.quote(meta.get("name") or ident)},
+                "body": target.read_bytes(),
+            })
+            return
         data_dir = getattr(self.server, "data_dir", None)
         if data_dir is not None:
             registry = PluginRegistry(
@@ -401,12 +437,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlsplit(self.path)
         path = parsed.path
+        assistant_upload = path == assistant_ops.ASSISTANT_ATTACHMENTS_PATH
+        assistant_mail = path.startswith(
+            assistant_ops.ASSISTANT_MAIL_DRAFT_PREFIX)
         fixed = (COMMAND_PATH, IMPORT_PATH, STUDIO_PATH, INSTALL_PATH,
                  UNINSTALL_PATH, SETUP_COMPLETE_PATH, HEALTH_REPORT_PATH,
                  LLM_TEST_PATH, LLM_CONFIG_PATH, FIX_FIREWALL_PATH)
         data_dir = getattr(self.server, "data_dir", None)
         plugin_route = None
-        if path not in fixed:
+        if path not in fixed and not assistant_upload and not assistant_mail:
             if data_dir is not None:
                 registry = PluginRegistry(
                     data_dir, plugins_dir=self.server.plugins_dir)
@@ -427,7 +466,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Content-Length 无效"},
                             status=400)
             return
-        if path == IMPORT_PATH or plugin_route is not None:
+        if assistant_upload:
+            limit = assistant_ops.MAX_UPLOAD_TOTAL_BYTES + 1024 * 1024
+        elif path == IMPORT_PATH or plugin_route is not None:
             limit = MAX_IMPORT_BYTES
         else:
             limit = MAX_BODY_BYTES
@@ -436,6 +477,31 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             status=400)
             return
         raw = self.rfile.read(size)
+        if assistant_upload:
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "upload_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            try:
+                result = assistant_ops.save_upload_payload(
+                    data_dir, self.headers.get("Content-Type") or "", raw)
+            except assistant_ops.AssistantError as exc:
+                self._send_json({"ok": False,
+                                 "error": {"code": "upload_invalid",
+                                           "message": str(exc)}},
+                                status=400)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"ok": False,
+                                 "error": {"code": "upload_failed",
+                                           "message":
+                                               f"{type(exc).__name__}: {exc}"}},
+                                status=500)
+                return
+            self._send_json(result)
+            return
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -445,6 +511,27 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             self._send_json({"ok": False, "error": "请求体必须是 JSON 对象"},
                             status=400)
+            return
+        if assistant_mail:
+            if data_dir is None:
+                self._send_json({"ok": False,
+                                 "error": {"code": "mail_unavailable",
+                                           "message": "网关未绑定工作区目录"}},
+                                status=503)
+                return
+            action = path[len(assistant_ops.ASSISTANT_MAIL_DRAFT_PREFIX):] \
+                .strip("/")
+            try:
+                result = assistant_ops.handle_mail_draft(
+                    data_dir, getattr(self.server, "mail_hook", None),
+                    action, payload, query=parse_qs(parsed.query or ""))
+            except Exception as exc:  # noqa: BLE001
+                result = {"ok": False,
+                          "error": {"code": "mail_failed",
+                                    "message":
+                                        f"{type(exc).__name__}: {exc}"},
+                          "message": str(exc)[:200]}
+            self._send_json(result)
             return
         if plugin_route is not None:
             try:
@@ -612,24 +699,31 @@ def create_server(data_dir: str | Path, *, host: str = "localhost",
                   port: int = 8766, token: str | None = None,
                   now_provider=None, llm=None,
                   router: CommandRouter | None = None,
-                  plugins_dir: str | Path | None = None) -> GatewayServer:
+                  plugins_dir: str | Path | None = None,
+                  mail_hook: Any = None) -> GatewayServer:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
     plugin_root = (Path(plugins_dir).expanduser().resolve()
                    if plugins_dir else plugins_root())
+    resolved_hook = assistant_ops.resolve_mail_hook(workspace.root, mail_hook)
     PluginRegistry(workspace.root, plugins_dir=plugin_root).bootstrap()
     if router is not None:
+        if getattr(router, "mail_hook", None) is None:
+            router.mail_hook = resolved_hook
         factory = lambda: router  # noqa: E731
     else:
         factory = lambda: CommandRouter(  # noqa: E731
-            Workspace.open(data_dir), llm=llm, now_provider=now_provider)
+            Workspace.open(data_dir), llm=llm, now_provider=now_provider,
+            mail_hook=resolved_hook)
     return GatewayServer((host, int(port)), factory, token=effective_token,
-                         data_dir=data_dir, plugins_dir=plugin_root)
+                         data_dir=data_dir, plugins_dir=plugin_root,
+                         mail_hook=resolved_hook)
 
 
 def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
           token: str | None = None,
-          plugins_dir: str | Path | None = None) -> int:
+          plugins_dir: str | Path | None = None,
+          mail_hook: Any = None) -> int:
     workspace = Workspace.open(data_dir)
     effective_token = resolve_token(workspace, token)
     if not effective_token and not is_local_host(host):
@@ -638,7 +732,7 @@ def serve(data_dir: str | Path, *, host: str = "localhost", port: int = 8766,
         return 2
     server = create_server(data_dir, host=host, port=port,
                            token=effective_token or None,
-                           plugins_dir=plugins_dir)
+                           plugins_dir=plugins_dir, mail_hook=mail_hook)
     atomic_write_json(Path(data_dir) / "state" / "gateway_heartbeat.json", {
         "schema_version": "1.0",
         "service": "folioforge-gateway",

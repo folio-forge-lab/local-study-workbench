@@ -48,7 +48,7 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v10"
+_CACHE_VERSION = "folioforge-shell-v11"
 ENDPOINT_KINDS = ("lan", "mesh", "tunnel_named", "tunnel_quick")
 ENDPOINT_LABELS = {
     "lan": "局域网直连",

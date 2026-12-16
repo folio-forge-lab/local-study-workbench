@@ -22,7 +22,9 @@ http 走标准 ``POST {base_url}/chat/completions``（云端 API 或本地 Ollam
 """
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import shlex
 import socket
 import subprocess
@@ -74,7 +76,8 @@ class LLMClient(Protocol):
     def complete(self, prompt: str, *, system: str = "") -> str: ...
 
     def complete_messages(self, messages: list[dict[str, Any]], *,
-                          system: str = "") -> str: ...
+                          system: str = "",
+                          attachments: list[str] | None = None) -> str: ...
 
 
 def _bool(value: Any, default: bool) -> bool:
@@ -259,8 +262,25 @@ class HttpChatLLM:
                          else base_url + "/chat/completions")
 
     def _payload(self, messages: list[dict[str, Any]],
-                 system: str = "") -> dict[str, Any]:
-        rows: list[dict[str, str]] = []
+                 system: str = "",
+                 attachments: list[str] | None = None) -> dict[str, Any]:
+        image_items = []
+        for raw in attachments or []:
+            path = Path(str(raw or ""))
+            if not path.is_file():
+                continue
+            mime = mimetypes.guess_type(path.name)[0] or ""
+            if not mime.startswith("image/"):
+                continue
+            try:
+                encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+            except OSError:
+                continue
+            image_items.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{encoded}"},
+            })
+        rows: list[dict[str, Any]] = []
         if system:
             rows.append({"role": "system", "content": system})
         for item in messages[-MAX_MESSAGES:]:
@@ -268,6 +288,13 @@ class HttpChatLLM:
             content = str(item.get("content") or "")
             if role in ("system", "user", "assistant") and content:
                 rows.append({"role": role, "content": content})
+        if image_items:
+            for row in reversed(rows):
+                if row.get("role") == "user":
+                    row["content"] = [{"type": "text",
+                                       "text": str(row.get("content") or "")}]
+                    row["content"].extend(image_items)
+                    break
         if self.model:
             body: dict[str, Any] = {"model": self.model, "messages": rows}
         else:
@@ -276,8 +303,9 @@ class HttpChatLLM:
         return body
 
     def complete_messages(self, messages: list[dict[str, Any]], *,
-                          system: str = "") -> str:
-        body = json.dumps(self._payload(messages, system),
+                          system: str = "",
+                          attachments: list[str] | None = None) -> str:
+        body = json.dumps(self._payload(messages, system, attachments),
                           ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         headers.update(self.headers)
@@ -338,7 +366,8 @@ class CliChatLLM:
         self.timeout = float(cli.get("timeout") or DEFAULT_TIMEOUT)
 
     def complete_messages(self, messages: list[dict[str, Any]], *,
-                          system: str = "") -> str:
+                          system: str = "",
+                          attachments: list[str] | None = None) -> str:
         lines: list[str] = []
         if system:
             lines.append(system)
@@ -357,6 +386,10 @@ class CliChatLLM:
         use_placeholder = any("{prompt}" in token for token in self.command)
         argv = [token.replace("{prompt}", prompt) for token in self.command] \
             if use_placeholder else list(self.command)
+        for path in attachments or []:
+            text = str(path or "").strip()
+            if text:
+                argv += ["--attachment", text]
         try:
             completed = subprocess.run(
                 argv,
