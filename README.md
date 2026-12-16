@@ -299,6 +299,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新、`GET /api/study/weakness_summary` 考前速查卡片刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
+| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（概览 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）0ms 渲染后经 `Promise.all` 并行刷新；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -432,7 +433,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    475 项离线单元测试（localhost / mock）
+├─ tests/                    478 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -714,11 +715,15 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
 - **iOS PWA 前台唤醒瞬时同步**：全局生命周期监听 `document` 的 `visibilitychange`
   （仅 `visibilityState === 'visible'`）与 `window` 的 `online`，通过 4 秒前缘防抖
   （`FOREGROUND_SYNC_DEBOUNCE_MS = 4000`）保证首次唤醒 / 恢复联网立即执行，4 秒窗口内
-  的连续切屏 / 切网只合并为一次尾随同步。触发时并行执行轻量健康探针 `GET /api/health`
-  与 `GET /api/info_feed?summary=1`（刷新桌面 / 移动端未读角标与最新未读缓存，若「资讯」
-  标签正在显示则同步重载列表），并调用 `GET /api/daemons/heartbeats` 刷新「后台守护心跳」
-  卡片、调用 `GET /api/study/weakness_summary` 刷新首页「考前速查 / 薄弱点」卡片；同时让
-  `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
+  的连续切屏 / 切网只合并为一次尾随同步。切回前台 / 冷启动时先用 localStorage 快照
+  0ms 渲染首屏（今日概览、紧急 DDL、资讯未读角标、守护心跳、考前速查），再由
+  `Promise.all` 并行执行轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1`
+  未读摘要、`GET /api/daemons/heartbeats` 与 `GET /api/study/weakness_summary` 静默刷新；
+  同时让 `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。公网 HTTPS 域名加载时
+  `BridgeRouter` 直接锁定 `window.location.origin` 为唯一首选链路并立即激活，完全跳过
+  内网与 `100.64.0.0/10` 前置探测；仅当 origin 自身请求发生网络级失败时才对备用链路
+  并行竞速（单链路超时 1200ms）；HTTP 401/403（未配对 / 鉴权）与 429（限流）作为可达
+  HTTP 响应与网络链路故障彻底隔离，不进入熔断计数也不触发备用链路切换。
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
   浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
   待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与

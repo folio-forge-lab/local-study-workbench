@@ -15,6 +15,7 @@
   var BASE_BACKOFF_MS = 5000;
   var MAX_BACKOFF_MS = 60000;
   var PROBE_TIMEOUT_MS = 3500;
+  var FALLBACK_PROBE_TIMEOUT_MS = 1200;
   var REQUEST_TIMEOUT_MS = 15000;
   var HEARTBEAT_TIMEOUT_MS = 22000;
   var FOREGROUND_SYNC_DEBOUNCE_MS = 4000;
@@ -44,6 +45,48 @@
     var url = String(value || "").trim();
     while (url.charAt(url.length - 1) === "/") url = url.slice(0, -1);
     return url;
+  }
+
+  function isPrivateHost(host) {
+    var value = String(host || "").trim().toLowerCase();
+    if (value.charAt(0) === "[" && value.charAt(value.length - 1) === "]") {
+      value = value.slice(1, -1);
+    }
+    if (!value) return true;
+    if (value === "localhost" || value === "::1" || value === "::" ||
+        value === "0:0:0:0:0:0:0:1") return true;
+    if (value.endsWith(".local") || value.endsWith(".lan") ||
+        value.endsWith(".internal") || value.endsWith(".home.arpa")) return true;
+    if (value.indexOf(":") >= 0) {
+      return value.indexOf("fc") === 0 || value.indexOf("fd") === 0 ||
+        value.indexOf("fe80") === 0 || value.indexOf("ff") === 0;
+    }
+    var match = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (match) {
+      var a = Number(match[1]);
+      var b = Number(match[2]);
+      if (a === 10 || a === 127 || a === 0) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      return false;
+    }
+    return value.indexOf(".") === -1;
+  }
+
+  function isPublicHttpsOrigin(value) {
+    var url = String(value || "").trim();
+    if (!url) return false;
+    try {
+      var parsed = new URL(url);
+      if (parsed.protocol !== "https:") return false;
+      return !isPrivateHost(parsed.hostname);
+    } catch (err) {
+      var match = url.match(/^https:\/\/([^\/:?#]+)/i);
+      if (!match) return false;
+      return !isPrivateHost(match[1]);
+    }
   }
 
   function normalizeEndpoints(list) {
@@ -113,10 +156,18 @@
     var state = this._state(url);
     var now = this.now();
     var status = Number(info.status || 0);
-    if (status === 429 || info.kind === "rate_limit") {
-      state.reason = "429";
-      state.openUntil = now + this.rateLimitCooldownMs;
-      return { openUntil: state.openUntil, reason: "429", backoffMs: this.rateLimitCooldownMs };
+    // 401/403（未配对/鉴权）与 429（限流）是链路可达时的 HTTP 响应，
+    // 与网络链路故障彻底隔离，不进入熔断计数也不延长冷却。
+    if (status === 401 || status === 403 || status === 429 ||
+        info.kind === "rate_limit" || info.kind === "auth" ||
+        info.auth || info.rateLimited) {
+      return {
+        ignored: true,
+        openUntil: state.openUntil,
+        reason: status ? String(status) : (info.kind || "http"),
+        backoffMs: 0,
+        failures: state.failures
+      };
     }
     state.failures += 1;
     state.reason = info.kind || (status ? ("http_" + status) : "timeout");
@@ -274,6 +325,33 @@
             return { endpoint: endpoint, result: result };
           });
         });
+    });
+    return anyPromise(attempts).then(function (winner) {
+      settled = true;
+      return winner;
+    }, function (error) {
+      settled = true;
+      var offline = new OfflineError("全部链路探测失败");
+      offline.errors = error && error.errors ? error.errors : [error];
+      throw offline;
+    });
+  }
+
+  function parallelRace(endpoints, probe, options) {
+    options = options || {};
+    var list = normalizeEndpoints(endpoints);
+    if (!list.length) return Promise.reject(new OfflineError("没有可用链路"));
+    var settled = false;
+    var attempts = list.map(function (endpoint, index) {
+      return Promise.resolve().then(function () {
+        if (settled) throw new Error("race settled");
+        return Promise.resolve(probe(endpoint, index)).then(function (result) {
+          if (result === undefined || result === null || result === false) {
+            throw new Error("unhealthy");
+          }
+          return { endpoint: endpoint, result: result };
+        });
+      });
     });
     return anyPromise(attempts).then(function (winner) {
       settled = true;
@@ -525,6 +603,8 @@
     this.store = options.store || null;
     this.outbox = options.outbox || new Outbox(this.store || createMemoryStore(), { now: this.now });
     this.endpoints = [];
+    this._backupEndpoints = [];
+    this.publicOriginLock = false;
     this.activeUrl = normalizeUrl(options.activeUrl || "");
     this._racePromise = null;
     this._replaying = false;
@@ -544,6 +624,17 @@
     } catch (err) { stored = null; }
     var rows = Array.isArray(stored) ? stored : (stored && Array.isArray(stored.endpoints) ? stored.endpoints : []);
     var list = normalizeEndpoints(rows);
+    this.publicOriginLock = isPublicHttpsOrigin(this.origin);
+    if (this.publicOriginLock && this.origin) {
+      // 公网 HTTPS 域名直锁：只在内存中把当前 origin 设为唯一首选链路并立即激活，
+      // 已保存/服务端下发的内网地址仅留作网络级失败后的备用链路，不参与前置探测。
+      var lockedOrigin = this.origin;
+      this._backupEndpoints = list.filter(function (ep) { return ep.url !== lockedOrigin; });
+      this.endpoints = [{ kind: "current", url: lockedOrigin, priority: 0, label: KIND_LABELS.current }];
+      this.activeUrl = lockedOrigin;
+      return;
+    }
+    this._backupEndpoints = [];
     if (!list.length && this.origin) {
       list = [{ kind: "current", url: this.origin, priority: 0, label: KIND_LABELS.current }];
     }
@@ -611,6 +702,13 @@
     options = options || {};
     var normalized = normalizeEndpoints(list);
     if (!normalized.length) return this.endpoints;
+    if (this.publicOriginLock && this.origin) {
+      var lockedOrigin = this.origin;
+      this._backupEndpoints = normalized.filter(function (ep) { return ep.url !== lockedOrigin; });
+      this.endpoints = [{ kind: "current", url: lockedOrigin, priority: 0, label: KIND_LABELS.current }];
+      this.activeUrl = lockedOrigin;
+      return this.endpoints;
+    }
     this.endpoints = normalized;
     if (options.persist !== false) {
       this._persistEndpoints();
@@ -620,6 +718,15 @@
   };
 
   BridgeRouter.prototype.refreshEndpointsFromServer = function (list) {
+    if (this.publicOriginLock && this.origin) {
+      var lockedOrigin = this.origin;
+      var incoming = normalizeEndpoints(list).filter(function (ep) { return ep.url !== lockedOrigin; });
+      var changed = JSON.stringify(incoming.map(function (ep) { return [ep.kind, ep.url]; })) !==
+        JSON.stringify(this._backupEndpoints.map(function (ep) { return [ep.kind, ep.url]; }));
+      if (changed) this._backupEndpoints = incoming;
+      this.endpoints = [{ kind: "current", url: lockedOrigin, priority: 0, label: KIND_LABELS.current }];
+      return changed;
+    }
     var merged = normalizeEndpoints(list);
     var seen = {};
     merged.forEach(function (ep) { seen[ep.url] = true; });
@@ -689,8 +796,9 @@
     });
   };
 
-  BridgeRouter.prototype._probeEndpoint = function (ep) {
+  BridgeRouter.prototype._probeEndpoint = function (ep, timeoutOverride) {
     var self = this;
+    var probeTimeoutMs = Number(timeoutOverride) > 0 ? Number(timeoutOverride) : this.probeTimeoutMs;
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var request;
     try {
@@ -707,7 +815,7 @@
     if (ctrl) {
       var timerId = this.timers.setTimeout(function () {
         try { ctrl.abort(); } catch (err) { /* ignore */ }
-      }, this.probeTimeoutMs);
+      }, probeTimeoutMs);
       request = request.then(function (res) {
         self.timers.clearTimeout(timerId);
         return res;
@@ -716,19 +824,12 @@
         throw err;
       });
     }
-    return this._withTimeout(request, this.probeTimeoutMs, "probe timeout").then(function (res) {
-      if (res.status === 429) {
-        self.breaker.recordFailure(ep.url, { status: 429, kind: "rate_limit" });
-        var limited = new Error("HTTP 429");
-        limited.status = 429;
-        limited.rateLimited = true;
-        throw limited;
-      }
+    return this._withTimeout(request, probeTimeoutMs, "probe timeout").then(function (res) {
       if (res.status === 401 || res.status === 403) {
-        var denied = new Error("unauthorized");
-        denied.status = res.status;
-        denied.auth = true;
-        throw denied;
+        return { ok: false, status: res.status, auth: true, reachable: true };
+      }
+      if (res.status === 429) {
+        return { ok: false, status: 429, rateLimited: true, reachable: true };
       }
       if (res.status === 404) {
         self.breaker.recordSuccess(ep.url);
@@ -757,16 +858,81 @@
     }).catch(function (err) {
       if (err && err.timeout) {
         self.breaker.recordFailure(ep.url, { kind: "timeout" });
-      } else if (err && !err.auth && !err.status && !err.recorded) {
+      } else if (err && !err.auth && !err.status && !err.recorded &&
+                 !err.reachable) {
         self.breaker.recordFailure(ep.url, { kind: "network" });
       }
       throw err;
     });
   };
 
+  BridgeRouter.prototype._isNetworkFailure = function (err) {
+    if (!err) return false;
+    if (err.network || err.timeout) return true;
+    return !err.status && !err.auth && !err.rateLimited && !err.reachable &&
+      !err.recorded;
+  };
+
+  BridgeRouter.prototype._raceBackups = function () {
+    var self = this;
+    var origin = this.origin;
+    var backups = normalizeEndpoints(this._backupEndpoints || []).filter(function (ep) {
+      return ep.url !== origin && self.breaker.canAttempt(ep.url);
+    });
+    if (!backups.length) {
+      return Promise.reject(new OfflineError("公网链路不可达且没有可用备用链路"));
+    }
+    return parallelRace(backups, function (ep) {
+      return self._probeEndpoint(ep, FALLBACK_PROBE_TIMEOUT_MS);
+    }, {}).then(function (winner) {
+      self.activeUrl = winner.endpoint.url;
+      return winner.endpoint;
+    });
+  };
+
+  BridgeRouter.prototype._racePublicOrigin = function () {
+    var self = this;
+    var origin = this.origin;
+    var originEp = {
+      kind: "current", url: origin, priority: 0, label: KIND_LABELS.current
+    };
+    var run;
+    if (!origin) {
+      run = Promise.reject(new OfflineError("缺少当前公网地址"));
+    } else if (!this.breaker.canAttempt(origin)) {
+      run = this._raceBackups();
+    } else {
+      run = Promise.resolve().then(function () {
+        return self._probeEndpoint(originEp, FALLBACK_PROBE_TIMEOUT_MS);
+      }).then(function () {
+        self.activeUrl = origin;
+        return originEp;
+      }, function (err) {
+        if (self._isNetworkFailure(err)) {
+          return self._raceBackups().then(function (backup) {
+            return backup;
+          }, function () {
+            var offline = new OfflineError("公网链路与备用链路均不可达");
+            offline.cause = err;
+            throw offline;
+          });
+        }
+        throw err;
+      });
+    }
+    return run;
+  };
+
   BridgeRouter.prototype.race = function () {
     var self = this;
     if (this._racePromise) return this._racePromise;
+    if (this.publicOriginLock) {
+      var publicRun = this._racePublicOrigin().then(function (winner) {
+        return winner;
+      });
+      this._racePromise = publicRun.finally(function () { self._racePromise = null; });
+      return this._racePromise;
+    }
     var candidates = this._candidates().filter(function (ep) {
       return self.breaker.canAttempt(ep.url);
     });
@@ -870,12 +1036,9 @@
       if (!ep || tried[ep.url]) return nextAttempt();
       tried[ep.url] = true;
       return self._rawFetch(ep.url + path, init, timeoutMs).then(function (res) {
-        if (res.status === 429) {
-          self.breaker.recordFailure(ep.url, { status: 429, kind: "rate_limit" });
-          lastError = new OfflineError("链路触发 429 限流");
-          lastError.status = 429;
-          if (self.activeUrl === ep.url) self.activeUrl = "";
-          return nextAttempt();
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          // 未配对 / 鉴权失效 / 限流是链路可达时的业务响应：不计熔断、不切换链路。
+          return res;
         }
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           self.breaker.recordFailure(ep.url, { status: res.status, kind: "upstream" });
@@ -884,7 +1047,6 @@
           if (self.activeUrl === ep.url) self.activeUrl = "";
           return nextAttempt();
         }
-        if (res.status === 401 || res.status === 403) return res;
         self.breaker.recordSuccess(ep.url);
         self.activeUrl = ep.url;
         return res;
@@ -1005,6 +1167,7 @@
     BASE_BACKOFF_MS: BASE_BACKOFF_MS,
     MAX_BACKOFF_MS: MAX_BACKOFF_MS,
     HEARTBEAT_TIMEOUT_MS: HEARTBEAT_TIMEOUT_MS,
+    FALLBACK_PROBE_TIMEOUT_MS: FALLBACK_PROBE_TIMEOUT_MS,
     FOREGROUND_SYNC_DEBOUNCE_MS: FOREGROUND_SYNC_DEBOUNCE_MS,
     STORAGE_ENDPOINTS_KEY: STORAGE_ENDPOINTS_KEY,
     KIND_LABELS: KIND_LABELS,
@@ -1013,6 +1176,9 @@
     LeadingDebouncer: LeadingDebouncer,
     createForegroundSync: createForegroundSync,
     staggeredRace: staggeredRace,
+    parallelRace: parallelRace,
+    isPrivateHost: isPrivateHost,
+    isPublicHttpsOrigin: isPublicHttpsOrigin,
     normalizeEndpoints: normalizeEndpoints,
     createMemoryStore: createMemoryStore,
     createIndexedDbStore: createIndexedDbStore,

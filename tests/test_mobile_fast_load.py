@@ -1,0 +1,230 @@
+# -*- coding: utf-8 -*-
+"""移动端首屏/切前台：公网直锁、SWR 快照秒开、并行刷新与薄弱点空态去重。"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parent
+sys.path.insert(0, str(TESTS_DIR))
+sys.path.insert(0, str(ROOT))
+
+from src.web.page import PAGE  # noqa: E402
+
+NODE = shutil.which("node")
+
+
+class FastLoadWiringTests(unittest.TestCase):
+    def _slice(self, start_marker: str, end_marker: str) -> str:
+        start = PAGE.index(start_marker)
+        end = PAGE.index(end_marker, start)
+        return PAGE[start:end]
+
+    def test_cache_and_refresh_wiring_in_page(self) -> None:
+        for marker in (
+                "folioforge_home_snapshot_v1", "readHomeSnapshot",
+                "writeHomeSnapshot", "hydrateHomeFromCache",
+                "refreshHomeFastData", "Promise.all", "home_snapshot"):
+            self.assertIn(marker, PAGE)
+        load_today = self._slice("async function loadToday(){",
+                                 "/* ---------- 空间与资料 ---------- */")
+        self.assertLess(load_today.index("hydrateHomeFromCache()"),
+                        load_today.index("await Promise.all"),
+                        "loadToday must render cached snapshot before awaiting network")
+        self.assertIn("writeHomeSnapshot({overview: overview, affairs: affairs})",
+                      load_today)
+        fast = self._slice("async function refreshHomeFastData(",
+                           "function renderHealthStrip(data){")
+        for endpoint in ("checkService()", "refreshInfoFeedUnread(reason)",
+                         "loadDaemonHeartbeats()", "loadWeaknessSummary()"):
+            self.assertIn(endpoint, fast)
+        self.assertIn("Promise.all(tasks)", fast)
+        foreground = self._slice("function runForegroundInstantSync(",
+                                 "function installForegroundInstantSync(")
+        self.assertIn("hydrateHomeFromCache()", foreground)
+        self.assertIn("Promise.all(tasks)", foreground)
+        for marker in ("/api/health", "/api/info_feed?summary=1",
+                       "/api/daemons/heartbeats", "/api/study/weakness_summary"):
+            self.assertIn(marker, PAGE)
+        cold = self._slice('document.addEventListener("DOMContentLoaded"',
+                           '$("#plugin-center").onclick')
+        self.assertIn("hydrateHomeFromCache()", cold)
+        self.assertIn('refreshHomeFastData("cold_start")', cold)
+        self.assertIn("Promise.allSettled([fastRefresh, loadHealth()])", cold)
+        # 前台/联网事件同步触发缓存渲染
+        install = self._slice("function installForegroundInstantSync(",
+                              "async function checkService(){")
+        self.assertIn("hydrateHomeFromCache()", install)
+        daemon = self._slice("async function loadDaemonHeartbeats(){",
+                             "document.addEventListener(\"click\"")
+        self.assertIn("writeHomeSnapshot({daemons: DAEMON_HEARTBEATS})", daemon)
+        weakness = self._slice("async function loadWeaknessSummary(){",
+                               "const HOME_SNAPSHOT_KEY")
+        self.assertIn("writeHomeSnapshot({weakness: WEAKNESS_SUMMARY})", weakness)
+
+    def test_weakness_empty_state_not_duplicated(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('let WEAKNESS_SUMMARY = null;');
+const end = src.indexOf('const HOME_SNAPSHOT_KEY =', start);
+if (start < 0 || end < 0) throw new Error('weakness block missing');
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtWhen = v => String(v || '').replace('T', ' ').slice(0, 16);
+const badge = (cls, text) => `<span class="badge ${cls}">${esc(text)}</span>`;
+const elements = {
+  '#weakness-body': {style: {}, innerHTML: '', textContent: '',
+    querySelectorAll: () => []},
+  '#weakness-sub': {textContent: ''},
+  '#weakness-toggle': {textContent: '', attrs: {}, setAttribute(k, v){this.attrs[k] = v;}}
+};
+const $ = sel => elements[sel] || null;
+function writeHomeSnapshot(){}
+const api = async () => ({ok: true, available: false, source: 'empty',
+  message: '暂无模考或错题薄弱点数据', subjects: [],
+  summary: {subjects: 0, weak_points: 0}});
+eval(src.slice(start, end));
+(async () => {
+  await loadWeaknessSummary();
+  renderWeaknessCard();
+  const body = elements['#weakness-body'].innerHTML;
+  const sub = elements['#weakness-sub'].textContent;
+  const phrase = '暂无模考或错题薄弱点数据';
+  const count = (body + sub).split(phrase).length - 1;
+  process.stdout.write(JSON.stringify({
+    body, sub, count, toggle: elements['#weakness-toggle'].attrs['aria-expanded']
+  }));
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8")
+            harness_path = Path(tmp) / "check_weakness.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run(
+                [NODE, str(harness_path), str(js_path)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json.loads(cp.stdout)
+        self.assertEqual(result["count"], 1, result)
+        self.assertIn("暂无模考或错题薄弱点数据", result["body"])
+        self.assertNotIn("暂无模考或错题薄弱点数据", result["sub"])
+        self.assertEqual(result["toggle"], "true")
+
+    def test_swr_cache_hydrates_sync_and_refresh_parallel(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('const HOME_SNAPSHOT_KEY =');
+const end = src.indexOf('function renderHealthStrip(data){', start);
+if (start < 0 || end < 0) throw new Error('cache block missing');
+let LAST_OVERVIEW = null;
+let LAST_AFFAIRS = null;
+let HEALTH = null;
+let DAEMON_HEARTBEATS = null;
+let WEAKNESS_SUMMARY = null;
+const rendered = [];
+const renderOnboarding = () => rendered.push('onboarding');
+const renderOverviewKpis = () => rendered.push('kpis');
+const renderSprintCard = () => rendered.push('sprint');
+const renderExamCard = () => rendered.push('exam');
+const renderTodayDdls = () => rendered.push('ddls');
+const renderDaemonHeartbeatCards = () => rendered.push('heartbeats');
+const renderWeaknessCard = () => rendered.push('weakness');
+const renderHealthBrief = () => rendered.push('health');
+const setTabBadge = (id, count) => rendered.push('badge:' + id + ':' + count);
+const events = [];
+const document = { dispatchEvent: ev => events.push(ev) };
+const CustomEvent = function(name, init){ this.type = name; this.detail = init && init.detail; };
+const localStorage = {
+  _data: {
+    folioforge_home_snapshot_v1: JSON.stringify({
+      overview: {spaces: [{name: '示例空间'}], totals: {}},
+      affairs: {pending_ddls: [{title: '示例待办', due: '2026-12-17 10:00'}]},
+      info_feed: {counts: {unread: 4}, unread_items: []},
+      daemons: {available: true, daemons: []},
+      weakness: {available: false, subjects: [], message: '暂无模考或错题薄弱点数据'},
+      health: {status: 'healthy', healthy: 2, total: 2}
+    })
+  },
+  getItem(k){ return Object.prototype.hasOwnProperty.call(this._data, k) ? this._data[k] : null; },
+  setItem(k, v){ this._data[k] = String(v); }
+};
+let checkCalls = 0;
+const checkService = () => { checkCalls += 1; return Promise.resolve({ok: true}); };
+const infoCalls = [];
+const refreshInfoFeedUnread = (reason) => { infoCalls.push(reason); return Promise.resolve({}); };
+const daemonCalls = [];
+const loadDaemonHeartbeats = () => { daemonCalls.push(1); return Promise.resolve({}); };
+const weakCalls = [];
+const loadWeaknessSummary = () => { weakCalls.push(1); return Promise.resolve({}); };
+eval(src.slice(start, end));
+const hydrated = hydrateHomeFromCache();
+const before = rendered.slice();
+const snapshotBefore = {
+  overview: LAST_OVERVIEW && LAST_OVERVIEW.spaces && LAST_OVERVIEW.spaces[0].name,
+  affairs: LAST_AFFAIRS && LAST_AFFAIRS.pending_ddls.length,
+  daemon: DAEMON_HEARTBEATS && DAEMON_HEARTBEATS.available,
+  weakness: WEAKNESS_SUMMARY && WEAKNESS_SUMMARY.available,
+  health: HEALTH && HEALTH.status,
+  events: events.map(ev => ev.type + ':' + (ev.detail && ev.detail.reason)),
+  callsDuringHydrate: checkCalls + infoCalls.length + daemonCalls.length + weakCalls.length
+};
+writeHomeSnapshot({weakness: {available: true, subjects: []}});
+const saved = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']);
+(async () => {
+  await refreshHomeFastData('probe');
+  process.stdout.write(JSON.stringify({
+    hydrated, before, snapshotBefore, savedWeakness: saved.weakness.available,
+    savedOverview: Boolean(saved.overview),
+    checkCalls, infoCalls, daemonCalls: daemonCalls.length, weakCalls: weakCalls.length
+  }));
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8")
+            harness_path = Path(tmp) / "check_swr.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run(
+                [NODE, str(harness_path), str(js_path)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json.loads(cp.stdout)
+        self.assertTrue(result["hydrated"])
+        self.assertEqual(result["snapshotBefore"]["callsDuringHydrate"], 0,
+                         "cache hydration must render synchronously before any network call")
+        self.assertEqual(result["snapshotBefore"]["overview"], "示例空间")
+        self.assertEqual(result["snapshotBefore"]["affairs"], 1)
+        self.assertTrue(result["snapshotBefore"]["daemon"])
+        self.assertFalse(result["snapshotBefore"]["weakness"])
+        self.assertEqual(result["snapshotBefore"]["health"], "healthy")
+        self.assertEqual(result["snapshotBefore"]["events"],
+                         ["folioforge:info-feed-refresh:cache"])
+        for item in ("onboarding", "kpis", "sprint", "exam", "ddls",
+                     "heartbeats", "weakness", "health",
+                     "badge:info_feed:4"):
+            self.assertIn(item, result["before"])
+        self.assertTrue(result["savedWeakness"])
+        self.assertTrue(result["savedOverview"])
+        self.assertEqual(result["checkCalls"], 1)
+        self.assertEqual(result["infoCalls"], ["probe"])
+        self.assertEqual(result["daemonCalls"], 1)
+        self.assertEqual(result["weakCalls"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

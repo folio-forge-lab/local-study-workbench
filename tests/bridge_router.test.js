@@ -127,13 +127,18 @@ async function testCircuitBreakerCooldownAndBackoff() {
   let now = 1000;
   const breaker = new core.CircuitBreaker({ now: () => now });
   const url = "http://a.test";
-  breaker.recordFailure(url, { status: 429, kind: "rate_limit" });
-  assert.strictEqual(breaker.canAttempt(url), false);
-  now += 119999;
-  assert.strictEqual(breaker.canAttempt(url), false, "429 cooldown lasts 120 seconds");
-  assert.strictEqual(breaker.remaining(url), 1);
-  now += 1;
-  assert.strictEqual(breaker.canAttempt(url), true);
+  const ignored429 = breaker.recordFailure(url, { status: 429, kind: "rate_limit" });
+  assert.strictEqual(ignored429.ignored, true);
+  assert.strictEqual(breaker.canAttempt(url), true, "429 must not trip the breaker");
+  assert.strictEqual(breaker.remaining(url), 0);
+  assert.strictEqual(breaker._state(url).failures, 0);
+  const ignored401 = breaker.recordFailure(url, { status: 401 });
+  assert.strictEqual(ignored401.ignored, true);
+  assert.strictEqual(breaker.canAttempt(url), true, "401 must not trip the breaker");
+  assert.strictEqual(breaker._state(url).failures, 0);
+  const ignored403 = breaker.recordFailure(url, { status: 403 });
+  assert.strictEqual(ignored403.ignored, true);
+  assert.strictEqual(breaker._state(url).failures, 0);
 
   const url2 = "http://b.test";
   const expected = [5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000, 45000, 50000, 55000, 60000, 60000];
@@ -176,7 +181,7 @@ async function testBridgeFetchRaceAndIdempotencyKey() {
   const fetchImpl = (url, init) => {
     seen.push({ url: url, method: (init && init.method) || "GET", headers: (init && init.headers) || {} });
     if (url.endsWith("/api/bridge/ping")) {
-      if (url.startsWith("http://lan.test")) return Promise.resolve(jsonResponse(429, { ok: false }));
+      if (url.startsWith("http://lan.test")) return Promise.reject(new Error("connection refused"));
       if (url.startsWith("http://mesh.test")) return Promise.reject(new Error("connection refused"));
       return Promise.resolve(jsonResponse(200, {
         ok: true, service: "folioforge-web",
@@ -206,8 +211,8 @@ async function testBridgeFetchRaceAndIdempotencyKey() {
   assert.ok(writes[0].headers["Idempotency-Key"], "non-idempotent write carries Idempotency-Key");
   assert.strictEqual(writes[0].headers.Authorization, "Bearer tok-123");
   const lanState = router.breaker.snapshot()["http://lan.test:8765"];
-  assert.strictEqual(lanState.reason, "429");
-  assert.strictEqual(lanState.remainingMs, core.RATE_LIMIT_COOLDOWN_MS);
+  assert.strictEqual(lanState.reason, "network");
+  assert.strictEqual(lanState.failures, 1);
 }
 
 async function testBridgeFetchFailoverKeepsIdempotencyKey() {
@@ -216,13 +221,12 @@ async function testBridgeFetchFailoverKeepsIdempotencyKey() {
   const fetchImpl = (url, init) => {
     const method = (init && init.method) || "GET";
     if (url.endsWith("/api/bridge/ping")) {
-      if (url.startsWith("http://lan.test")) return Promise.resolve(jsonResponse(429, { ok: false }));
       if (url.startsWith("http://mesh.test")) return Promise.resolve(jsonResponse(200, { ok: true, service: "folioforge-web" }));
       return Promise.resolve(jsonResponse(200, { ok: true, service: "folioforge-web" }));
     }
     if (method === "POST") {
       writes.push({ url: url, key: (init.headers || {})["Idempotency-Key"] });
-      if (url.startsWith("http://lan.test")) return Promise.resolve(jsonResponse(429, { ok: false }));
+      if (url.startsWith("http://lan.test")) return Promise.reject(new Error("connection refused"));
       if (url.startsWith("http://mesh.test")) return Promise.reject(Object.assign(new Error("timeout"), { timeout: true }));
       if (url.startsWith("https://quick.test")) return Promise.resolve(jsonResponse(200, { ok: true }));
     }
@@ -247,12 +251,173 @@ async function testBridgeFetchFailoverKeepsIdempotencyKey() {
   const meshState = router.breaker.snapshot()["http://mesh.test:8765"];
   assert.strictEqual(meshState.failures, 1);
   assert.strictEqual(meshState.remainingMs, 5000);
-  assert.strictEqual(router.breaker.snapshot()["http://lan.test:8765"].reason, "429");
+  assert.strictEqual(router.breaker.snapshot()["http://lan.test:8765"].reason, "network");
   // GET must not carry an Idempotency-Key
   writes.length = 0;
   await router.bridgeFetch("/api/health", { method: "GET" });
   assert.strictEqual(writes.length, 1);
   assert.strictEqual(writes[0].key, undefined);
+}
+
+async function testHttp401And429AreIsolatedFromCircuitBreaker() {
+  const calls = [];
+  const fetchImpl = (url, init) => {
+    calls.push(url);
+    if (url.indexOf("probe.test") >= 0) return Promise.resolve(jsonResponse(429, { ok: false }));
+    if (url.includes("/api/clips")) return Promise.resolve(jsonResponse(429, { ok: false }));
+    if (url.includes("/api/health")) return Promise.resolve(jsonResponse(401, { ok: false }));
+    return Promise.resolve(jsonResponse(200, { ok: true }));
+  };
+  const router = makeRouter(fetchImpl, { now: () => 6000000 });
+  router.activeUrl = "http://lan.test:8765";
+  const limited = await router.bridgeFetch("/api/clips", { method: "POST", body: "{}" });
+  assert.strictEqual(limited.status, 429);
+  assert.strictEqual(calls.length, 1, "429 must not fail over to backup links");
+  assert.strictEqual(router.activeUrl, "http://lan.test:8765");
+  const state429 = router.breaker.snapshot()["http://lan.test:8765"];
+  assert.ok(!state429 || (state429.failures === 0 && state429.remainingMs === 0),
+    "429 must not enter circuit breaker state");
+  calls.length = 0;
+  const unpaired = await router.bridgeFetch("/api/health", { method: "GET" });
+  assert.strictEqual(unpaired.status, 401);
+  assert.strictEqual(calls.length, 1, "401 must not fail over to backup links");
+  assert.strictEqual(router.activeUrl, "http://lan.test:8765");
+  const state401 = router.breaker.snapshot()["http://lan.test:8765"];
+  assert.ok(!state401 || (state401.failures === 0 && state401.remainingMs === 0),
+    "401 must not enter circuit breaker state");
+  // Probe treats 401/429 as reachable HTTP responses, not breaker failures.
+  const probe429 = await router._probeEndpoint({ kind: "lan", url: "http://probe.test" }, 1200);
+  assert.strictEqual(probe429.reachable, true);
+  assert.strictEqual(router.breaker.canAttempt("http://probe.test"), true);
+  assert.strictEqual(router.breaker._state("http://probe.test").failures, 0);
+}
+
+async function testPublicHttpsOriginLocksCurrentAndSkipsLanMeshProbes() {
+  const calls = [];
+  const fetchImpl = (url) => {
+    calls.push(url);
+    if (url.endsWith("/api/bridge/ping")) {
+      return Promise.resolve(jsonResponse(200, {
+        ok: true, service: "folioforge-web",
+        endpoints: [
+          { kind: "lan", url: "http://192.168.1.10:8765", priority: 10 },
+          { kind: "mesh", url: "http://100.64.0.2:8765", priority: 20 },
+          { kind: "tunnel_named", url: "https://demo.ts.net", priority: 50 }
+        ]
+      }));
+    }
+    return Promise.resolve(jsonResponse(200, { ok: true }));
+  };
+  const storage = makeStorage({
+    folioforge_token: "tok-123",
+    folioforge_bridge_endpoints: JSON.stringify({
+      version: 1,
+      endpoints: [
+        { kind: "lan", url: "http://192.168.1.10:8765", priority: 0 },
+        { kind: "mesh", url: "http://100.64.0.2:8765", priority: 1 },
+        { kind: "current", url: "https://demo.ts.net", priority: 9 }
+      ]
+    })
+  });
+  assert.strictEqual(core.isPublicHttpsOrigin("https://demo.ts.net"), true);
+  assert.strictEqual(core.isPublicHttpsOrigin("http://demo.ts.net"), false);
+  assert.strictEqual(core.isPublicHttpsOrigin("https://100.64.0.2"), false);
+  assert.strictEqual(core.isPublicHttpsOrigin("https://192.168.1.10"), false);
+  const router = new core.BridgeRouter({
+    storage: storage,
+    origin: "https://demo.ts.net",
+    fetchImpl: fetchImpl,
+    autoListeners: false,
+    sleep: () => Promise.resolve(),
+    now: () => 7000000,
+    timers: { setTimeout: () => 0, clearTimeout: () => undefined }
+  });
+  assert.strictEqual(router.publicOriginLock, true);
+  assert.deepStrictEqual(router.endpoints.map(ep => ep.url), ["https://demo.ts.net"]);
+  assert.strictEqual(router.activeUrl, "https://demo.ts.net");
+  const res = await router.bridgeFetch("/api/overview", { method: "GET" });
+  assert.strictEqual(res.status, 200);
+  assert.ok(calls.length > 0);
+  calls.forEach(url => assert.ok(url.startsWith("https://demo.ts.net/"),
+    "public origin lock must not probe lan/mesh first: " + url));
+  assert.ok(!calls.some(url => url.indexOf("192.168.1.10") >= 0 || url.indexOf("100.64.0.2") >= 0));
+  calls.length = 0;
+  await router.handleForeground("visibility");
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(url => url.startsWith("https://demo.ts.net/")),
+    "foreground sync probes current public origin only");
+  assert.ok(!calls.some(url => url.indexOf("192.168.1.10") >= 0 || url.indexOf("100.64.0.2") >= 0));
+}
+
+async function testPublicOriginFallbackOnlyAfterNetworkFailureWith1200msTimeout() {
+  const calls = [];
+  const delays = [];
+  let originDown = true;
+  const fetchImpl = (url) => {
+    calls.push(url);
+    if (url.endsWith("/api/bridge/ping")) {
+      if (url.startsWith("https://demo.ts.net")) {
+        if (originDown) return Promise.reject(new Error("connection refused"));
+        return Promise.resolve(jsonResponse(200, { ok: true, service: "folioforge-web" }));
+      }
+      return Promise.resolve(jsonResponse(200, { ok: true, service: "folioforge-web" }));
+    }
+    if (url.startsWith("https://demo.ts.net")) return Promise.reject(new Error("connection refused"));
+    return Promise.resolve(jsonResponse(200, { ok: true }));
+  };
+  const router = new core.BridgeRouter({
+    storage: makeStorage({
+      folioforge_bridge_endpoints: JSON.stringify({ version: 1, endpoints: [
+        { kind: "lan", url: "http://192.168.1.10:8765", priority: 10 },
+        { kind: "mesh", url: "http://100.64.0.2:8765", priority: 20 }
+      ] })
+    }),
+    origin: "https://demo.ts.net",
+    fetchImpl: fetchImpl,
+    autoListeners: false,
+    sleep: () => Promise.resolve(),
+    now: () => 8000000,
+    timers: {
+      setTimeout: (fn, ms) => { delays.push(ms); return delays.length; },
+      clearTimeout: () => undefined
+    }
+  });
+  assert.strictEqual(router.activeUrl, "https://demo.ts.net");
+  const res = await router.bridgeFetch("/api/overview", { method: "GET" });
+  assert.strictEqual(res.status, 200);
+  assert.ok(calls.some(url => url.startsWith("https://demo.ts.net/api/overview")));
+  const backupPings = calls.filter(url => url.endsWith("/api/bridge/ping") &&
+    (url.startsWith("http://192.168.1.10:8765") || url.startsWith("http://100.64.0.2:8765")));
+  assert.ok(backupPings.length >= 2, "backup endpoints race in parallel after origin network failure");
+  assert.ok(delays.filter(ms => ms === 1200).length >= 2,
+    "fallback probe timeout must be 1200ms: " + JSON.stringify(delays));
+  assert.ok(delays.every(ms => ms === 1200 || ms >= 15000),
+    "no legacy 3500ms probe timeout should remain on public fallback: " + JSON.stringify(delays));
+  assert.ok(calls.some(url => url.startsWith("http://192.168.1.10:8765/api/overview") ||
+    url.startsWith("http://100.64.0.2:8765/api/overview")));
+
+  // HTTP 401/429 from public origin is a reachable link response: no backup racing.
+  calls.length = 0;
+  delays.length = 0;
+  const origin2 = new core.BridgeRouter({
+    storage: makeStorage({ folioforge_bridge_endpoints: JSON.stringify({ version: 1, endpoints: [
+      { kind: "lan", url: "http://192.168.1.10:8765", priority: 10 }
+    ] }) }),
+    origin: "https://demo.ts.net",
+    fetchImpl: (url) => {
+      calls.push(url);
+      return Promise.resolve(jsonResponse(url.includes("ping") ? 429 : 401, { ok: false }));
+    },
+    autoListeners: false,
+    sleep: () => Promise.resolve(),
+    now: () => 8000000,
+    timers: { setTimeout: (fn, ms) => { delays.push(ms); return delays.length; }, clearTimeout: () => undefined }
+  });
+  const limited = await origin2.bridgeFetch("/api/health", { method: "GET" });
+  assert.strictEqual(limited.status, 401);
+  assert.ok(calls.every(url => url.startsWith("https://demo.ts.net/")),
+    "401/429 must not trigger backup link probing");
+  assert.strictEqual(origin2.activeUrl, "https://demo.ts.net");
 }
 
 async function testBridgeFetchAllUnreachableThrowsOffline() {
@@ -275,7 +440,7 @@ async function testForegroundResetsBreakerAndNotifies() {
     return Promise.reject(new Error("down"));
   };
   const router = makeRouter(fetchImpl, { now: () => now });
-  router.breaker.recordFailure("http://lan.test:8765", { status: 429 });
+  router.breaker.recordFailure("http://lan.test:8765", { kind: "timeout" });
   router.breaker.recordFailure("http://mesh.test:8765", { kind: "timeout" });
   assert.strictEqual(router.breaker.canAttempt("http://lan.test:8765"), false);
   pingHealthy = true;
@@ -439,6 +604,9 @@ async function testBridgeRouterDefaultForegroundDebounce() {
     testCircuitBreakerCooldownAndBackoff,
     testBridgeFetchRaceAndIdempotencyKey,
     testBridgeFetchFailoverKeepsIdempotencyKey,
+    testHttp401And429AreIsolatedFromCircuitBreaker,
+    testPublicHttpsOriginLocksCurrentAndSkipsLanMeshProbes,
+    testPublicOriginFallbackOnlyAfterNetworkFailureWith1200msTimeout,
     testBridgeFetchAllUnreachableThrowsOffline,
     testForegroundResetsBreakerAndNotifies,
     testForegroundSyncDebouncesAndListensBothEvents,

@@ -2406,11 +2406,14 @@ function renderDaemonHeartbeatCards(){
   });
 }
 async function loadDaemonHeartbeats(){
+  let ok = false;
   try{
     DAEMON_HEARTBEATS = await api("/api/daemons/heartbeats");
+    ok = true;
   }catch(err){
     DAEMON_HEARTBEATS = daemonHeartbeatFallback("守护心跳暂不可用：" + ((err && err.message) || "请求失败"));
   }
+  if(ok) writeHomeSnapshot({daemons: DAEMON_HEARTBEATS});
   renderDaemonHeartbeatCards();
   return DAEMON_HEARTBEATS;
 }
@@ -2473,9 +2476,12 @@ function renderWeaknessCard(){
   const sub = $("#weakness-sub");
   if(sub){
     const summary = info.summary || {};
-    sub.textContent = info.available
-      ? `${Number(summary.subjects || 0)} 科 · ${Number(summary.weak_points || 0)} 个薄弱点${info.updated_at ? " · 更新 " + fmtWhen(info.updated_at) : ""}`
-      : (info.message || "暂无数据");
+    if(info.available){
+      sub.textContent = `${Number(summary.subjects || 0)} 科 · ${Number(summary.weak_points || 0)} 个薄弱点${info.updated_at ? " · 更新 " + fmtWhen(info.updated_at) : ""}`;
+    }else{
+      // 空态提示只在卡片正文渲染一次，避免副标题与正文重复显示同一句话。
+      sub.textContent = info.source === "fallback" ? "暂不可用" : "暂无记录";
+    }
   }
   const toggle = $("#weakness-toggle");
   if(toggle){
@@ -2490,13 +2496,84 @@ function renderWeaknessCard(){
   });
 }
 async function loadWeaknessSummary(){
+  let ok = false;
   try{
     WEAKNESS_SUMMARY = await api("/api/study/weakness_summary");
+    ok = true;
   }catch(err){
     WEAKNESS_SUMMARY = weaknessFallback("考前速查暂不可用：" + ((err && err.message) || "请求失败"));
   }
+  if(ok) writeHomeSnapshot({weakness: WEAKNESS_SUMMARY});
   renderWeaknessCard();
   return WEAKNESS_SUMMARY;
+}
+const HOME_SNAPSHOT_KEY = "folioforge_home_snapshot_v1";
+function readHomeSnapshot(){
+  try{
+    if(typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(HOME_SNAPSHOT_KEY);
+    if(!raw) return null;
+    const data = JSON.parse(raw);
+    return data && typeof data === "object" ? data : null;
+  }catch(err){ return null; }
+}
+function writeHomeSnapshot(patch){
+  try{
+    if(typeof localStorage === "undefined") return;
+    const current = readHomeSnapshot() || {};
+    const next = Object.assign({}, current, patch || {}, {saved_at: Date.now()});
+    localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify(next));
+  }catch(err){ /* 隐私模式或配额不足时静默降级 */ }
+}
+function applyInfoFeedSummary(data, reason){
+  if(!data || typeof data !== "object") return;
+  const counts = data.counts || {};
+  const unread = Math.max(0, Number(counts.unread || 0));
+  try{ setTabBadge("info_feed", unread); }catch(err){}
+  try{
+    document.dispatchEvent(new CustomEvent("folioforge:info-feed-refresh", {
+      detail: {counts, unread_items: data.unread_items || [], reason: reason || ""}
+    }));
+  }catch(err){}
+}
+function hydrateHomeFromCache(){
+  const snap = readHomeSnapshot();
+  if(!snap) return false;
+  if(snap.overview && typeof snap.overview === "object"){
+    LAST_OVERVIEW = snap.overview;
+    try{ renderOnboarding(LAST_OVERVIEW); }catch(err){}
+    try{ renderOverviewKpis(); }catch(err){}
+    try{ renderSprintCard(LAST_OVERVIEW); renderExamCard(LAST_OVERVIEW); }catch(err){}
+  }
+  if(snap.affairs && typeof snap.affairs === "object"){
+    LAST_AFFAIRS = snap.affairs;
+    try{ renderTodayDdls(LAST_AFFAIRS); }catch(err){}
+  }
+  if(snap.daemons && typeof snap.daemons === "object"){
+    DAEMON_HEARTBEATS = snap.daemons;
+    try{ renderDaemonHeartbeatCards(); }catch(err){}
+  }
+  if(snap.weakness && typeof snap.weakness === "object"){
+    WEAKNESS_SUMMARY = snap.weakness;
+    try{ renderWeaknessCard(); }catch(err){}
+  }
+  if(snap.health && typeof snap.health === "object"){ HEALTH = snap.health; }
+  if(snap.info_feed && typeof snap.info_feed === "object"){
+    try{ applyInfoFeedSummary(snap.info_feed, "cache"); }catch(err){}
+  }
+  try{ renderHealthBrief(); }catch(err){}
+  return true;
+}
+async function refreshHomeFastData(reason){
+  // 并行刷新首屏关键数据（健康探针、资讯未读、守护心跳、考前速查），复用连接不阻塞缓存渲染。
+  const tasks = [
+    checkService(),
+    refreshInfoFeedUnread(reason),
+    loadDaemonHeartbeats(),
+    loadWeaknessSummary()
+  ].map(task=>Promise.resolve(task).catch(()=>null));
+  await Promise.all(tasks);
+  return tasks;
 }
 function renderHealthStrip(data){
   if(data) HEALTH = data;
@@ -4708,11 +4785,13 @@ function renderWidgets(overview){
   bindEmptyActions(box);
 }
 async function loadToday(){
+  hydrateHomeFromCache();
   try{
     const [overview, affairs] = await Promise.all([
       api("/api/overview"), api("/api/affairs")]);
     LAST_OVERVIEW = overview;
     LAST_AFFAIRS = affairs;
+    writeHomeSnapshot({overview: overview, affairs: affairs});
     renderOnboarding(overview);
     renderOverviewKpis();
     renderTodayDdls(affairs);
@@ -6804,24 +6883,19 @@ let FOREGROUND_SYNC = null;
 async function refreshInfoFeedUnread(reason){
   if(!pluginEnabled("info_feed")) return null;
   const data = await api("/api/info_feed?summary=1");
-  const counts = data.counts || {};
-  const unread = Math.max(0, Number(counts.unread || 0));
-  setTabBadge("info_feed", unread);
-  try{
-    document.dispatchEvent(new CustomEvent("folioforge:info-feed-refresh", {
-      detail: {counts, unread_items: data.unread_items || [], reason: reason || ""}
-    }));
-  }catch(err){}
+  applyInfoFeedSummary(data, reason);
+  writeHomeSnapshot({info_feed: data});
   return data;
 }
 function runForegroundInstantSync(reason){
-  // 首次回到前台 / 恢复联网立即并行探测：轻量健康探针 + info_feed 未读摘要 + 守护心跳 + 链路复位回放。
+  // 切回前台先用本地快照 0ms 渲染，再并行刷新健康 / 资讯未读 / 守护心跳 / 考前速查与链路复位回放。
+  hydrateHomeFromCache();
   const tasks = [
-    Promise.resolve().then(()=>checkService()).catch(()=>null),
-    Promise.resolve().then(()=>refreshInfoFeedUnread(reason)).catch(()=>null),
-    Promise.resolve().then(()=>loadDaemonHeartbeats()).catch(()=>null),
-    Promise.resolve().then(()=>loadWeaknessSummary()).catch(()=>null)
-  ];
+    checkService(),
+    refreshInfoFeedUnread(reason),
+    loadDaemonHeartbeats(),
+    loadWeaknessSummary()
+  ].map(task=>Promise.resolve(task).catch(()=>null));
   if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
     tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));
   }else if(deviceBridgeEnabled()){
@@ -6834,6 +6908,18 @@ function runForegroundInstantSync(reason){
 }
 function installForegroundInstantSync(){
   if(FOREGROUND_SYNC) return FOREGROUND_SYNC;
+  if(typeof window !== "undefined" && !window.__folioCacheForegroundBound){
+    if(document && document.addEventListener){
+      document.addEventListener("visibilitychange", ()=>{
+        if(document.visibilityState === "visible") hydrateHomeFromCache();
+      });
+    }
+    if(window.addEventListener){
+      window.addEventListener("online", ()=>hydrateHomeFromCache());
+      window.addEventListener("pageshow", ()=>hydrateHomeFromCache());
+    }
+    window.__folioCacheForegroundBound = true;
+  }
   const core = window.BridgeRouterCore || {};
   if(typeof core.createForegroundSync === "function"){
     FOREGROUND_SYNC = core.createForegroundSync({
@@ -6865,9 +6951,16 @@ function installForegroundInstantSync(){
     return false;
   }
   document.addEventListener("visibilitychange", ()=>{
-    if(document.visibilityState === "visible") trigger("visibility");
+    if(document.visibilityState === "visible"){
+      hydrateHomeFromCache();
+      trigger("visibility");
+    }
   });
-  window.addEventListener("online", ()=>trigger("online"));
+  window.addEventListener("online", ()=>{
+    hydrateHomeFromCache();
+    trigger("online");
+  });
+  window.addEventListener("pageshow", ()=>hydrateHomeFromCache());
   FOREGROUND_SYNC = {trigger};
   return FOREGROUND_SYNC;
 }
@@ -6894,6 +6987,7 @@ async function checkService(){
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
   AFFAIRS_VIEW = readAffairsView();
+  hydrateHomeFromCache();
   try{
     const calMode = new URLSearchParams(location.search || "").get("cal");
     if(calMode === "month" || calMode === "week"){
@@ -6902,7 +6996,10 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   }catch(e){ /* 不支持 URLSearchParams 时忽略深链参数 */ }
   try{ await loadSemesters(); }catch(err){ /* 学期注册表不可用时保持默认值 */ }
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
-  await checkService(); loadHealth(); loadChat(); bindEmptyActions(document);
+  hydrateHomeFromCache();
+  const fastRefresh = refreshHomeFastData("cold_start");
+  await Promise.allSettled([fastRefresh, loadHealth()]);
+  loadChat(); bindEmptyActions(document);
   refreshImportSpaceSelect(); bindImportHub();
   let initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial === "ddl") initial = "affairs";
