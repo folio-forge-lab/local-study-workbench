@@ -565,6 +565,16 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .health-target{font-weight:600;color:var(--text)}
 .health-metrics{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
 .health-metrics span{font-size:11px;background:var(--soft);border-radius:6px;padding:2px 6px}
+.daemon-hb-card{border:1px solid var(--line);border-radius:12px;padding:11px 12px;
+  background:#fcfdff;margin-top:10px}
+.daemon-hb-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.daemon-hb-head .meta{font-size:11.5px}
+.daemon-hb-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;
+  border-top:1px dashed var(--line)}
+.daemon-hb-row:first-child{border-top:0}
+.daemon-hb-main{flex:1;min-width:0}
+.daemon-hb-sum{font-size:11.5px;color:var(--muted);line-height:1.45;
+  word-break:break-word;margin-top:2px}
 .parse-zone{display:flex;flex-direction:column;gap:8px}
 .parse-zone textarea{min-height:72px}
 .parse-row{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
@@ -2299,12 +2309,98 @@ function healthBadgeClass(status){
     : status === "error" ? "red"
     : status === "degraded" ? "amber" : "slate";
 }
+const DAEMON_HEARTBEAT_LABEL_SUFFIXES = [
+  ["_Bot_Tray", "托盘守护"],
+  ["_Notes_Watcher", "笔记精编监听"],
+  ["_Morning_Brief", "每日早报"],
+];
+const DAEMON_HEARTBEAT_STATUS = {
+  healthy: ["green", "健康"],
+  stale: ["amber", "延迟"],
+  error: ["red", "异常"],
+};
+let DAEMON_HEARTBEATS = null;
+function daemonHeartbeatLabel(id){
+  const text = String(id || "");
+  const hit = DAEMON_HEARTBEAT_LABEL_SUFFIXES.find(row=>text.endsWith(row[0]));
+  return hit ? hit[1] : text;
+}
+function daemonHeartbeatFallback(message){
+  return {
+    ok: true, available: false, source: "fallback",
+    expected: [], daemon_labels: {}, daemons: [],
+    summary: {total: 0, healthy: 0, stale: 0, error: 0},
+    message: message || "心跳文件尚未生成",
+  };
+}
+function daemonHeartbeatBody(data){
+  const info = data || daemonHeartbeatFallback();
+  const daemons = Array.isArray(info.daemons) ? info.daemons : [];
+  const expected = Array.isArray(info.expected) ? info.expected : [];
+  const byId = {};
+  daemons.forEach(d=>{ if(d && d.id) byId[d.id] = d; });
+  const ids = expected.slice();
+  daemons.forEach(d=>{ if(d && d.id && ids.indexOf(d.id) < 0) ids.push(d.id); });
+  const summary = info.summary || {};
+  const headMeta = info.available
+    ? `健康 ${Number(summary.healthy || 0)} / 延迟 ${Number(summary.stale || 0)} / 异常 ${Number(summary.error || 0)}${info.updated_at ? " · 更新 " + fmtWhen(info.updated_at) : ""}`
+    : (info.message || "心跳文件尚未生成");
+  const head = `<div class="daemon-hb-head"><b>后台守护心跳</b><span class="meta">${esc(headMeta)}</span><span class="spacer"></span><button class="btn ghost small" type="button" data-daemon-refresh>刷新</button></div>`;
+  if(!ids.length){
+    return `${head}<div class="empty" style="padding:8px 0">暂无守护心跳记录</div>`;
+  }
+  const rows = ids.map(id=>{
+    const d = byId[id];
+    const label = (d && d.label) || (info.daemon_labels && info.daemon_labels[id]) || daemonHeartbeatLabel(id);
+    if(!d || d.missing){
+      const hint = (info.available && d) ? "尚未收到该任务心跳" : "心跳文件尚未生成";
+      return `<div class="daemon-hb-row" data-daemon-id="${esc(id)}"><div class="daemon-hb-main"><b>${esc(label)}</b> <span class="meta">${esc(id)}</span><div class="daemon-hb-sum">${esc(hint)}</div></div>${badge("slate","未上报")}</div>`;
+    }
+    const meta = DAEMON_HEARTBEAT_STATUS[d.status] || ["slate", d.status || "未知"];
+    const parts = [];
+    parts.push(d.last_run_at ? fmtWhen(d.last_run_at) : "从未上报");
+    if(d.age_sec !== null && d.age_sec !== undefined) parts.push(String(d.age_sec) + "s 前");
+    if(Number(d.duration_ms || 0) > 0) parts.push(String(d.duration_ms) + "ms");
+    const interval = Number(d.next_expected_interval_sec || 0);
+    if(interval > 0) parts.push("周期 " + (interval >= 3600 ? Math.round(interval / 3600) + "h" : interval >= 60 ? Math.round(interval / 60) + "m" : interval + "s"));
+    return `<div class="daemon-hb-row" data-daemon-id="${esc(id)}" data-daemon-status="${esc(d.status || "")}"><div class="daemon-hb-main"><div><b>${esc(label)}</b> <span class="meta">${esc(id)} · ${esc(parts.join(" · "))}</span></div><div class="daemon-hb-sum">${esc(d.summary || "—")}</div></div>${badge(meta[0], meta[1])}</div>`;
+  }).join("");
+  return `${head}<div>${rows}</div>`;
+}
+function daemonHeartbeatsHtml(data){
+  return `<section class="daemon-hb-card" id="daemon-heartbeats-card" aria-label="后台守护心跳"><div data-daemon-heartbeats>${daemonHeartbeatBody(data)}</div></section>`;
+}
+function renderDaemonHeartbeatCards(){
+  document.querySelectorAll("[data-daemon-heartbeats]").forEach(box=>{
+    box.innerHTML = daemonHeartbeatBody(DAEMON_HEARTBEATS || daemonHeartbeatFallback());
+  });
+}
+async function loadDaemonHeartbeats(){
+  try{
+    DAEMON_HEARTBEATS = await api("/api/daemons/heartbeats");
+  }catch(err){
+    DAEMON_HEARTBEATS = daemonHeartbeatFallback("守护心跳暂不可用：" + ((err && err.message) || "请求失败"));
+  }
+  renderDaemonHeartbeatCards();
+  return DAEMON_HEARTBEATS;
+}
+document.addEventListener("click", event=>{
+  const target = event.target;
+  const btn = target && target.closest ? target.closest("[data-daemon-refresh]") : null;
+  if(!btn) return;
+  event.preventDefault();
+  loadDaemonHeartbeats();
+});
 function renderHealthStrip(data){
   if(data) HEALTH = data;
   renderHealthBrief();
 }
-function openHealthDrawer(){
-  if(!HEALTH){ loadHealth().then(()=>openHealthDrawer()); return; }
+async function openHealthDrawer(){
+  if(!HEALTH){ try{ await loadHealth(); }catch(err){} }
+  let heartbeats = DAEMON_HEARTBEATS || daemonHeartbeatFallback();
+  try{ heartbeats = await loadDaemonHeartbeats(); }
+  catch(err){ heartbeats = DAEMON_HEARTBEATS || daemonHeartbeatFallback(); }
+  if(!HEALTH){ toast("健康数据暂不可用，请稍后重试"); return; }
   openDrawer("系统健康监控", `
     <p class="sub">${esc(HEALTH.label||"")} · 正常 ${HEALTH.healthy}/${HEALTH.total}；
       探针数量随已启用插件动态增减。</p>
@@ -2320,9 +2416,13 @@ function openHealthDrawer(){
           ${item.last_at?`<span>心跳：${esc(item.last_at)}</span>`:""}
         </div>
       </div>`).join("")}
+    ${daemonHeartbeatsHtml(heartbeats)}
     <div class="actions"><button class="btn small" id="health-refresh">刷新</button></div>`);
   const refresh = $("#health-refresh");
-  if(refresh) refresh.onclick = async ()=>{ await loadHealth(); openHealthDrawer(); };
+  if(refresh) refresh.onclick = async ()=>{
+    await Promise.all([loadHealth(), loadDaemonHeartbeats()]);
+    openHealthDrawer();
+  };
 }
 async function loadHealth(){
   try{
@@ -3609,8 +3709,11 @@ function bindChannelSettings(){
 $("#settings-toggle").onclick = async ()=>{
   let payload = {llm:{}};
   let network = null;
+  let heartbeats = DAEMON_HEARTBEATS || daemonHeartbeatFallback();
   try{ payload = await api("/api/llm/config"); }catch(err){ /* 配置读取失败时用空表单 */ }
   try{ network = await loadPairingNetwork(); }catch(err){ network = null; }
+  try{ heartbeats = await loadDaemonHeartbeats(); }
+  catch(err){ heartbeats = DAEMON_HEARTBEATS || daemonHeartbeatFallback(); }
   showModal("设置 · AI 助手与消息通道", `
     <p class="sub">自然语言助手直接复用 8766 网关的多轮对话与确认机制；不启用时保持零依赖纯指令模式。</p>
     ${llmFormHtml("settings", payload.llm || {})}
@@ -3618,6 +3721,7 @@ $("#settings-toggle").onclick = async ()=>{
       <button class="btn primary" id="settings-llm-save">保存设置</button>
       <span class="meta">保存后即时生效，无需重启网关。</span>
     </div>
+    ${daemonHeartbeatsHtml(heartbeats)}
     ${channelSettingsHtml(network)}`);
   bindLlmForm("settings");
   bindChannelSettings();
@@ -6603,10 +6707,11 @@ async function refreshInfoFeedUnread(reason){
   return data;
 }
 function runForegroundInstantSync(reason){
-  // 首次回到前台 / 恢复联网立即并行探测：轻量健康探针 + info_feed 未读摘要 + 链路复位回放。
+  // 首次回到前台 / 恢复联网立即并行探测：轻量健康探针 + info_feed 未读摘要 + 守护心跳 + 链路复位回放。
   const tasks = [
     Promise.resolve().then(()=>checkService()).catch(()=>null),
-    Promise.resolve().then(()=>refreshInfoFeedUnread(reason)).catch(()=>null)
+    Promise.resolve().then(()=>refreshInfoFeedUnread(reason)).catch(()=>null),
+    Promise.resolve().then(()=>loadDaemonHeartbeats()).catch(()=>null)
   ];
   if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
     tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));

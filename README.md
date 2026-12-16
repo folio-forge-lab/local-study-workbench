@@ -195,6 +195,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 事务与监控 | DDL 生命周期、**周期性琐事自动顺延**、300 秒智能解析、晨间简报、网页变动监控、通知队列、外部同步摘要、`.ics` 导出 | `src/planner/`、`src/watchers/`、`src/notifier/` |
 | 周期课表 | 学期分桶的每周固定课程、教学周 / 日期展开、RRULE 与 JSON / ICS 导入，今日课表高亮 | `src/common/timetable.py` |
 | 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针 + 外部连接器 TTL 探针，心跳与指标聚合 | `src/plugins/health.py` |
+| 后台守护心跳看板 | 只读聚合外部守护脚本写入的 `state/daemon_heartbeats.json`，按 `next_expected_interval_sec × 2` 计算 `healthy / stale / error`；文件缺失或字段残缺时优雅降级；「设置」弹窗与「系统健康监控」抽屉提供紧凑状态卡片，并在前台唤醒 / 恢复联网时自动刷新 | `src/web/daemon_heartbeats.py`、`src/web/page.py`、`GET /api/daemons/heartbeats` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 多轮对话 Agent（chat / tool / confirm）、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
@@ -296,7 +297,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（priority 1，局域网 IP:8765）→ `mesh`（priority 2，`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（priority 3，固定域名隧道，读取 `WORKBENCH_TUNNEL_NAMED` 进程环境变量 / 本地未入库 `.env` / `state/device_bridge/config.json` 或 `named_tunnel.json` / `workspace.json`，高于 `tunnel_quick` 的 priority 4）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
-| 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
+| 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -365,6 +366,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
 | GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器的动态健康探针聚合 |
 | POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（`probe_id`、`label`、`group`、`status`、`summary`、`metrics`、`ttl_seconds`） |
+| GET | `/api/daemons/heartbeats` | 后台守护心跳聚合（只读，别名 `/api/v1/health/daemons`）：读取 `<data_dir>/../state/daemon_heartbeats.json`（可用 `WORKBENCH_DAEMON_HEARTBEATS_FILE` 覆盖），节点清单与名称由心跳文件 `expected_daemons` / `daemons` 提供（按任务名后缀映射为托盘守护 / 笔记精编监听 / 每日早报），返回各任务的 `healthy / stale / error`、`last_run_at`、`duration_ms`、`summary`、`age_sec` 与 `summary{healthy,stale,error,total}`；文件缺失/损坏/字段缺失均返回 200 空状态或占位记录 |
 | GET | `/api/notes` | 笔记栏目：课程目录、置顶、统一讲次与产物 |
 | GET | `/api/notes/search?q=` | 讲次标题、概念定理与正文片段 FTS5 检索 |
 | POST | `/api/notes/pin` | 课程 / 讲次 / 合订本 / 速查表置顶 |
@@ -520,6 +522,19 @@ plugins/<plugin_id>/          # 安装后的位置（git 忽略）
 `POST /api/v1/health/report` 动态注册探针并周期性续报；超过 `ttl_seconds`
 未续报的探针会自动降级为 `stale`。可选 Core 引擎未常驻时按「按需待命
 （Standby）」计入健康，只有配置路径不可达或最近任务报错才标记异常。
+
+**后台守护心跳看板**：`GET /api/daemons/heartbeats` 只读解析外部守护脚本写入的
+`state/daemon_heartbeats.json`（与 `workbench_data/` 同级时自动发现，无需配置路径；
+也可用 `WORKBENCH_DAEMON_HEARTBEATS_FILE` 指定）。节点清单与显示名来自心跳文件的
+`expected_daemons` / `daemons`（按 `_Bot_Tray` / `_Notes_Watcher` / `_Morning_Brief`
+后缀映射为「托盘守护 / 笔记精编监听 / 每日早报」）；每条记录展示状态徽标、上次执行时间、
+耗时、周期与摘要；健康态按
+以下规则计算：上报 `status=error` → `error`；距 `last_run_at` 超过
+`next_expected_interval_sec × 2`（或缺少有效时间戳/记录）→ `stale`；其余 → `healthy`
+（`next_expected_interval_sec` 缺失时按 300 秒默认周期）。文件不存在、JSON 损坏或字段
+缺失时接口仍返回 `200` 与 `available:false` 空状态 / `missing` 占位记录，不拖垮宿主。
+卡片同时嵌入「设置」弹窗与「系统健康监控」抽屉；`createForegroundSync` 触发时会并行
+刷新该接口，并实时替换已打开卡片的内容。
 
 - `host_api` 为必填字段（当前宿主 `1.6`）；主版本不同或次版本超前会被拒绝加载；
 - 启停状态保存在 `<工作区>/state/plugins.json`；初始化结果在 `state/setup.json`；
@@ -691,7 +706,8 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   （`FOREGROUND_SYNC_DEBOUNCE_MS = 4000`）保证首次唤醒 / 恢复联网立即执行，4 秒窗口内
   的连续切屏 / 切网只合并为一次尾随同步。触发时并行执行轻量健康探针 `GET /api/health`
   与 `GET /api/info_feed?summary=1`（刷新桌面 / 移动端未读角标与最新未读缓存，若「资讯」
-  标签正在显示则同步重载列表），同时让 `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
+  标签正在显示则同步重载列表），并调用 `GET /api/daemons/heartbeats` 刷新「后台守护心跳」
+  卡片；同时让 `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
   浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
   待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与

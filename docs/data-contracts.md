@@ -1554,11 +1554,24 @@ python -m src.web --data-dir <dir> --print-token         # 查看/生成 Token
   （提示检查代理是否将 `100.64.0.0/10` 设为直连）、公网隧道 429 限流与 PC 服务未启动/已休眠。
   全局生命周期通过 `createForegroundSync` 监听 `document.visibilitychange`
   （仅 `visible`）与 `window.online`，4 秒前缘防抖（首次立即、突发合并一次尾随）；
-  触发时并行执行 `GET /api/health`、`GET /api/info_feed?summary=1` 与
-  `BridgeRouter.handleForeground`（熔断复位 / Outbox 回放 / SSE 重连）。
+  触发时并行执行 `GET /api/health`、`GET /api/info_feed?summary=1`、
+  `GET /api/daemons/heartbeats` 与 `BridgeRouter.handleForeground`（熔断复位 /
+  Outbox 回放 / SSE 重连）。
   `GET /api/info_feed?summary=1` 返回 `counts`（`total/read/unread/unread_today/
   unread_channels`）与最近 5 条 `unread_items` 轻量元数据；可见的「资讯」页通过
   `folioforge:info-feed-refresh` 事件同步重载，未读角标同时更新桌面标签与移动端菜单。
+- 后台守护心跳：`GET /api/daemons/heartbeats`（别名 `/api/v1/health/daemons`）只读解析
+  `<data_dir>/../state/daemon_heartbeats.json`（环境变量
+  `WORKBENCH_DAEMON_HEARTBEATS_FILE` 可覆盖），返回
+  `available`、`source`（`file/missing/invalid/empty`）、`updated_at`、
+  `expected[]`（来自心跳文件 `expected_daemons`）、`daemon_labels{}`、
+  `summary{total,healthy,stale,error}` 与 `daemons[]`。每个守护包含 `id` / `label` /
+  `status`（`healthy`/`stale`/`error`）/ `reported_status` / `last_run_at` /
+  `duration_ms` / `summary` / `next_expected_interval_sec` / `stale_after_sec`
+  （`round(interval × 2)`，默认间隔 300 秒）/ `age_sec` / `last_node` / `missing`；
+  上报 `error` 优先判 `error`，时间戳缺失或超时判 `stale`，其余 `healthy`；文件缺失 /
+  损坏 / 字段缺失均返回 `200` 空状态或占位记录。前端在「设置」弹窗与「系统健康监控」
+  抽屉渲染紧凑卡片，前台同步时自动刷新。
 - 多链路：配对二维码 URL 附加 `bridge=<base64url(JSON [[kind,url],...])>`，仍兼容
   旧版单 URL 配对码；`GET /api/bridge/ping` 返回按 `lan → mesh → tunnel_named →
   tunnel_quick` 优先级排序的 `endpoints[]`。前端 `/assets/bridge-router.js` 的
@@ -1609,6 +1622,7 @@ HTTP API（宿主）：
 | GET | `/api/search?q=` | 跨学期全局搜索（讲次 / 知识砖 / 资料） |
 | GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器动态探针聚合 |
 | POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（TTL 过期自动 stale） |
+| GET | `/api/daemons/heartbeats` | 后台守护心跳聚合（只读，别名 `/api/v1/health/daemons`）：解析外部守护脚本写入的 `state/daemon_heartbeats.json`（节点名来自 `expected_daemons` / `daemons`，按任务名后缀映射中文标签），按 `next_expected_interval_sec × 2` 计算 `healthy/stale/error`，缺失或字段残缺优雅降级 |
 | GET | `/api/affairs` | DDL 分档 + `brief` / `notify_detail` / `sync` / `parse_pending` / 事件 NEW 标记只读面板 |
 | POST | `/api/v1/affairs/parse` | 智能解析 `{text}` → 结构化字段 + 300 秒 token |
 | POST | `/api/v1/affairs/confirm` | 核对写入 `{token, fields?}` |
@@ -2259,6 +2273,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-16 | 1.24 | 后台守护心跳看板：新增只读 `GET /api/daemons/heartbeats`（别名 `/api/v1/health/daemons`），解析外部守护脚本写入的 `state/daemon_heartbeats.json`（节点清单与名称由 `expected_daemons` / `daemons` 动态提供，按任务名后缀映射中文标签）并按 `next_expected_interval_sec × 2` 计算 `healthy / stale / error`，文件缺失 / 损坏 / 字段缺失优雅降级为空状态或占位记录；「设置」弹窗与「系统健康监控」抽屉新增紧凑「后台守护心跳」卡片，`createForegroundSync` 前台同步并行刷新该接口 |
 | 2026-12-16 | 1.23 | 公网鉴权加固：配对 / 受保护 API 按来源限流（15 分钟连续 5 次失败锁定 15 分钟，429 + `Retry-After`；直连回环豁免，反代 / 隧道按真实来源 IP 计数）；访问密钥轮换支持 `grace_seconds` 0–3600 可配置宽限（旧 Token 仅存 SHA-256 哈希，`state/web_token_rotation.json`，宽限期响应带 `X-Token-Grace-Active` / `X-Token-Grace-Until`，默认立即失效）；`info_feed` 1.3.1 新增轻量 `GET /api/info_feed?summary=1`；全局 `visibilitychange` / `online` 4 秒前缘防抖前台唤醒，并行健康探针、未读摘要 / 角标与 BridgeRouter 复位回放；应用壳缓存升级 `folioforge-shell-v6`，`device_bridge` 1.1.7 / `info_feed` 1.3.1 |
 | 2026-12-15 | 1.22 | `info_feed` 1.3：新增 `POST /api/info_feed/notify` 通知卡片入库（规范化课程 / 标题 + 两天时间窗 `dedup_key`、教学网 + 邮箱跨源合并为「教学网 · 邮件同步」、强行动类自动联动待办并带「通知入库」角标、系统运维类忽略）；新增 `POST /api/info_feed/read-all` 与 `channel` / `unread` 筛选、未读计数；资讯页导航标签未读角标（插件 `nav_badge` 钩子 + `setTabBadge`）、「全部 / 未读 / 教学网 / 邮箱」筛选与卡片「标为已读 / 未读」「一键转为 DDL」「打开原链接」；`save_catalog` 保留通知分组并为新增默认信源自动订阅 |
 | 2026-12-14 | 1.21 | Mobile-First PWA：`< 768px` 隐藏桌面顶栏模块导航，改为底部五入口 +「全部功能」底部抽屉；顶栏/底栏/抽屉/聊天适配 iOS 安全区域；看板、课表、DDL、资讯与资料重排为单列卡片，按钮与输入触控高度 ≥44px；监控侧栏与笔记目录改底部抽屉；PDF 阅读器默认折叠次要工具并提供全屏沉浸；PWA Manifest 主题改 `#f5f7fb`、增加 `display_override` 与快捷方式，应用壳缓存升级 `folioforge-shell-v3` |

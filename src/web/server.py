@@ -60,6 +60,10 @@ from .auth_guard import (
     load_rotation_state,
     resolve_auth_source,
 )
+from .daemon_heartbeats import (
+    build_heartbeat_payload,
+    resolve_heartbeat_file,
+)
 from .page import PAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -75,6 +79,10 @@ WEB_PUSH_SUBSCRIBE_PATH = "/api/bridge/web-push/subscribe"
 WEB_PUSH_VAPID_FILE = Path("state") / "web_push_vapid.json"
 WEB_PUSH_SUBSCRIPTIONS_FILE = Path("state") / "web_push_subscriptions.json"
 WEB_PUSH_MAX_SUBSCRIPTIONS = 20
+DAEMON_HEARTBEATS_PATHS = {
+    "/api/daemons/heartbeats",
+    "/api/v1/health/daemons",
+}
 CORS_PING_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -176,6 +184,7 @@ class WebServer(ThreadingHTTPServer):
             self.token_mtime = 0
         self.token_rotation = load_rotation_state(self.data_dir)
         self.auth_limiter = AuthRateLimiter()
+        self.daemon_heartbeats_file = resolve_heartbeat_file(self.data_dir)
         self._idem_lock = threading.Lock()
         self._idem_cache: dict[tuple[str, str], tuple[float, int, dict]] = {}
 
@@ -581,6 +590,21 @@ class WebHandler(BaseHTTPRequestHandler):
                                         for manifest in
                                         registry.enabled_manifests()],
                         }})
+            return
+        if path in DAEMON_HEARTBEATS_PATHS:
+            try:
+                payload = build_heartbeat_payload(
+                    self.server.daemon_heartbeats_file)
+            except Exception as exc:  # noqa: BLE001 - 看板只读降级，不拖垮宿主
+                payload = {
+                    "ok": True, "available": False, "source": "invalid",
+                    "generated_at": "", "updated_at": "",
+                    "expected": [], "summary": {
+                        "total": 0, "healthy": 0, "stale": 0, "error": 0},
+                    "daemons": [],
+                    "message": "后台守护心跳暂不可读：%s" % type(exc).__name__,
+                }
+            self._json(payload)
             return
         if path == "/api/llm/config":
             workspace = Workspace.open(self.server.data_dir)
