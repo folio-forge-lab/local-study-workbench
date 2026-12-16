@@ -458,6 +458,21 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .bubble.assistant{background:var(--soft)}
 .bubble .bubble-actions{display:flex;gap:6px;margin-top:8px}
 .bubble .bubble-actions .btn{font-size:11.5px}
+.bubble.chat-thinking{display:inline-flex;align-items:center;gap:6px;color:var(--muted);
+  animation:chatBreathe 1.5s ease-in-out infinite}
+.bubble.chat-thinking::before{content:"";width:7px;height:7px;border-radius:50%;
+  background:var(--blue);opacity:.6;flex:none}
+.bubble.chat-error{background:var(--red-bg);border:1px solid var(--red-line);color:var(--red)}
+.bubble.user .chat-msg-attachments{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chat-msg-att{display:flex;align-items:center;gap:5px;background:rgba(255,255,255,.72);
+  border:1px solid var(--line);border-radius:8px;padding:3px 6px;max-width:190px}
+.chat-msg-att-thumb{width:36px;height:36px;object-fit:cover;border-radius:6px;flex:none}
+.chat-msg-att-icon{width:36px;height:36px;display:inline-flex;align-items:center;
+  justify-content:center;border-radius:6px;background:var(--soft);flex:none;font-size:16px}
+.chat-msg-att-name{font-size:11.5px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;max-width:130px}
+@keyframes chatBreathe{0%,100%{opacity:.55}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.bubble.chat-thinking{animation:none}}
 .llm-form{display:flex;flex-direction:column;gap:9px;margin-top:14px;padding:12px;
   border:1px solid var(--line);border-radius:12px;background:#fbfcff}
 .llm-form label{font-size:12.5px;display:flex;align-items:center;gap:7px}
@@ -1984,7 +1999,7 @@ body.nt-fs-open{overflow:hidden}
       id="chat-attach-btn" title="添加图片/文件（支持拖拽与 Ctrl+V 粘贴截图）"
       aria-label="添加图片或文件">📎</button>
     <textarea id="chat-input" placeholder="直接聊天、问答或 /help；可点击 📎、拖拽文件或 Ctrl+V 粘贴图片"></textarea>
-    <button class="btn primary" type="submit">发送</button>
+    <button class="btn primary" type="submit" id="chat-send-btn">发送</button>
   </form>
 </aside>
 
@@ -6892,10 +6907,32 @@ function appendChatConfirm(log, confirm){
   log.appendChild(wrap);
   log.scrollTop = log.scrollHeight;
 }
+const CHAT_THINKING_TEXT = "正在思考主人的问题喵......";
+const CHAT_REQUEST_TIMEOUT_MS = 120000;
+let CHAT_SENDING = false;
 let CHAT_ATTACHMENTS = [];
 let CHAT_UPLOADING = 0;
 let MAIL_DRAFT_STATE = null;
 let MAIL_DRAFT_BUSY = false;
+function normalizeChatSendText(text){
+  return String(text == null ? "" : text).trim() || "请查看附件";
+}
+function chatAttachmentPreviewItem(item){
+  const name = String((item && item.name) || "附件");
+  const mime = String((item && (item.mime || item.type)) || "");
+  const isImage = /^image\//.test(mime) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+  const src = String((item && (item.preview_url || item.local_url)) || "");
+  return {name, isImage, src: isImage ? src : ""};
+}
+function chatErrorBubbleText(err){
+  let detail = "";
+  if(err && typeof err === "object" && err.message != null){
+    detail = String(err.message).trim();
+  }else if(typeof err === "string"){
+    detail = err.trim();
+  }
+  return "请求失败：" + (detail || "网络异常或服务暂不可用") + "，请稍后重试。";
+}
 function renderChatAttachments(){
   const strip = $("#chat-attachment-strip");
   if(!strip) return;
@@ -6924,12 +6961,16 @@ function removeChatAttachment(id){
   CHAT_ATTACHMENTS.splice(index, 1);
   renderChatAttachments();
 }
-function clearChatAttachments(){
-  CHAT_ATTACHMENTS.forEach(item=>{
-    if(item.local_url && String(item.local_url).startsWith("blob:")){
+function revokeChatAttachmentUrls(list){
+  (list || []).forEach(item=>{
+    if(item && item.local_url && String(item.local_url).startsWith("blob:")){
       try{ URL.revokeObjectURL(item.local_url); }catch(err){}
     }
   });
+}
+function clearChatAttachments(options){
+  const keepUrls = Boolean(options && options.keepUrls);
+  if(!keepUrls) revokeChatAttachmentUrls(CHAT_ATTACHMENTS);
   CHAT_ATTACHMENTS = [];
   renderChatAttachments();
 }
@@ -7216,7 +7257,81 @@ function renderMailDraftCard(draft){
   log.scrollTop = log.scrollHeight;
   bindMailDraftCard(wrap.querySelector(".mail-draft-card"), draft);
 }
-async function loadChat(){
+function setChatSending(busy){
+  CHAT_SENDING = Boolean(busy);
+  const btn = $("#chat-send-btn");
+  if(btn){
+    btn.disabled = CHAT_SENDING;
+    btn.setAttribute("aria-busy", CHAT_SENDING ? "true" : "false");
+  }
+}
+function appendChatOptimisticUser(log, text, attachments){
+  const wrap = document.createElement("div");
+  wrap.className = "bubble user chat-optimistic";
+  wrap.setAttribute("data-chat-optimistic", "user");
+  const textEl = document.createElement("div");
+  textEl.className = "chat-optimistic-text";
+  textEl.textContent = text;
+  wrap.appendChild(textEl);
+  if(attachments && attachments.length){
+    const box = document.createElement("div");
+    box.className = "chat-msg-attachments";
+    attachments.forEach(item=>{
+      const preview = chatAttachmentPreviewItem(item);
+      const row = document.createElement("div");
+      row.className = "chat-msg-att";
+      if(preview.isImage && preview.src){
+        const img = document.createElement("img");
+        img.className = "chat-msg-att-thumb";
+        img.src = preview.src;
+        img.alt = preview.name;
+        row.appendChild(img);
+      }else{
+        const icon = document.createElement("span");
+        icon.className = "chat-msg-att-icon";
+        icon.textContent = "📎";
+        row.appendChild(icon);
+      }
+      const name = document.createElement("span");
+      name.className = "chat-msg-att-name";
+      name.textContent = preview.name;
+      row.appendChild(name);
+      box.appendChild(row);
+    });
+    wrap.appendChild(box);
+  }
+  log.appendChild(wrap);
+  return wrap;
+}
+function appendChatThinking(log){
+  const wrap = document.createElement("div");
+  wrap.className = "bubble assistant chat-thinking";
+  wrap.setAttribute("data-chat-optimistic", "assistant");
+  wrap.setAttribute("role", "status");
+  wrap.textContent = CHAT_THINKING_TEXT;
+  log.appendChild(wrap);
+  return wrap;
+}
+function replaceChatPlaceholderError(placeholder, message){
+  const text = String(message || chatErrorBubbleText());
+  const log = $("#chat-log");
+  if(placeholder && placeholder.parentNode){
+    placeholder.classList.remove("chat-thinking");
+    placeholder.classList.add("chat-error");
+    placeholder.removeAttribute("role");
+    placeholder.textContent = text;
+  }else if(log){
+    const div = document.createElement("div");
+    div.className = "bubble assistant chat-error";
+    div.setAttribute("data-chat-optimistic", "assistant");
+    div.textContent = text;
+    log.appendChild(div);
+  }
+  if(log) log.scrollTop = log.scrollHeight;
+}
+async function loadChat(options){
+  options = options || {};
+  if(CHAT_SENDING && !options.fromSend) return false;
   try{
     const data = await api("/api/chat" + chatSessionQuery());
     const log = $("#chat-log"); log.innerHTML = "";
@@ -7229,22 +7344,47 @@ async function loadChat(){
     if(data.mail_draft) renderMailDraftCard(data.mail_draft);
     else { removeMailDraftCards(); MAIL_DRAFT_STATE = null; }
     log.scrollTop = log.scrollHeight;
-  }catch(err){ /* 聊天历史读取失败不打扰主界面 */ }
+    return true;
+  }catch(err){ /* 聊天历史读取失败不打扰主界面 */ return false; }
 }
 async function sendChatMessage(message){
-  const text = String(message||"").trim();
-  const attachment_ids = CHAT_ATTACHMENTS.map(item=>item.id).filter(Boolean);
-  if(!text && !attachment_ids.length) return;
+  const rawText = String(message||"").trim();
+  const pendingAttachments = CHAT_ATTACHMENTS.map(item=>Object.assign({}, item));
+  const attachment_ids = pendingAttachments.map(item=>item.id).filter(Boolean);
+  if(!rawText && !attachment_ids.length) return;
   if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
+  if(CHAT_SENDING){ toast("正在思考，请稍候"); return; }
+  const displayText = normalizeChatSendText(rawText);
+  const log = $("#chat-log");
+  const input = $("#chat-input");
+  if(input) input.value = "";
+  clearChatAttachments({keepUrls: true});
+  let placeholder = null;
+  if(log){
+    appendChatOptimisticUser(log, displayText, pendingAttachments);
+    placeholder = appendChatThinking(log);
+    log.scrollTop = log.scrollHeight;
+  }
+  setChatSending(true);
+  let timer = null;
   try{
-    const data = await api("/api/chat",{method:"POST",
-      body:JSON.stringify({message:text || "请查看附件", client_id:CLIENT_ID,
+    const request = api("/api/chat",{method:"POST",
+      body:JSON.stringify({message:displayText, client_id:CLIENT_ID,
         attachment_ids})});
-    clearChatAttachments();
-    await loadChat();
-    const log = $("#chat-log");
+    const timeoutPromise = new Promise((_, reject)=>{
+      timer = setTimeout(()=>reject(new Error("请求超时")), CHAT_REQUEST_TIMEOUT_MS);
+    });
+    const data = await Promise.race([request, timeoutPromise]);
+    if(timer){ clearTimeout(timer); timer = null; }
+    const loaded = await loadChat({fromSend: true});
+    if(!loaded && placeholder && placeholder.parentNode){
+      placeholder.classList.remove("chat-thinking");
+      placeholder.classList.add("chat-assistant-reply");
+      placeholder.textContent = String(data.reply || "").trim() || "（无回复）";
+      renderMath(placeholder);
+    }
     if(data.mail_draft) renderMailDraftCard(data.mail_draft);
-    if(data.confirm) appendChatConfirm(log, data.confirm);
+    if(data.confirm) appendChatConfirm($("#chat-log"), data.confirm);
     if(data.response && data.response.result && data.response.result.guidance){
       const tip = document.createElement("div");
       tip.className = "bubble assistant";
@@ -7253,18 +7393,29 @@ async function sendChatMessage(message){
         chatPanel.classList.remove("open");
         $("#settings-toggle").click();
       };
-      log.appendChild(tip);
-      log.scrollTop = log.scrollHeight;
+      const logEl = $("#chat-log");
+      if(logEl){
+        logEl.appendChild(tip);
+        logEl.scrollTop = logEl.scrollHeight;
+      }
     }
-  }catch(err){ toast(err.message); }
+    if(loaded) revokeChatAttachmentUrls(pendingAttachments);
+  }catch(err){
+    const logEl = $("#chat-log");
+    if(logEl) logEl.scrollTop = logEl.scrollHeight;
+    replaceChatPlaceholderError(placeholder, chatErrorBubbleText(err));
+  }finally{
+    if(timer) clearTimeout(timer);
+    setChatSending(false);
+  }
 }
 $("#chat-form").onsubmit = async (event)=>{
   event.preventDefault();
+  if(CHAT_SENDING) return;
   const input = $("#chat-input");
   const message = input.value.trim();
   if(!message && !CHAT_ATTACHMENTS.length) return;
   if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
-  input.value = "";
   await sendChatMessage(message);
 };
 
