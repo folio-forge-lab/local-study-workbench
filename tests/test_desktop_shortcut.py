@@ -65,7 +65,7 @@ class IconTests(unittest.TestCase):
             icons = shortcut.ensure_icon(tmp, sizes=(16, 32))
             self.assertTrue(icons["ico"].is_file())
             self.assertTrue(icons["png"].is_file())
-            self.assertIn(tmp, str(icons["ico"]))
+            self.assertIn(str(Path(tmp).resolve()), str(icons["ico"]))
             header = icons["ico"].read_bytes()[:6]
             self.assertEqual(struct.unpack("<HHH", header)[2], 2)
         svg = shortcut.ICON_SVG

@@ -160,7 +160,8 @@ class DaemonHeartbeatsUnitTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORKBENCH_DAEMON_HEARTBEATS_FILE", None)
             self.assertEqual(resolve_heartbeat_file(data_dir),
-                             self.tmp / "state" / "daemon_heartbeats.json")
+                             data_dir.resolve().parent / "state" /
+                             "daemon_heartbeats.json")
             override = self.tmp / "custom.json"
             os.environ["WORKBENCH_DAEMON_HEARTBEATS_FILE"] = str(override)
             self.assertEqual(resolve_heartbeat_file(data_dir), override)

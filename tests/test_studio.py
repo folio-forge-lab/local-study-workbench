@@ -90,7 +90,7 @@ class StudioTests(unittest.TestCase):
 
     def test_launch_uses_pythonw_and_no_browser(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
+            home = Path(tmp).resolve()
             launcher = home / "app_launcher.py"
             launcher.write_text("# fake launcher\n", encoding="utf-8")
             old = os.environ.get(studio.STUDIO_HOME_ENV)

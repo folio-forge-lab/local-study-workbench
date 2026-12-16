@@ -51,7 +51,7 @@ class SemesterRegistryTests(unittest.TestCase):
 
     def test_workspace_view_and_path_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             (root / "courses" / "legacy-course").mkdir(parents=True)
             (root / "courses" / "legacy-course" / "sessions_index.json").write_text(
                 "{}", encoding="utf-8")
