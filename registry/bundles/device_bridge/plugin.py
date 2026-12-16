@@ -48,7 +48,7 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v7"
+_CACHE_VERSION = "folioforge-shell-v8"
 ENDPOINT_KINDS = ("lan", "mesh", "tunnel_named", "tunnel_quick")
 ENDPOINT_LABELS = {
     "lan": "局域网直连",
@@ -1069,18 +1069,27 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).then(response => {
-      if (response.ok) {
-        const copy = response.clone();
-        caches.open(CACHE).then(cache => cache.put("/", copy)).catch(() => {});
+    // Cache-First / Stale-While-Revalidate：本地已有应用壳时 0ms 直接返回缓存页面，
+    // 同时在后台静默拉取新版 HTML 覆盖缓存，避免公网隧道下载期间出现白屏。
+    event.respondWith(caches.match("/").then(cached => {
+      const network = fetch(request).then(response => {
+        if (response && response.ok) {
+          const copy = response.clone();
+          const target = url.pathname === "/" || url.pathname === ""
+            ? new URL("/", url.origin).href : request;
+          caches.open(CACHE).then(cache => cache.put(target, copy)).catch(() => {});
+        }
+        return response;
+      });
+      if (cached) {
+        event.waitUntil(network.catch(() => {}).then(() => {}));
+        return cached;
       }
-      return response;
-    }).catch(() => {
-      return caches.match("/offline-diag").then(hit => {
+      return network.catch(() => caches.match("/offline-diag").then(hit => {
         return hit || new Response(OFFLINE_DIAG, {
           headers: {"Content-Type": "text/html; charset=utf-8"}
         });
-      });
+      }));
     }));
     return;
   }

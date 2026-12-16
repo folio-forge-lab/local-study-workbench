@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import gzip
+
 import copy
 import json
 import os
@@ -71,6 +73,11 @@ from .weakness_summary import (
 )
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+GZIP_MIN_BYTES = 1024
+GZIP_CONTENT_TYPES = (
+    "application/javascript", "application/json", "application/xml",
+    "application/xhtml+xml", "application/rss+xml", "image/svg+xml",
+)
 # 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 MAX_UPLOAD_BODY_BYTES = 96 * 1024 * 1024
@@ -138,6 +145,29 @@ CONTENT_TYPES = {
     ".flac": "audio/flac",
     ".aac": "audio/aac",
 }
+
+
+def accepts_gzip(value: object) -> bool:
+    for segment in str(value or "").split(","):
+        parts = segment.strip().split(";")
+        if not parts or parts[0].strip().lower() != "gzip":
+            continue
+        quality = 1.0
+        for param in parts[1:]:
+            text = param.strip().lower()
+            if text.startswith("q="):
+                try:
+                    quality = float(text[2:])
+                except ValueError:
+                    quality = 0.0
+        if quality > 0:
+            return True
+    return False
+
+
+def is_compressible_type(content_type: str) -> bool:
+    base = str(content_type or "").split(";", 1)[0].strip().lower()
+    return base.startswith("text/") or base in GZIP_CONTENT_TYPES
 
 
 def token_path(root: Path) -> Path:
@@ -253,19 +283,38 @@ class WebHandler(BaseHTTPRequestHandler):
     def _send(self, body: bytes, *, status: int = 200,
               content_type: str = "application/json; charset=utf-8",
               extra_headers: dict[str, str] | None = None) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Content-Type-Options", "nosniff")
         headers = dict(extra_headers or {})
         for key, value in (getattr(self, "_auth_headers", None) or {}).items():
             headers.setdefault(str(key), str(value))
+        existing_encoding = any(
+            str(key).lower() == "content-encoding" and str(value).strip()
+            for key, value in headers.items())
+        payload = body
+        if (not existing_encoding and status not in (204, 304)
+                and self.command != "HEAD"
+                and len(body) > GZIP_MIN_BYTES
+                and is_compressible_type(content_type)
+                and accepts_gzip(self.headers.get("Accept-Encoding", ""))):
+            payload = gzip.compress(body, compresslevel=6)
+            headers["Content-Encoding"] = "gzip"
+            vary_key = next((key for key in headers
+                             if str(key).lower() == "vary"), "Vary")
+            vary_value = str(headers.get(vary_key) or "")
+            if "accept-encoding" not in vary_value.lower():
+                headers[vary_key] = (vary_value + ", Accept-Encoding").lstrip(", ") \
+                    if vary_value else "Accept-Encoding"
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in headers.items():
+            if str(key).lower() == "content-length":
+                continue
             self.send_header(str(key), str(value))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
 
     def _cors_headers(self) -> dict[str, str]:
         origin = (self.headers.get("Origin") or "").strip()
@@ -707,6 +756,15 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._serve_file(resolved["path"], resolved["suffix"])
             elif path == "/api/overview":
                 self._json(data.overview(workspace, self._registry()))
+            elif path == "/api/today":
+                self._json({
+                    "ok": True,
+                    "overview": data.overview(workspace, self._registry()),
+                    "affairs": data.affairs_view(workspace),
+                    "timetable": view_payload(
+                        workspace.root, workspace.semester_id,
+                        workspace.semester_start_date(workspace.semester_id)),
+                })
             elif path == "/api/affairs":
                 self._json(data.affairs_view(workspace))
             elif path == "/api/timetable":

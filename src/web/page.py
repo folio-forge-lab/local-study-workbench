@@ -1232,8 +1232,48 @@ body.nt-fs-open{overflow:hidden}
 .mobile-only,.mobile-more-btn,.mobile-sheet,.mobile-sheet-mask,
 .mobile-aside-head,.mobile-aside-mask{display:none}
 @keyframes ffMobileIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
-@media(max-width:767px){
+@media(max-width:768px){
   html,body{max-width:100%;overflow-x:clip}
+  .topbar{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;
+    gap:6px;min-width:0;flex-wrap:nowrap}
+  .topbar .tabs{display:none!important}
+  .topbar .brand{flex:none;gap:0}
+  .topbar .brand b,.topbar .brand small{display:none}
+  .topbar .logo{width:30px;height:30px;border-radius:9px;font-size:12px}
+  .top-actions{flex:1;min-width:0;justify-content:flex-end;gap:6px;overflow:hidden}
+  .top-actions>*{display:none}
+  .top-actions>#pairing-toggle{display:inline-flex;flex:none;height:44px;
+    min-height:44px;padding:0 9px;font-size:12px;border-radius:11px;white-space:nowrap}
+  .pairing-long{display:none}
+  .pairing-short{display:inline}
+  .top-actions>.semester-select{display:inline-block;flex:0 1 124px;max-width:124px;
+    min-width:0;height:44px;font-size:12px;padding:0 28px 0 9px}
+  .top-actions>#teaching-week{display:inline-flex;max-width:76px;
+    overflow:hidden;text-overflow:ellipsis;font-size:10.5px;padding:2px 7px}
+  .top-actions>.mobile-more-btn,.mobile-more-btn{display:inline-flex;width:44px;height:44px;
+    min-width:44px;padding:0;font-size:20px;line-height:1;background:var(--soft);
+    border-color:var(--line)}
+  .mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:45;
+    background:rgba(255,255,255,.96);border-top:1px solid var(--line);
+    padding:4px max(6px,env(safe-area-inset-left)) calc(4px + env(safe-area-inset-bottom));
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+  .mobile-nav button{flex:1;min-width:0;border:0;background:transparent;color:var(--muted);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    min-height:52px;padding:4px 2px;font-size:10.5px;font-weight:600;border-radius:11px}
+  .mobile-nav button i{font-style:normal;font-size:18px;line-height:1}
+  .mobile-nav button.active{color:var(--blue);background:var(--blue-soft)}
+  main{padding:10px 10px calc(86px + env(safe-area-inset-bottom));
+    max-width:100%;min-width:0}
+  .card{padding:13px;border-radius:14px;margin-bottom:11px}
+  .dash-grid,.grid2,.affairs-workspace,.notes-layout,.notes-split,.form-grid,
+  .setup-grid,.onboard-steps,.tablet-grid,.calendar-mode{
+    grid-template-columns:minmax(0,1fr)!important}
+  .kpi-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:6px;width:100%;min-width:0;flex:0 0 auto;margin:0}
+  .kpi-pill{min-width:0;justify-content:center;padding:8px 6px;
+    white-space:normal;text-align:center;flex-wrap:wrap}
+  .hero{padding:14px;flex-direction:column;align-items:stretch;gap:10px}
+  .hero h1{font-size:19px;overflow-wrap:anywhere}
 }
 .layout-mobile{overscroll-behavior-y:none}
 .layout-mobile .topbar{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;
@@ -2539,16 +2579,24 @@ function applyInfoFeedSummary(data, reason){
 function hydrateHomeFromCache(){
   const snap = readHomeSnapshot();
   if(!snap) return false;
-  if(snap.overview && typeof snap.overview === "object"){
-    LAST_OVERVIEW = snap.overview;
+  const today = (snap.today && typeof snap.today === "object") ? snap.today : {};
+  const overview = snap.overview || today.overview;
+  const affairs = snap.affairs || today.affairs;
+  const timetable = snap.timetable || today.timetable;
+  if(overview && typeof overview === "object") LAST_OVERVIEW = overview;
+  if(affairs && typeof affairs === "object") LAST_AFFAIRS = affairs;
+  if(timetable && typeof timetable === "object") TIMETABLE = timetable;
+  if(LAST_OVERVIEW){
     try{ renderOnboarding(LAST_OVERVIEW); }catch(err){}
-    try{ renderOverviewKpis(); }catch(err){}
     try{ renderSprintCard(LAST_OVERVIEW); renderExamCard(LAST_OVERVIEW); }catch(err){}
   }
-  if(snap.affairs && typeof snap.affairs === "object"){
-    LAST_AFFAIRS = snap.affairs;
+  if(LAST_AFFAIRS){
     try{ renderTodayDdls(LAST_AFFAIRS); }catch(err){}
   }
+  if(TIMETABLE){
+    try{ renderTodayTimetable(); renderTimetableBody(); }catch(err){}
+  }
+  if(LAST_OVERVIEW){ try{ renderOverviewKpis(); }catch(err){} }
   if(snap.daemons && typeof snap.daemons === "object"){
     DAEMON_HEARTBEATS = snap.daemons;
     try{ renderDaemonHeartbeatCards(); }catch(err){}
@@ -2564,16 +2612,70 @@ function hydrateHomeFromCache(){
   try{ renderHealthBrief(); }catch(err){}
   return true;
 }
+let TODAY_BUNDLE_PROMISE = null;
+function normalizeTodayBundle(payload){
+  const bundle = (payload && typeof payload === "object") ? payload : {};
+  return {
+    ok: bundle.ok !== false,
+    overview: (bundle.overview && typeof bundle.overview === "object") ? bundle.overview : null,
+    affairs: (bundle.affairs && typeof bundle.affairs === "object") ? bundle.affairs : null,
+    timetable: (bundle.timetable && typeof bundle.timetable === "object") ? bundle.timetable : null
+  };
+}
+function fetchTodayBundle(){
+  if(TODAY_BUNDLE_PROMISE) return TODAY_BUNDLE_PROMISE;
+  TODAY_BUNDLE_PROMISE = (async ()=>{
+    try{
+      return normalizeTodayBundle(await api("/api/today"));
+    }catch(err){
+      const settled = await Promise.allSettled([
+        api("/api/overview"), api("/api/affairs"), api("/api/timetable")
+      ]);
+      const bundle = {
+        ok: settled.some(item=>item.status === "fulfilled"),
+        overview: settled[0].status === "fulfilled" ? settled[0].value : null,
+        affairs: settled[1].status === "fulfilled" ? settled[1].value : null,
+        timetable: settled[2].status === "fulfilled" ? settled[2].value : null
+      };
+      if(!bundle.ok) throw err;
+      return bundle;
+    }
+  })().finally(()=>{ TODAY_BUNDLE_PROMISE = null; });
+  return TODAY_BUNDLE_PROMISE;
+}
+function applyTodayBundle(bundle){
+  const data = normalizeTodayBundle(bundle);
+  let changed = false;
+  if(data.overview){ LAST_OVERVIEW = data.overview; changed = true; }
+  if(data.affairs){ LAST_AFFAIRS = data.affairs; changed = true; }
+  if(data.timetable){ TIMETABLE = data.timetable; changed = true; }
+  if(!changed) return data;
+  writeHomeSnapshot({
+    overview: LAST_OVERVIEW,
+    affairs: LAST_AFFAIRS,
+    timetable: TIMETABLE,
+    today: {ok: true, overview: LAST_OVERVIEW, affairs: LAST_AFFAIRS, timetable: TIMETABLE}
+  });
+  try{ if(LAST_OVERVIEW){ renderOnboarding(LAST_OVERVIEW); renderSprintCard(LAST_OVERVIEW); renderExamCard(LAST_OVERVIEW); } }catch(err){}
+  try{ if(LAST_AFFAIRS) renderTodayDdls(LAST_AFFAIRS); }catch(err){}
+  try{ if(TIMETABLE){ renderTodayTimetable(); renderTimetableBody(); } }catch(err){}
+  try{ renderOverviewKpis(); }catch(err){}
+  try{ renderHealthBrief(); }catch(err){}
+  return data;
+}
+async function refreshTodayCore(){
+  return applyTodayBundle(await fetchTodayBundle());
+}
 async function refreshHomeFastData(reason){
-  // 并行刷新首屏关键数据（健康探针、资讯未读、守护心跳、考前速查），复用连接不阻塞缓存渲染。
+  // 所有首屏接口完全并行发出（健康、资讯未读、守护心跳、考前速查、今日概览/课表/DDL），不阻塞本地快照渲染。
   const tasks = [
     checkService(),
     refreshInfoFeedUnread(reason),
     loadDaemonHeartbeats(),
-    loadWeaknessSummary()
+    loadWeaknessSummary(),
+    refreshTodayCore()
   ].map(task=>Promise.resolve(task).catch(()=>null));
-  await Promise.all(tasks);
-  return tasks;
+  return Promise.allSettled(tasks);
 }
 function renderHealthStrip(data){
   if(data) HEALTH = data;
@@ -4787,11 +4889,11 @@ function renderWidgets(overview){
 async function loadToday(){
   hydrateHomeFromCache();
   try{
-    const [overview, affairs] = await Promise.all([
-      api("/api/overview"), api("/api/affairs")]);
-    LAST_OVERVIEW = overview;
-    LAST_AFFAIRS = affairs;
-    writeHomeSnapshot({overview: overview, affairs: affairs});
+    const settled = await Promise.allSettled([fetchTodayBundle()]);
+    if(settled[0].status !== "fulfilled") throw settled[0].reason;
+    const bundle = applyTodayBundle(settled[0].value);
+    const overview = bundle.overview || LAST_OVERVIEW || {};
+    const affairs = bundle.affairs || LAST_AFFAIRS || {};
     renderOnboarding(overview);
     renderOverviewKpis();
     renderTodayDdls(affairs);
@@ -4835,7 +4937,8 @@ async function loadToday(){
     renderWidgets(overview);
     loadTriage();
     if(HEALTH) renderHealthBrief(); else loadHealth();
-    loadTimetable();
+    if(TIMETABLE){ renderTodayTimetable(); renderTimetableBody(); }
+    else loadTimetable();
     bindEmptyActions($("#tab-today"));
   }catch(err){
     $("#today-ddls").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
@@ -5940,11 +6043,14 @@ function renderTimetableBody(){
   });
 }
 async function loadTimetable(){
+  let ok = false;
   try{
     TIMETABLE = await api("/api/timetable");
+    ok = true;
   }catch(err){
     TIMETABLE = null;
   }
+  if(ok && TIMETABLE) writeHomeSnapshot({timetable: TIMETABLE});
   renderTodayTimetable();
   renderTimetableBody();
   renderOverviewKpis();
@@ -6881,20 +6987,22 @@ function applyDeviceBridgeState(){
 const FOREGROUND_SYNC_DEBOUNCE_MS = 4000;
 let FOREGROUND_SYNC = null;
 async function refreshInfoFeedUnread(reason){
-  if(!pluginEnabled("info_feed")) return null;
+  const knownPlugins = (PLUGIN_META.plugins || []);
+  if(knownPlugins.length && !pluginEnabled("info_feed")) return null;
   const data = await api("/api/info_feed?summary=1");
   applyInfoFeedSummary(data, reason);
   writeHomeSnapshot({info_feed: data});
   return data;
 }
 function runForegroundInstantSync(reason){
-  // 切回前台先用本地快照 0ms 渲染，再并行刷新健康 / 资讯未读 / 守护心跳 / 考前速查与链路复位回放。
+  // 切回前台先用本地快照 0ms 渲染，再并行刷新健康 / 资讯未读 / 守护心跳 / 考前速查 / 概览课表 DDL 与链路复位回放。
   hydrateHomeFromCache();
   const tasks = [
     checkService(),
     refreshInfoFeedUnread(reason),
     loadDaemonHeartbeats(),
-    loadWeaknessSummary()
+    loadWeaknessSummary(),
+    refreshTodayCore()
   ].map(task=>Promise.resolve(task).catch(()=>null));
   if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
     tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));
@@ -6904,7 +7012,7 @@ function runForegroundInstantSync(reason){
       connectDeviceEvents({force: true});
     }).catch(()=>null));
   }
-  return Promise.all(tasks);
+  return Promise.allSettled(tasks);
 }
 function installForegroundInstantSync(){
   if(FOREGROUND_SYNC) return FOREGROUND_SYNC;
@@ -6985,9 +7093,12 @@ async function checkService(){
     return null;
   }
 }
+/* 同步首帧水合：脚本解析到此立即用本地快照渲染，不等待网络请求、插件注册或 BridgeRouter 探测。 */
+hydrateHomeFromCache();
 document.addEventListener("DOMContentLoaded", async ()=>{
   AFFAIRS_VIEW = readAffairsView();
   hydrateHomeFromCache();
+  const coldFast = refreshHomeFastData("cold_start");
   try{
     const calMode = new URLSearchParams(location.search || "").get("cal");
     if(calMode === "month" || calMode === "week"){
@@ -6997,8 +7108,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   try{ await loadSemesters(); }catch(err){ /* 学期注册表不可用时保持默认值 */ }
   try{ await refreshPlugins(false, true); }catch(err){ /* 插件清单不可用时保持基础三标签 */ }
   hydrateHomeFromCache();
-  const fastRefresh = refreshHomeFastData("cold_start");
-  await Promise.allSettled([fastRefresh, loadHealth()]);
+  await Promise.allSettled([coldFast, loadHealth()]);
   loadChat(); bindEmptyActions(document);
   refreshImportSpaceSelect(); bindImportHub();
   let initial = (location.hash||"").replace("#","").split("/")[0];

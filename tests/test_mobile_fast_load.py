@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""移动端首屏/切前台：公网直锁、SWR 快照秒开、并行刷新与薄弱点空态去重。"""
+"""移动端首屏：SWR 快照、/api/today 水合、纯 CSS 移动首帧与并行刷新接线。"""
 from __future__ import annotations
 
 import json
@@ -30,34 +30,41 @@ class FastLoadWiringTests(unittest.TestCase):
         for marker in (
                 "folioforge_home_snapshot_v1", "readHomeSnapshot",
                 "writeHomeSnapshot", "hydrateHomeFromCache",
-                "refreshHomeFastData", "Promise.all", "home_snapshot"):
+                "refreshHomeFastData", "refreshTodayCore", "fetchTodayBundle",
+                "/api/today", "Promise.allSettled", "home_snapshot"):
             self.assertIn(marker, PAGE)
         load_today = self._slice("async function loadToday(){",
                                  "/* ---------- 空间与资料 ---------- */")
         self.assertLess(load_today.index("hydrateHomeFromCache()"),
-                        load_today.index("await Promise.all"),
+                        load_today.index("await Promise.allSettled"),
                         "loadToday must render cached snapshot before awaiting network")
-        self.assertIn("writeHomeSnapshot({overview: overview, affairs: affairs})",
-                      load_today)
+        self.assertIn("fetchTodayBundle()", load_today)
+        self.assertIn("applyTodayBundle(", load_today)
         fast = self._slice("async function refreshHomeFastData(",
                            "function renderHealthStrip(data){")
         for endpoint in ("checkService()", "refreshInfoFeedUnread(reason)",
-                         "loadDaemonHeartbeats()", "loadWeaknessSummary()"):
+                         "loadDaemonHeartbeats()", "loadWeaknessSummary()",
+                         "refreshTodayCore()"):
             self.assertIn(endpoint, fast)
-        self.assertIn("Promise.all(tasks)", fast)
+        self.assertIn("Promise.allSettled(tasks)", fast)
         foreground = self._slice("function runForegroundInstantSync(",
                                  "function installForegroundInstantSync(")
         self.assertIn("hydrateHomeFromCache()", foreground)
-        self.assertIn("Promise.all(tasks)", foreground)
+        self.assertIn("refreshTodayCore()", foreground)
+        self.assertIn("Promise.allSettled(tasks)", foreground)
         for marker in ("/api/health", "/api/info_feed?summary=1",
-                       "/api/daemons/heartbeats", "/api/study/weakness_summary"):
+                       "/api/daemons/heartbeats", "/api/study/weakness_summary",
+                       "/api/today"):
             self.assertIn(marker, PAGE)
+        # 同步首帧水合在 DOMContentLoaded 与任何 await 之前顶层执行
+        top_hydrate = PAGE.index("/* 同步首帧水合")
+        dom_ready = PAGE.index('document.addEventListener("DOMContentLoaded"')
+        self.assertLess(top_hydrate, dom_ready)
         cold = self._slice('document.addEventListener("DOMContentLoaded"',
                            '$("#plugin-center").onclick')
         self.assertIn("hydrateHomeFromCache()", cold)
         self.assertIn('refreshHomeFastData("cold_start")', cold)
-        self.assertIn("Promise.allSettled([fastRefresh, loadHealth()])", cold)
-        # 前台/联网事件同步触发缓存渲染
+        self.assertIn("Promise.allSettled([coldFast, loadHealth()])", cold)
         install = self._slice("function installForegroundInstantSync(",
                               "async function checkService(){")
         self.assertIn("hydrateHomeFromCache()", install)
@@ -67,6 +74,19 @@ class FastLoadWiringTests(unittest.TestCase):
         weakness = self._slice("async function loadWeaknessSummary(){",
                                "const HOME_SNAPSHOT_KEY")
         self.assertIn("writeHomeSnapshot({weakness: WEAKNESS_SUMMARY})", weakness)
+        timetable = self._slice("async function loadTimetable(){",
+                                "function openTimetableEditor")
+        self.assertIn("writeHomeSnapshot({timetable: TIMETABLE})", timetable)
+
+    def test_pure_css_mobile_first_frame_layout(self) -> None:
+        start = PAGE.index("@media(max-width:768px)")
+        end = PAGE.index("/* ---------- 多端", start) if "/* ---------- 多端" in PAGE[start:] else start + 4000
+        block = PAGE[start:end]
+        self.assertIn(".topbar .tabs{display:none!important}", block)
+        self.assertIn(".mobile-nav{display:flex", block)
+        self.assertIn("grid-template-columns:minmax(0,1fr)!important", block)
+        self.assertIn(".top-actions>#pairing-toggle{display:inline-flex", block)
+        self.assertIn(".top-actions>.mobile-more-btn", block)
 
     def test_weakness_empty_state_not_duplicated(self) -> None:
         if not NODE:
@@ -121,7 +141,7 @@ eval(src.slice(start, end));
         self.assertNotIn("暂无模考或错题薄弱点数据", result["sub"])
         self.assertEqual(result["toggle"], "true")
 
-    def test_swr_cache_hydrates_sync_and_refresh_parallel(self) -> None:
+    def test_swr_cache_hydrates_today_timetable_sync_and_refreshes_parallel(self) -> None:
         if not NODE:
             self.skipTest("node 不可用")
         harness = r"""
@@ -135,12 +155,15 @@ let LAST_AFFAIRS = null;
 let HEALTH = null;
 let DAEMON_HEARTBEATS = null;
 let WEAKNESS_SUMMARY = null;
+let TIMETABLE = null;
 const rendered = [];
 const renderOnboarding = () => rendered.push('onboarding');
 const renderOverviewKpis = () => rendered.push('kpis');
 const renderSprintCard = () => rendered.push('sprint');
 const renderExamCard = () => rendered.push('exam');
 const renderTodayDdls = () => rendered.push('ddls');
+const renderTodayTimetable = () => rendered.push('timetable');
+const renderTimetableBody = () => rendered.push('timetableBody');
 const renderDaemonHeartbeatCards = () => rendered.push('heartbeats');
 const renderWeaknessCard = () => rendered.push('weakness');
 const renderHealthBrief = () => rendered.push('health');
@@ -151,8 +174,13 @@ const CustomEvent = function(name, init){ this.type = name; this.detail = init &
 const localStorage = {
   _data: {
     folioforge_home_snapshot_v1: JSON.stringify({
-      overview: {spaces: [{name: '示例空间'}], totals: {}},
-      affairs: {pending_ddls: [{title: '示例待办', due: '2026-12-17 10:00'}]},
+      today: {
+        overview: {spaces: [{name: '示例空间'}], totals: {red: 1},
+          ddls: {pending: 2}, exams: [{name: '示例考试', days_left: 5}]},
+        affairs: {pending_ddls: [{title: '示例待办', due: '2026-12-17 10:00'}]},
+        timetable: {entries: [{id: 't1', title: '示例课程'}],
+          today: {date: '2026-12-16', items: [{entry: {title: '示例课程'}}]}}
+      },
       info_feed: {counts: {unread: 4}, unread_items: []},
       daemons: {available: true, daemons: []},
       weakness: {available: false, subjects: [], message: '暂无模考或错题薄弱点数据'},
@@ -170,26 +198,45 @@ const daemonCalls = [];
 const loadDaemonHeartbeats = () => { daemonCalls.push(1); return Promise.resolve({}); };
 const weakCalls = [];
 const loadWeaknessSummary = () => { weakCalls.push(1); return Promise.resolve({}); };
+const apiCalls = [];
+const api = async (path) => {
+  apiCalls.push(path);
+  if (path === '/api/today') return {
+    ok: true,
+    overview: {spaces: [{name: '新空间'}], totals: {}},
+    affairs: {pending_ddls: [{title: '刷新待办'}]},
+    timetable: {entries: [{id: 't2', title: '刷新课程'}],
+      today: {date: '2026-12-16', items: []}}
+  };
+  throw new Error('unexpected api ' + path);
+};
 eval(src.slice(start, end));
 const hydrated = hydrateHomeFromCache();
 const before = rendered.slice();
 const snapshotBefore = {
   overview: LAST_OVERVIEW && LAST_OVERVIEW.spaces && LAST_OVERVIEW.spaces[0].name,
   affairs: LAST_AFFAIRS && LAST_AFFAIRS.pending_ddls.length,
+  timetable: TIMETABLE && TIMETABLE.entries && TIMETABLE.entries[0].id,
   daemon: DAEMON_HEARTBEATS && DAEMON_HEARTBEATS.available,
   weakness: WEAKNESS_SUMMARY && WEAKNESS_SUMMARY.available,
   health: HEALTH && HEALTH.status,
   events: events.map(ev => ev.type + ':' + (ev.detail && ev.detail.reason)),
-  callsDuringHydrate: checkCalls + infoCalls.length + daemonCalls.length + weakCalls.length
+  callsDuringHydrate: apiCalls.length
 };
 writeHomeSnapshot({weakness: {available: true, subjects: []}});
-const saved = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']);
+const savedBeforeRefresh = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']);
 (async () => {
-  await refreshHomeFastData('probe');
+  const settled = await refreshHomeFastData('probe');
+  const afterSaved = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']);
   process.stdout.write(JSON.stringify({
-    hydrated, before, snapshotBefore, savedWeakness: saved.weakness.available,
-    savedOverview: Boolean(saved.overview),
-    checkCalls, infoCalls, daemonCalls: daemonCalls.length, weakCalls: weakCalls.length
+    hydrated, before, snapshotBefore, savedWeakness: savedBeforeRefresh.weakness.available,
+    savedToday: Boolean(savedBeforeRefresh.today),
+    savedOverview: Boolean(savedBeforeRefresh.overview),
+    afterOverview: LAST_OVERVIEW && LAST_OVERVIEW.spaces && LAST_OVERVIEW.spaces[0].name,
+    afterTimetable: TIMETABLE && TIMETABLE.entries && TIMETABLE.entries[0].id,
+    afterTodaySnapshot: Boolean(afterSaved.today && afterSaved.overview && afterSaved.timetable),
+    checkCalls, infoCalls, daemonCalls: daemonCalls.length, weakCalls: weakCalls.length,
+    apiCalls, settledCount: Array.isArray(settled) ? settled.length : -1
   }));
 })().catch(err => { console.error(err); process.exit(1); });
 """
@@ -209,21 +256,29 @@ const saved = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']);
                          "cache hydration must render synchronously before any network call")
         self.assertEqual(result["snapshotBefore"]["overview"], "示例空间")
         self.assertEqual(result["snapshotBefore"]["affairs"], 1)
+        self.assertEqual(result["snapshotBefore"]["timetable"], "t1")
         self.assertTrue(result["snapshotBefore"]["daemon"])
         self.assertFalse(result["snapshotBefore"]["weakness"])
         self.assertEqual(result["snapshotBefore"]["health"], "healthy")
         self.assertEqual(result["snapshotBefore"]["events"],
                          ["folioforge:info-feed-refresh:cache"])
         for item in ("onboarding", "kpis", "sprint", "exam", "ddls",
+                     "timetable", "timetableBody",
                      "heartbeats", "weakness", "health",
                      "badge:info_feed:4"):
             self.assertIn(item, result["before"])
         self.assertTrue(result["savedWeakness"])
-        self.assertTrue(result["savedOverview"])
+        self.assertTrue(result["savedToday"])
+        self.assertFalse(result["savedOverview"])
         self.assertEqual(result["checkCalls"], 1)
         self.assertEqual(result["infoCalls"], ["probe"])
         self.assertEqual(result["daemonCalls"], 1)
         self.assertEqual(result["weakCalls"], 1)
+        self.assertEqual(result["apiCalls"], ["/api/today"])
+        self.assertEqual(result["settledCount"], 5)
+        self.assertEqual(result["afterOverview"], "新空间")
+        self.assertEqual(result["afterTimetable"], "t2")
+        self.assertTrue(result["afterTodaySnapshot"])
 
 
 if __name__ == "__main__":

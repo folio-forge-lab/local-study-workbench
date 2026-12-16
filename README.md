@@ -299,7 +299,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新、`GET /api/study/weakness_summary` 考前速查卡片刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
-| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（概览 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）0ms 渲染后经 `Promise.all` 并行刷新；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py` |
+| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（`/api/today` 今日概览 / 课表 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）在页面脚本顶层同步水合 0ms 渲染；`@media (max-width:768px)` 纯 CSS 首帧隐藏桌面顶栏模块导航并显示底部导航；`Promise.allSettled` 完全并行刷新健康 / 资讯 / 心跳 / 薄弱点 / 今日聚合接口；Service Worker 导航 Cache-First + 后台静默更新（`folioforge-shell-v8`）；后端文本响应 >1KB 自动 Gzip；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py`、`src/web/server.py`、`registry/bundles/device_bridge/plugin.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -369,6 +369,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器的动态健康探针聚合 |
 | POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（`probe_id`、`label`、`group`、`status`、`summary`、`metrics`、`ttl_seconds`） |
 | GET | `/api/daemons/heartbeats` | 后台守护心跳聚合（只读，别名 `/api/v1/health/daemons`）：读取 `<data_dir>/../state/daemon_heartbeats.json`（可用 `WORKBENCH_DAEMON_HEARTBEATS_FILE` 覆盖），节点清单与名称由心跳文件 `expected_daemons` / `daemons` 提供（按任务名后缀映射为托盘守护 / 笔记精编监听 / 每日早报），返回各任务的 `healthy / stale / error`、`last_run_at`、`duration_ms`、`summary`、`age_sec` 与 `summary{healthy,stale,error,total}`；文件缺失/损坏/字段缺失均返回 200 空状态或占位记录 |
+| GET | `/api/today` | 今日概览首屏聚合（只读）：一次返回 `overview`（`/api/overview` 同源数据：待办 DDL、课表统计、考试倒计时等）、`affairs`（近期紧急 DDL 与监控事件）与 `timetable`（今日 / 周期课表），供首页快照缓存与水合渲染，避免串行请求瀑布；支持 Gzip |
 | GET | `/api/study/weakness_summary` | 考前速查 / 薄弱点聚合（只读）：读取 `<data_dir>/../state/exam_weakness_summary.json`（可用 `WORKBENCH_EXAM_WEAKNESS_SUMMARY_FILE` 覆盖），返回 `available`、`subjects[]`（`course_name` / `weak_points[]`：`kp`、`wrong_count`、`accuracy`、`accuracy_percent`、`mistake_summary`、`last_practiced_at`）与 `summary{subjects,weak_points}`；科目标签/摘要全部来自快照动态渲染，文件缺失、损坏或无数据时返回 200 `available:false` + `subjects:[]` |
 | GET | `/api/notes` | 笔记栏目：课程目录、置顶、统一讲次与产物 |
 | GET | `/api/notes/search?q=` | 讲次标题、概念定理与正文片段 FTS5 检索 |
@@ -433,7 +434,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    478 项离线单元测试（localhost / mock）
+├─ tests/                    483 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
