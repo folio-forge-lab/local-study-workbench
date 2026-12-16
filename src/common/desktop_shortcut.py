@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .atomic import atomic_write_bytes
+from .subprocess_utils import silent_subprocess_kwargs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_DIR = REPO_ROOT / "assets"
@@ -54,7 +55,7 @@ def desktop_directory(platform: str | None = None) -> Path:
                  "-Command", "[Environment]::GetFolderPath('Desktop')"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=20,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                **silent_subprocess_kwargs())
             candidate = (proc.stdout or "").strip()
             if proc.returncode == 0 and candidate:
                 return Path(candidate)
@@ -67,7 +68,8 @@ def desktop_directory(platform: str | None = None) -> Path:
     if xdg:
         try:
             proc = subprocess.run([xdg, "DESKTOP"], capture_output=True,
-                                  text=True, timeout=10)
+                                  text=True, timeout=10,
+                                  **silent_subprocess_kwargs())
             candidate = (proc.stdout or "").strip()
             if proc.returncode == 0 and candidate:
                 return Path(candidate)
@@ -289,7 +291,7 @@ def _run_powershell(script: str, timeout: int = 60) -> subprocess.CompletedProce
              "-ExecutionPolicy", "Bypass", "-File", path],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            **silent_subprocess_kwargs())
     finally:
         try:
             os.unlink(path)
@@ -394,7 +396,8 @@ def create_linux_shortcut(data_dir: str | Path, *, desktop_dir: str | Path,
     if gio:
         try:
             subprocess.run([gio, "set", str(path), "metadata::trusted", "true"],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           **silent_subprocess_kwargs())
         except OSError:
             pass
     return {"ok": True, "platform": "linux", "path": str(path)}

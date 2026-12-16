@@ -37,6 +37,7 @@ from typing import Any, Protocol
 
 from .atomic import atomic_write_json
 from .locking import FileLock
+from .subprocess_utils import silent_subprocess_kwargs
 from .textio import decode_bytes, utf8_child_env
 
 DEFAULT_TIMEOUT = 60.0
@@ -397,6 +398,7 @@ class CliChatLLM:
                 capture_output=True,
                 timeout=self.timeout,
                 env=utf8_child_env(),
+                **silent_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             raise LLMError(f"CLI 命令超时（{self.timeout:.0f} 秒）") from exc

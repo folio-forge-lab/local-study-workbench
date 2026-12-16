@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from src.common.subprocess_utils import silent_subprocess_kwargs
+
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 PROXY_CREDENTIAL_RE = re.compile(r"(https?://)[^/@\s]+@")
@@ -330,7 +332,7 @@ class TunnelManager:
             completed = subprocess.run(
                 [str(binary), "--version"], capture_output=True, text=True,
                 timeout=VERSION_TIMEOUT_SEC, encoding="utf-8",
-                errors="replace", creationflags=self._creation_flags())
+                errors="replace", **silent_subprocess_kwargs(self._creation_flags()))
         except (OSError, subprocess.SubprocessError) as exc:
             return False, str(exc)[:240]
         output = (completed.stdout or completed.stderr or "").strip()
@@ -462,9 +464,9 @@ class TunnelManager:
             self.proc = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=self._creation_flags(),
                 env=self._child_env(),
-                start_new_session=(os.name != "nt"))
+                start_new_session=(os.name != "nt"),
+                **silent_subprocess_kwargs(self._creation_flags()))
             deadline_timer = threading.Timer(START_TIMEOUT_SEC,
                                              self._start_timeout)
             deadline_timer.daemon = True

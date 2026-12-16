@@ -21,6 +21,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .subprocess_utils import silent_subprocess_kwargs
+
 DEFAULT_PORT = 8768
 STUDIO_HOME_ENV = "FOLIOFORGE_STUDIO_HOME"
 LAUNCH_TIMEOUT_SEC = 12.0
@@ -130,8 +132,8 @@ def open_studio(port: int = DEFAULT_PORT,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
                 close_fds=True,
+                **silent_subprocess_kwargs(creationflags),
             )
         except OSError as exc:
             return {

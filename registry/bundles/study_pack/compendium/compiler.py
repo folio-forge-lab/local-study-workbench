@@ -12,6 +12,7 @@ from typing import Any, Callable
 from ..bricks.library import BricksError, load_library, normalize_kind_filter
 from ..bricks.mastery import load_mastery
 from src.common.atomic import atomic_write_bytes, atomic_write_text
+from src.common.subprocess_utils import silent_subprocess_kwargs
 from src.common.workspace import Workspace, now_iso, resolve_source_root
 from .render import KIND_LABELS, STATUS_LABELS, render_markdown, render_tex
 
@@ -161,7 +162,8 @@ def _run_xelatex(tex_path: Path, engine: str, timeout: int) -> dict[str, Any]:
                 [engine, "-interaction=nonstopmode", "-halt-on-error",
                  "-output-directory", str(work), str(local)],
                 cwd=str(work), capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout)
+                encoding="utf-8", errors="replace", timeout=timeout,
+                **silent_subprocess_kwargs())
             log_text = (completed.stdout or "") + (completed.stderr or "")
             if completed.returncode != 0:
                 return {"ok": False, "status": "compile_failed",

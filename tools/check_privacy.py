@@ -49,6 +49,9 @@ import sys
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+from src.common.subprocess_utils import silent_subprocess_kwargs  # noqa: E402
 
 # 本机私有规则优先；不存在时回退到仓库内置 CI 规则，保证公开环境开箱可用。
 DEFAULT_RULES = Path(os.environ.get(
@@ -188,7 +191,8 @@ def git_public_files() -> list[str] | None:
         cp = subprocess.run(
             ["git", "-C", str(BASE), "ls-files", "-z", "--cached",
              "--others", "--exclude-standard"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
+            **silent_subprocess_kwargs())
     except (OSError, subprocess.TimeoutExpired):
         return None
     if cp.returncode != 0:

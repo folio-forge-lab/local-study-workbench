@@ -26,6 +26,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from .subprocess_utils import silent_subprocess_kwargs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WEB_PORT = 8765
 DEFAULT_GATEWAY_PORT = 8766
@@ -105,10 +107,9 @@ def _spawn_kwargs() -> dict[str, Any]:
     }
     if os.name == "nt":
         flags = 0
-        for name in ("CREATE_NO_WINDOW", "DETACHED_PROCESS",
-                     "CREATE_NEW_PROCESS_GROUP"):
+        for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
             flags |= getattr(subprocess, name, 0)
-        kwargs["creationflags"] = flags
+        kwargs.update(silent_subprocess_kwargs(flags))
     else:
         kwargs["start_new_session"] = True
     return kwargs

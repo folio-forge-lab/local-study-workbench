@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from src.common.subprocess_utils import silent_subprocess_kwargs
 from src.web import auth_guard
 
 from . import tunnel as tunnel_mod
@@ -174,7 +175,8 @@ def _posix_adapters() -> list[tuple[str, str]]:
             res = subprocess.run(["ip", "-o", "-4", "addr", "show"],
                                  capture_output=True, text=True,
                                  timeout=2.0, encoding="utf-8",
-                                 errors="replace")
+                                 errors="replace",
+                                 **silent_subprocess_kwargs())
             if res.returncode == 0:
                 for line in res.stdout.splitlines():
                     parts = line.split()
@@ -184,7 +186,8 @@ def _posix_adapters() -> list[tuple[str, str]]:
                 return out
         res = subprocess.run(["ifconfig"], capture_output=True, text=True,
                              timeout=2.0, encoding="utf-8",
-                             errors="replace")
+                             errors="replace",
+                             **silent_subprocess_kwargs())
         if res.returncode == 0:
             current = ""
             for line in res.stdout.splitlines():

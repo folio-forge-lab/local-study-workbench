@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..common.net import is_local_host
+from ..common.subprocess_utils import silent_subprocess_kwargs
 
 WEB_STATE = Path("state") / "web_server.json"
 WEB_PORT = 8765
@@ -32,7 +33,7 @@ def _run_powershell(script: str, timeout: float = 25.0) -> tuple[int, str, str]:
          "-Command", script],
         capture_output=True, text=True, timeout=timeout,
         encoding="utf-8", errors="replace",
-        creationflags=(0x08000000 if os.name == "nt" else 0))
+        **silent_subprocess_kwargs())
     return completed.returncode, completed.stdout or "", completed.stderr or ""
 
 
@@ -301,7 +302,7 @@ def fix_firewall() -> dict[str, Any]:
              "-EncodedCommand", encoded_launcher],
             capture_output=True, text=True, timeout=120,
             encoding="utf-8", errors="replace",
-            creationflags=(0x08000000 if os.name == "nt" else 0))
+            **silent_subprocess_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "supported": True,
                 "message": f"无法请求管理员权限：{exc}"}

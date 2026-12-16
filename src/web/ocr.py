@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+from ..common.subprocess_utils import silent_subprocess_kwargs
 from ..common.textio import decode_bytes, utf8_child_env
 
 OCR_MODULE = "rapidocr_onnxruntime"
@@ -88,7 +89,8 @@ def resolve_vision_hook(workspace: Any) -> Callable[[bytes], str] | None:
                 temp_path = Path(stream.name)
             completed = subprocess.run(
                 [str(item) for item in command] + [str(temp_path)],
-                capture_output=True, timeout=timeout, env=utf8_child_env())
+                capture_output=True, timeout=timeout, env=utf8_child_env(),
+                **silent_subprocess_kwargs())
             if completed.returncode != 0:
                 raise RuntimeError(f"视觉钩子返回码 {completed.returncode}")
             return _decode_output(completed.stdout).strip()

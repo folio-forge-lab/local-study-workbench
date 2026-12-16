@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 
 from ..bricks import daily_sprint
 from ..common.atomic import atomic_write_text
+from ..common.subprocess_utils import silent_subprocess_kwargs
 from ..common.textio import decode_bytes, utf8_child_env
 from ..common.workspace import Workspace
 from ..contracts.models import ContractError, load_watch_events
@@ -40,7 +41,8 @@ def _weather(workspace: Workspace,
         else:
             completed = subprocess.run(
                 [str(item) for item in command], capture_output=True,
-                timeout=20, env=utf8_child_env())
+                timeout=20, env=utf8_child_env(),
+                **silent_subprocess_kwargs())
             if completed.returncode != 0:
                 raise RuntimeError(f"返回码 {completed.returncode}")
             text = decode_bytes(completed.stdout)
