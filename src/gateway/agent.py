@@ -54,6 +54,11 @@ AGENT_SYSTEM = (
     "插件指令用 tool=\"plugin\"，args={\"name\":\"<指令名>\",\"argv\":[\"参数\"]}。\n"
     "写入类操作（增删改 DDL、标记砖块、发通知、发邮件、插件写操作）只能走 confirm；"
     "summary 用一句话说清将要做什么，不要出现 JSON、内部编号以外的术语。\n"
+    "待办时间规则：当通知、图片或用户输入包含明确起止时间段（如 15:00-15:40、"
+    "14:00～16:30 等培训、讲座、会议、考试日程）时，必须同时提取 start_at（开始时间，"
+    "如 2026-12-18 15:00）和 due（结束/截止时间，如 2026-12-18 15:40），"
+    "summary 必须写出完整开始与结束时间；严禁只取开始时间写入 due 而丢弃结束时间。"
+    "内容仅为单一截止节点（如作业 23:59 截止）时，start_at 置空，只写 due。\n"
     "邮件助手：用户要求发邮件（尤其带本次上传的图片/文件）时用 "
     "{\"mode\":\"tool\",\"tool\":\"draft_email\",\"args\":{\"to\":\"收件人\","
     "\"subject\":\"主题\",\"body\":\"正文\"}} 生成可确认的邮件草稿卡片，"
@@ -262,8 +267,8 @@ class AgentEngine:
                 "空教室/食堂负载都从这里查)",
             ]
         write_tools = [
-            "ddl_add(args: course,title,due,kind?,place?)",
-            "ddl_update(args: id + 要改的字段)",
+            "ddl_add(args: course,title,due,start_at?,kind?,place?)",
+            "ddl_update(args: id + 要改的字段，含 title/due/start_at/kind/place)",
             "ddl_complete(args: id)",
             "ddl_delete(args: id)",
             "brick_mark(args: course,brick_id,rating=red|yellow|green)",
@@ -757,6 +762,9 @@ class AgentEngine:
         elif tool in WRITE_ACTIONS:
             action, action_args = tool, args
             summary = summary or self.router._summarize(tool, args)
+            if tool in ("ddl_add", "ddl_update"):
+                summary = self.router._ensure_ddl_summary(
+                    tool, args, summary)
         else:
             return self._finish_chat(
                 text, session_id,

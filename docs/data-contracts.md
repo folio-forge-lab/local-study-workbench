@@ -1422,6 +1422,11 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `confirm` 写入类操作进入 `state/pending_actions.json`，
   60 秒内回复「确认 / 发吧 / 行」执行、「取消」放弃，过期自动失效
   （`llm.confirm_writes=false` 可跳过二次确认）；
+- 待办工具 `ddl_add(args: course,title,due,start_at?,kind?,place?)` 与
+  `ddl_update(args: id + 要改的字段)` 支持 `start_at` 与 `due` 起止区间：
+  原文/图片/输入包含明确时间段（如 `15:00-15:40`、`14:00～16:30`）时必须同时
+  提取 `start_at` 与 `due`，单截止节点仅写 `due`、`start_at` 置空；
+  确认摘要与执行回执必须包含完整开始与结束时间；
 - 工具清单 = 原生只读/写入动作 + 已启用插件指令（清单项可标
   `"write": false` 按只读处理）+ info_feed 的 `academic_calendar`
   与 `feed_widgets`（教学周 / 校历 / 空教室与场所负载）；插件写指令以
@@ -2307,7 +2312,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v11`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v12`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
@@ -2328,6 +2333,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-16 | 1.28 | 待办起止时间段 AI 提取与展示：网关 / 网页 Agent 的 `ddl_add` / `ddl_update` 工具目录与系统提示词升级，支持可选 `start_at` 并与 `due` 组成起止区间（原文/图片含 `15:00-15:40` 等时间段时必须同时提取 `start_at` 与 `due`，避免只取开始时间写入 `due`；单一截止节点 `start_at` 置空仅写 `due`）；确认摘要与执行回执强制包含完整开始与结束时间，`/api/bot/command`、`/api/chat`、待办增改接口与 `ddls.json` 完整落盘透传；前端列表 `fmtDdlWindow` 明确显示「开始 … ~ 结束 …」，详情卡片显示「开始时间 / 结束 / 截止」，日历视图保持区间显示；应用壳缓存升级 `folioforge-shell-v12` |
 | 2026-12-16 | 1.27 | 网页 AI 助手附件与邮件草稿对齐：新增 `POST /api/assistant/attachments`（multipart 多图/多文件上传至 `state/assistant_attachments/`，返回 `attachment_ids`、本地路径与缩略图 `preview_url`）、`GET /api/assistant/attachments/<id>/preview`、`POST /api/assistant/mail_draft/{confirm\|update\|cancel\|get}`；`/api/chat` 与 `/api/bot/command` 支持 `attachment_ids`，附件同时传入多模态 LLM（`CliChatLLM` 追加 `--attachment`，`HttpChatLLM` 转 `image_url` data URL）与邮件草稿；Agent 新增 `draft_email` / `mail_confirm` / `mail_cancel` / `mail_update` 工具与活跃草稿快速确认/取消通道；通过 `STUDY_WORKBENCH_MAIL_HOOK` / `workspace.json.assistant.mail_hook` 复用私有 `MailDraftManager` 与空附件硬拦截（未加载钩子返回 `mail_unavailable`）；前端输入区支持多选/拖拽/粘贴缩略图列表，消息流渲染可编辑 `MailDraftCard` 并在正文提到附件但附件为空时禁用「确认发送」；应用壳缓存升级 `folioforge-shell-v11` |
 | 2026-12-16 | 1.26 | 桌面端本机自动鉴权与 401 快照降级：新增 `GET/POST /api/auth/local_bootstrap`（仅本机回环同源，校验 Host，返回当前有效 Web Token 与同源 `HttpOnly` Cookie，热读取轮换后的 `state/web_token.txt`）；前端初始化脚本在本机回环且 URL 未带 `?token` 时自动换取 Token 写入 `localStorage` 并供 BridgeRouter 携带，重连时自动刷新；`api()` 错误保留 HTTP `status` / `code`，首页 `/api/today` / `/api/affairs` / `/api/daemons/heartbeats` / `/api/v1/health` 返回 401 且 `folioforge_home_snapshot_v1` 有缓存时保留已渲染的 DDL / 心跳 / 健康快照，仅在卡片右上角显示「未鉴权 / 点击自动重连」并支持点击自动刷新 Token 重连；健康简报不再停留在「读取中…」；应用壳缓存升级 `folioforge-shell-v10` |
 | 2026-12-16 | 1.25 | 待办起止双时间：`ddls.json` 新增可选 `start_at`（与 `due` 共同构成起止区间，留空兼容仅截止时间；同时存在时校验 `start_at <= due`），`/api/today`、`/api/affairs`、搜索与 `.ics` / 日历网格完整透出；「添加待办 / 编辑待办」表单升级为开始 / 结束双时间输入组（开始日期自动带出结束日期、移动端单列大触控），日历浮层可修改起止时间；智能文本解析支持 `10:10-12:00`、`14:00~16:30`、`上午9点至11点` 等时间区间并保留单截止时间点；首页紧急 DDL 与待办列表同日显示 `MM-DD HH:MM ~ HH:MM`、跨日显示 `MM-DD HH:MM ~ MM-DD HH:MM`；`calendar_sync` 按 `[start_at, due]` 真实跨度生成 VEVENT 与周日历时段块（含跨日展开）；应用壳缓存升级 `folioforge-shell-v9` |

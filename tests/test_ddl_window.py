@@ -338,6 +338,7 @@ class FrontendWindowTests(unittest.TestCase):
                        "ddlTimeFieldsHtml", "bindDdlTimeFields",
                        "readDdlTimeFields", "openDdlEdit", "data-ddl-edit",
                        "fmtDdlWindow", "开始时间（可选）", "结束 / 截止时间",
+                       "结束 / 截止", "开始 ${start.shortDate} ${startTime} ~ 结束",
                        "parse-start"):
             self.assertIn(marker, PAGE, marker)
         calendar_js = (BUNDLE / "web" / "calendar.js").read_text(
@@ -381,10 +382,10 @@ process.stdout.write(JSON.stringify(out));
                                 timeout=60)
         self.assertEqual(cp.returncode, 0, cp.stderr)
         result = json.loads(cp.stdout)
-        self.assertEqual(result["same"], "12-16 10:10 ~ 12:00")
-        self.assertEqual(result["cross"], "12-16 22:00 ~ 12-17 02:00")
+        self.assertEqual(result["same"], "开始 12-16 10:10 ~ 结束 12:00")
+        self.assertEqual(result["cross"], "开始 12-16 22:00 ~ 结束 12-17 02:00")
         self.assertEqual(result["plain"], "12-16 23:59")
-        self.assertEqual(result["dateOnly"], "12-16 00:00 ~ 12-17 23:59")
+        self.assertEqual(result["dateOnly"], "开始 12-16 00:00 ~ 结束 12-17 23:59")
         self.assertEqual(result["joinTime"], "2026-12-16 10:10")
         self.assertEqual(result["joinDate"], "2026-12-16")
 

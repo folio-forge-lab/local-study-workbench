@@ -936,8 +936,42 @@ class CommandRouter:
         lines = [f"DDL（{bucket}）：{len(items)} 条"]
         for item in items[:15]:
             lines.append(f"- #{item['id']} [{item['status']}] "
-                         f"{item['title']} · {item['due']}")
+                         f"{item['title']} · "
+                         f"{CommandRouter._ddl_window_phrase(item) or item['due']}")
         return True, "\n".join(lines), {"bucket": bucket, "items": items}, None
+
+    @staticmethod
+    def _ddl_window_phrase(item: dict[str, Any]) -> str:
+        start = str(item.get("start_at") or "").strip()
+        due = str(item.get("due") or "").strip()
+        if start and due:
+            return "开始 %s ~ 结束 %s" % (start, due)
+        if due:
+            return "截止 %s" % due
+        return ""
+
+    def _ensure_ddl_summary(self, action: str, args: dict[str, Any],
+                            summary: str) -> str:
+        """确认预览必须包含完整起止时间，模型摘要漏写时由本地补齐。"""
+        text = str(summary or "").strip()
+        start = str(args.get("start_at") or "").strip()
+        due = str(args.get("due") or "").strip()
+        if start and due:
+            window = "开始 %s ~ 结束 %s" % (start, due)
+            if start in text and due in text:
+                return text[:160]
+            payload = ("%s（%s）" % (text, window)) if text else window
+            if len(payload) <= 160:
+                return payload
+            title = str(args.get("title") or "").strip()
+            if action == "ddl_add":
+                return ("新增待办「%s」%s" % (title, window))[:160]
+            return ("更新待办 %s %s" % (args.get("id", ""), window)).strip()[:160]
+        if due and due not in text:
+            phrase = "截止 %s" % due
+            payload = ("%s（%s）" % (text, phrase)) if text else phrase
+            return payload[:160] if len(payload) <= 160 else phrase[:160]
+        return text[:160]
 
     def _ddl_add(self, args: dict[str, Any]
                  ) -> tuple[bool, str, dict[str, Any], None]:
@@ -957,7 +991,8 @@ class CommandRouter:
             semester=self.workspace.semester_id,
             source_label=str(args.get("source_label") or "gateway"))
         self._notify("ddl.added", item)
-        return True, f"已新增 DDL #{item['id']}：{item['title']} · {item['due']}", {
+        window = self._ddl_window_phrase(item) or item["due"]
+        return True, f"已新增 DDL #{item['id']}：{item['title']} · {window}", {
             "item": item}, None
 
     def _ddl_update(self, args: dict[str, Any]
@@ -971,7 +1006,9 @@ class CommandRouter:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
         item = update_ddl(self.workspace.root / "ddls.json", ddl_id, **fields)
         self._notify("ddl.updated", item)
-        return True, f"已更新 DDL #{item['id']}", {"item": item}, None
+        window = self._ddl_window_phrase(item)
+        suffix = (" · " + window) if window else ""
+        return True, f"已更新 DDL #{item['id']}{suffix}", {"item": item}, None
 
     def _ddl_complete(self, args: dict[str, Any]
                       ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1182,9 +1219,11 @@ class CommandRouter:
     @staticmethod
     def _summarize(action: str, args: dict[str, Any]) -> str:
         if action == "ddl_add":
-            return f"新增 DDL「{args.get('title', '')}」截止 {args.get('due', '')}"
+            window = CommandRouter._ddl_window_phrase(args)
+            return ("新增 DDL「%s」%s" % (args.get("title", ""), window)).strip()
         if action == "ddl_update":
-            return f"更新 DDL #{args.get('id', '')}"
+            window = CommandRouter._ddl_window_phrase(args)
+            return ("更新 DDL #%s %s" % (args.get("id", ""), window)).strip()
         if action == "ddl_complete":
             return f"完成 DDL #{args.get('id', '')}"
         if action == "ddl_delete":

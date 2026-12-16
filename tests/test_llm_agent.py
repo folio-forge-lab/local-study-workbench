@@ -266,6 +266,52 @@ class AgentRoutingTests(unittest.TestCase):
                   if isinstance(item, dict)]
         self.assertIn("Agent 任务", titles)
 
+    def test_ddl_window_confirm_persists_start_at_and_due(self):
+        router, llm = self._router([
+            {"mode": "confirm", "tool": "ddl_add",
+             "args": {"course": "calculus-1", "title": "安全培训",
+                      "start_at": "2026-12-18 15:00",
+                      "due": "2026-12-18 15:40",
+                      "kind": "event", "place": "demo-room"},
+             "summary": "新增待办 安全培训"},
+        ])
+        proposed = router.handle({
+            "text": "12月18日 15:00-15:40 安全培训", "session": "range"})
+        self.assertTrue(proposed["ok"])
+        summary = proposed["confirm"]["summary"]
+        self.assertIn("2026-12-18 15:00", summary)
+        self.assertIn("2026-12-18 15:40", summary)
+        system = llm.calls[-1]["system"]
+        self.assertIn("start_at", system)
+        self.assertIn("15:00-15:40", system)
+        self.assertIn("ddl_add(args: course,title,due,start_at?",
+                      system)
+        confirmed = router.handle({"text": "确认", "session": "range"})
+        self.assertTrue(confirmed["ok"])
+        self.assertIn("开始 2026-12-18 15:00 ~ 结束 2026-12-18 15:40",
+                      confirmed["message"])
+        rows = load_json(self.wb / "ddls.json")
+        item = next(row for row in rows if row.get("title") == "安全培训")
+        self.assertEqual(item["start_at"], "2026-12-18 15:00")
+        self.assertEqual(item["due"], "2026-12-18 15:40")
+
+        # 单一截止节点时 start_at 置空，仅写入 due
+        router2, _ = self._router([
+            {"mode": "confirm", "tool": "ddl_add",
+             "args": {"course": "calculus-1", "title": "仅截止作业",
+                      "due": "2026-12-25 23:59"},
+             "summary": ""},
+        ])
+        proposed2 = router2.handle({
+            "text": "25日 23:59 作业截止", "session": "due"})
+        self.assertIn("2026-12-25 23:59",
+                      proposed2["confirm"]["summary"])
+        router2.handle({"text": "确认", "session": "due"})
+        rows = load_json(self.wb / "ddls.json")
+        item2 = next(row for row in rows if row.get("title") == "仅截止作业")
+        self.assertEqual(item2.get("start_at", ""), "")
+        self.assertEqual(item2["due"], "2026-12-25 23:59")
+
     def test_confirm_writes_false_executes_immediately(self):
         router, _llm = self._router([
             {"mode": "confirm", "tool": "queue_notify",

@@ -2363,11 +2363,11 @@ function fmtDdlWindow(item){
   if(!startText) return fmtWhen(dueText);
   const start = ddlMomentParts(startText);
   const end = ddlMomentParts(dueText);
-  if(!start || !end) return `${fmtWhen(startText)} ~ ${fmtWhen(dueText)}`;
+  if(!start || !end) return `开始 ${fmtWhen(startText)} ~ 结束 ${fmtWhen(dueText)}`;
   const startTime = start.time || "00:00";
   const endTime = end.time || "23:59";
-  if(start.date === end.date) return `${start.shortDate} ${startTime} ~ ${endTime}`;
-  return `${start.shortDate} ${startTime} ~ ${end.shortDate} ${endTime}`;
+  if(start.date === end.date) return `开始 ${start.shortDate} ${startTime} ~ 结束 ${endTime}`;
+  return `开始 ${start.shortDate} ${startTime} ~ 结束 ${end.shortDate} ${endTime}`;
 }
 function joinDdlMoment(dateText, timeText){
   const date = String(dateText || "").trim();
