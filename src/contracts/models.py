@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -115,6 +116,28 @@ def _str_list(value: Any) -> list[str]:
 def _optional_text(value: Any) -> str | None:
     raw = _text(value).strip()
     return raw or None
+
+
+def span_moment(value: Any, *, is_end: bool) -> datetime | None:
+    """解析起止时间字符串；仅日期时起点取 00:00、终点按 23:59 处理。"""
+    raw = _text(value).strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    try:
+        day = datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        pass
+    else:
+        return day.replace(hour=23, minute=59) if is_end else day
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 def _load_json(path: str | Path) -> Any:
@@ -654,6 +677,8 @@ class DdlItem:
     course: str = ""
     title: str = ""
     due: str = ""
+    # 可选起始时间（与 due 组成起止区间）；空串表示仅设截止时间。
+    start_at: str = ""
     status: str = "pending"
     completed_at: str = ""
     completed_by: str = ""
@@ -692,6 +717,7 @@ class DdlItem:
             course=_text(src.get("course")),
             title=_text(src.get("title")),
             due=_text(src.get("due")),
+            start_at=_text(src.get("start_at")).strip(),
             status=_text(src.get("status"), "pending") or "pending",
             completed_at=_text(src.get("completed_at")),
             completed_by=_text(src.get("completed_by")),
@@ -731,6 +757,22 @@ class DdlItem:
         if self.semester and not SLUG_RE.match(self.semester):
             raise ContractError(
                 f"DDL #{self.id} 的 semester 非法：{self.semester!r}")
+        if self.start_at:
+            start = span_moment(self.start_at, is_end=False)
+            if start is None:
+                raise ContractError(
+                    f"DDL #{self.id} 的开始时间无法解析：{self.start_at!r}"
+                    "（示例：2026-09-28 18:00）")
+            if self.due:
+                end = span_moment(self.due, is_end=True)
+                if end is None:
+                    raise ContractError(
+                        f"DDL #{self.id} 的结束时间无法解析：{self.due!r}"
+                        "（示例：2026-09-28 23:59）")
+                if start > end:
+                    raise ContractError(
+                        f"DDL #{self.id} 的开始时间（{self.start_at}）"
+                        f"不能晚于结束时间（{self.due}）。")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -738,6 +780,7 @@ class DdlItem:
             "course": self.course,
             "title": self.title,
             "due": self.due,
+            "start_at": self.start_at,
             "status": self.status,
             "completed_at": self.completed_at,
             "completed_by": self.completed_by,

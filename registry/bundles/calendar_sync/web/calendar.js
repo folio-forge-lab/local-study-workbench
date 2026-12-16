@@ -7,7 +7,7 @@
   const F = window.FolioForge;
   if(!F) return;
   const PLUGIN_ID = "calendar_sync";
-  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css?v=1.2.1";
+  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css?v=1.2.2";
   const DAY_START = 8;
   const DAY_END = 22;
   const HOUR_PX = 42;
@@ -71,6 +71,45 @@
     const left = String(start || "").slice(5).replace("-", "/");
     const right = String(end || "").slice(5).replace("-", "/");
     return left && right ? left + " – " + right : "";
+  }
+  function fmtMoment(value){
+    const text = String(value || "").trim();
+    if(!text) return "";
+    return text.length > 16 && text[10] === "T" ? text.slice(0, 16).replace("T", " ") : text;
+  }
+  function ddlRangeLabel(ddl){
+    if(ddl.start_at) return "开始 " + fmtMoment(ddl.start_at) + " ~ 截止 " + fmtMoment(ddl.due);
+    if(ddl.due) return "截止 " + fmtMoment(ddl.due);
+    return "";
+  }
+  function ddlWhenText(ddl){
+    if(ddl.day_start && ddl.day_end) return fmtClock(ddl.day_start) + "–" + fmtClock(ddl.day_end);
+    if(ddl.start_at) return ddlRangeLabel(ddl);
+    return ddl.time ? "截止 " + ddl.time : "";
+  }
+  function ddlBlockBounds(ddl){
+    const start = minutesOf(ddl.day_start);
+    const end = minutesOf(ddl.day_end);
+    if(start === null || end === null || end <= start) return null;
+    const winStart = DAY_START * 60;
+    const winEnd = DAY_END * 60;
+    if(end <= winStart || start >= winEnd) return null;
+    const top = (Math.max(start, winStart) - winStart) * HOUR_PX / 60;
+    const bottom = (Math.min(end, winEnd) - winStart) * HOUR_PX / 60;
+    if(bottom - top < 8) return null;
+    return {top: top, bottom: bottom};
+  }
+  function ddlBlockHtml(ddl){
+    const bounds = ddlBlockBounds(ddl);
+    if(!bounds) return "";
+    const title = ddl.title + " · " + ddlWhenText(ddl) +
+      (ddl.course ? " · " + ddl.course : "");
+    return `<button type="button" class="cal-ddl-block ${ddl.done ? "is-done" : "is-pending"}"
+      title="${esc(title)}" data-ddl-id="${esc(ddl.id)}"
+      style="top:${bounds.top}px;height:${bounds.bottom - bounds.top}px">
+      <span class="cal-ddl-block-title">${esc(ddl.title)}</span>
+      <span class="cal-ddl-block-meta">${esc(ddlWhenText(ddl))}${ddl.done ? " ✓" : ""}</span>
+    </button>`;
   }
   function shiftMonth(value, delta){
     const parts = String(value || "").split("-").map(Number);
@@ -244,9 +283,10 @@
     const allDay = `<div class="cal-allday">
       <div class="cal-allday-label">全天<br>截止</div>
       ${days.map(day => `<div class="cal-allday-cell ${day.is_today ? "is-today" : ""}">
-        ${(day.ddls || []).map(ddlCapsuleHtml).join("")}
+        ${(day.ddls || []).filter(ddl => !ddlBlockBounds(ddl)).map(ddlCapsuleHtml).join("")}
         ${(day.exams || []).map(examBadgeHtml).join("")}
-        ${(!(day.ddls || []).length && !(day.exams || []).length)
+        ${(!(day.ddls || []).filter(ddl => !ddlBlockBounds(ddl)).length
+          && !(day.exams || []).length)
           ? `<span class="cal-allday-empty">—</span>` : ""}
       </div>`).join("")}
     </div>`;
@@ -260,6 +300,7 @@
         ${hours.map(hour => `<div class="cal-hour-line"
           style="top:${(hour - DAY_START) * HOUR_PX}px"></div>`).join("")}
         ${(day.courses || []).map(courseBlockHtml).join("")}
+        ${(day.ddls || []).map(ddlBlockHtml).join("")}
         ${day.is_today ? `<div class="cal-now-line" data-cal-now></div>` : ""}
       </div>`).join("")}
     </div>`;
@@ -297,7 +338,7 @@
           ${courses.map(agendaCourseHtml).join("")}
           ${ddls.map(ddl=>`<button type="button" class="cal-mobile-ddl ${ddl.done?"is-done":""}"
             data-ddl-id="${esc(ddl.id)}"><b>${esc(ddl.title)}</b>
-            <span>截止${ddl.time ? " " + esc(ddl.time) : ""}${ddl.done ? " · 已完成" : ""}</span></button>`).join("")}
+            <span>${esc(ddlWhenText(ddl))}${ddl.done ? " · 已完成" : ""}</span></button>`).join("")}
           ${exams.map(exam=>`<div class="cal-mobile-exam">▣ ${esc(exam.name)}</div>`).join("")}
           ${(!courses.length && !ddls.length && !exams.length) ? `<div class="cal-mobile-empty">今日无课 · 无截止</div>` : ""}
         </div>
@@ -337,9 +378,11 @@
   }
 
   function ddlCapsuleHtml(ddl){
+    const label = ddl.start_at ? ddlRangeLabel(ddl)
+      : (ddl.time ? ddl.time + " " : "") + ddl.title + (ddl.done ? " ✓" : "");
     return `<button type="button" class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
-      data-ddl-id="${esc(ddl.id)}" title="${esc(ddl.title)} · 截止 ${esc(ddl.due)}">
-      <span class="cal-ddl-dot"></span>${ddl.time ? esc(ddl.time) + " " : ""}${esc(ddl.title)}${ddl.done ? " ✓" : ""}
+      data-ddl-id="${esc(ddl.id)}" title="${esc(ddl.title)} · ${esc(ddlRangeLabel(ddl))}">
+      <span class="cal-ddl-dot"></span>${esc(label)}
     </button>`;
   }
 
@@ -356,7 +399,7 @@
         openCoursePopover(btn);
       });
     });
-    ROOT.querySelectorAll(".cal-ddl,.cal-mobile-ddl").forEach(btn => {
+    ROOT.querySelectorAll(".cal-ddl,.cal-mobile-ddl,.cal-ddl-block").forEach(btn => {
       btn.addEventListener("click", event => {
         event.stopPropagation();
         const ddl = findDdl(btn.dataset.ddlId);
@@ -447,7 +490,7 @@
         <span class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
           data-ddl-id="${esc(ddl.id)}"><span class="cal-ddl-dot"></span>
           ${esc(ddl.title)}</span>
-        <span class="meta grow">${esc(ddl.course || "通用")} · 截止 ${esc(ddl.due)}</span>
+        <span class="meta grow">${esc(ddl.course || "通用")} · ${esc(ddlRangeLabel(ddl))}</span>
         <button class="btn ghost small" data-detail-ddl="${esc(ddl.id)}">详情</button>
       </div>`);
     });
@@ -576,12 +619,18 @@
       <div class="cal-pop-hd"><b>${esc(ddl.title)}</b>
         ${ddl.done ? F.badge("green", "已完成") : F.badge("amber", "待办")}
         ${ddl.repeat ? F.badge("violet", "周期") : ""}</div>
-      <div class="cal-pop-meta">${esc(ddl.course || "通用 / 未归属")} · 截止 ${esc(ddl.due)}</div>
+      <div class="cal-pop-meta">${esc(ddl.course || "通用 / 未归属")} · ${esc(ddlRangeLabel(ddl))}</div>
       ${ddl.note ? `<div class="cal-pop-note">${esc(ddl.note)}</div>` : ""}
       <div class="cal-pop-field">
-        <label>截止时间</label>
+        <label>开始时间（可选）</label>
+        <input data-ddl-start value="${esc(ddl.start_at || "")}" placeholder="YYYY-MM-DD HH:MM">
+      </div>
+      <div class="cal-pop-field">
+        <label>结束 / 截止时间</label>
         <input data-ddl-due value="${esc(ddl.due)}" placeholder="YYYY-MM-DD HH:MM">
-        <button type="button" class="btn small" data-ddl-save>保存日期</button>
+      </div>
+      <div class="cal-pop-field" style="justify-content:flex-end">
+        <button type="button" class="btn small" data-ddl-save>保存时间</button>
       </div>
       <div class="actions">
         ${ddl.done
@@ -590,19 +639,21 @@
       </div>`);
     const save = pop.querySelector("[data-ddl-save]");
     if(save) save.onclick = async () => {
+      const startInput = pop.querySelector("[data-ddl-start]");
       const input = pop.querySelector("[data-ddl-due]");
+      const startValue = startInput ? String(startInput.value || "").trim() : "";
       const value = input ? String(input.value || "").trim() : "";
-      if(!value){ F.toast("请填写截止时间"); return; }
+      if(!value){ F.toast("请填写结束 / 截止时间"); return; }
       save.disabled = true; save.textContent = "保存中…";
       try{
-        await F.action("ddl.update", {id: Number(ddl.id), due: value});
-        F.toast("截止日期已更新，日历订阅将自动同步");
+        await F.action("ddl.update", {id: Number(ddl.id), start_at: startValue, due: value});
+        F.toast("起止时间已更新，日历订阅将自动同步");
         closePopover();
         notifyHost();
         await reload();
       }catch(err){
         F.toast(err.message);
-        save.disabled = false; save.textContent = "保存日期";
+        save.disabled = false; save.textContent = "保存时间";
       }
     };
     const done = pop.querySelector("[data-ddl-complete]");

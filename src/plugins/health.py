@@ -118,21 +118,23 @@ class HostApi:
 
     def add_ddl(self, *, title: str, due: str, note: str = "",
                 link: str = "", course: str = "", semester: str = "",
-                source_label: str = "") -> dict[str, Any]:
+                source_label: str = "", start_at: str = "") -> dict[str, Any]:
         """通过宿主待办状态机写入一条 DDL，并广播 ``ddl.added`` 事件。"""
         from ..planner.ddl import add_ddl
 
         item = add_ddl(
             Path(self.workspace_root) / "ddls.json",
             course=str(course or ""), title=str(title or ""),
-            due=str(due or ""), note=str(note or ""),
+            due=str(due or ""), start_at=str(start_at or ""),
+            note=str(note or ""),
             link=str(link or ""), semester=str(semester or ""),
             source_label=str(source_label or f"plugin:{self.plugin_id}"))
         if self.registry is not None:
             try:
                 self.registry.notify_event("ddl.added", {
                     "id": item.get("id"), "title": item.get("title"),
-                    "due": item.get("due"), "course": item.get("course"),
+                    "due": item.get("due"), "start_at": item.get("start_at"),
+                    "course": item.get("course"),
                     "source": self.plugin_id,
                 })
             except Exception:  # noqa: BLE001 - 广播失败不得回滚写入

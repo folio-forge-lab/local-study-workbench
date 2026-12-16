@@ -38,6 +38,7 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--course", default="")
     add.add_argument("--title", required=True)
     add.add_argument("--due", required=True)
+    add.add_argument("--start-at", dest="start_at", default="")
     add.add_argument("--kind", default="")
     add.add_argument("--place", default="")
     add.add_argument("--link", default="")
@@ -51,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     update.add_argument("--course")
     update.add_argument("--title")
     update.add_argument("--due")
+    update.add_argument("--start-at", dest="start_at")
     update.add_argument("--status")
     update.add_argument("--kind")
     update.add_argument("--place")
@@ -100,14 +102,16 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"ok": True, "task": "planner-ddl-add",
                           "item": add_ddl(
                               ddls_path, course=args.course, title=args.title,
-                              due=args.due, kind=args.kind, place=args.place,
+                              due=args.due, start_at=args.start_at,
+                              kind=args.kind, place=args.place,
                               link=args.link, note=args.note,
                               source_label=args.source_label,
                               time_precision=args.time_precision)}
             elif args.ddl_command == "update":
                 fields = {key: getattr(args, key) for key in (
-                    "course", "title", "due", "status", "kind", "place", "link",
-                    "note", "source_label", "time_precision")
+                    "course", "title", "due", "start_at", "status", "kind",
+                    "place", "link", "note", "source_label",
+                    "time_precision")
                     if getattr(args, key) is not None}
                 result = {"ok": True, "task": "planner-ddl-update",
                           "item": update_ddl(ddls_path, args.id, **fields)}

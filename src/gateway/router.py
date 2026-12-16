@@ -901,7 +901,8 @@ class CommandRouter:
         course = str(args.get("course") or "").strip()
         item = add_ddl(
             self.workspace.root / "ddls.json", course=course, title=title,
-            due=due, kind=str(args.get("kind") or ""),
+            due=due, start_at=str(args.get("start_at") or ""),
+            kind=str(args.get("kind") or ""),
             place=str(args.get("place") or ""),
             link=str(args.get("link") or ""),
             note=str(args.get("note") or ""),
@@ -916,8 +917,8 @@ class CommandRouter:
                     ) -> tuple[bool, str, dict[str, Any], None]:
         ddl_id = args.get("id")
         fields = {key: args[key] for key in (
-            "course", "title", "due", "status", "kind", "place", "link",
-            "note", "source_label", "time_precision", "repeat")
+            "course", "title", "due", "start_at", "status", "kind", "place",
+            "link", "note", "source_label", "time_precision", "repeat")
             if key in args and args[key] is not None}
         if not fields:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
@@ -946,7 +947,8 @@ class CommandRouter:
         try:
             self.registry.notify_event(event, {
                 "id": item.get("id"), "title": item.get("title"),
-                "due": item.get("due"), "course": item.get("course"),
+                "due": item.get("due"), "start_at": item.get("start_at"),
+                "course": item.get("course"),
             })
         except Exception:  # noqa: BLE001 - 广播失败不得回滚 DDL
             pass

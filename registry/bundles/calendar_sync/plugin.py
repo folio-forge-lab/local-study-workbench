@@ -32,7 +32,7 @@ from src.common.atomic import atomic_write_json, atomic_write_text
 from src.common.locking import FileLock
 from src.common import timetable as timetable_mod
 from src.common.workspace import Workspace
-from src.planner.ddl import PlannerError, load_items, parse_due
+from src.planner.ddl import PlannerError, load_items, parse_due, parse_start
 from src.planner.ics import escape_text, fold_line
 
 PLUGIN_ID = "calendar_sync"
@@ -288,7 +288,27 @@ def _ddl_event(item: Any, stamp: str, *, tzid: str,
     lines += _emit("UID", f"ddl-{item.id}@{UID_SUFFIX}")
     lines += _emit("DTSTAMP", stamp)
     lines += _emit("SUMMARY", title)
-    if ":" in str(item.due).strip():
+    due_has_time = ":" in str(item.due).strip()
+    start_raw = str(getattr(item, "start_at", "") or "").strip()
+    start_dt = None
+    if start_raw:
+        try:
+            start_dt = parse_start(start_raw)
+        except PlannerError as exc:
+            warnings.append(f"DDL #{item.id} 的开始时间已忽略：{exc}")
+    if start_dt is not None:
+        span_has_time = due_has_time or ":" in start_raw
+        if span_has_time:
+            end_dt = due if due > start_dt else start_dt + timedelta(minutes=30)
+            lines += _emit(f"DTSTART;TZID={tzid}",
+                           start_dt.strftime("%Y%m%dT%H%M%S"))
+            lines += _emit(f"DTEND;TZID={tzid}",
+                           end_dt.strftime("%Y%m%dT%H%M%S"))
+        else:
+            end_day = max(due.date(), start_dt.date()) + timedelta(days=1)
+            lines += _emit("DTSTART;VALUE=DATE", start_dt.strftime("%Y%m%d"))
+            lines += _emit("DTEND;VALUE=DATE", end_day.strftime("%Y%m%d"))
+    elif due_has_time:
         lines += _emit(f"DTSTART;TZID={tzid}",
                        due.strftime("%Y%m%dT%H%M%S"))
         lines += _emit(f"DTEND;TZID={tzid}",
@@ -522,13 +542,36 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
             due = parse_due(item.due)
         except PlannerError:
             continue
+        start_raw = str(getattr(item, "start_at", "") or "").strip()
+        start_dt = None
+        if start_raw:
+            try:
+                start_dt = parse_start(start_raw)
+            except PlannerError:
+                start_dt = None
+        due_has_time = ":" in str(item.due).strip()
+        start_has_time = bool(start_dt is not None and ":" in start_raw)
+        day_start = ""
+        day_end = ""
+        if start_dt is not None and (start_has_time or due_has_time):
+            day_start = start_dt.strftime("%H:%M")
+            span_end = (due if due > start_dt
+                        else start_dt + timedelta(minutes=30))
+            day_end = span_end.strftime("%H:%M")
         rows.append({
             "id": int(item.id),
             "title": title,
             "course": str(item.course or ""),
             "due": str(item.due),
+            "start_at": start_raw,
             "date": due.date().isoformat(),
-            "time": due.strftime("%H:%M") if ":" in str(item.due) else "",
+            "time": due.strftime("%H:%M") if due_has_time else "",
+            "start_date": (start_dt.date().isoformat()
+                           if start_dt is not None else ""),
+            "start_time": (start_dt.strftime("%H:%M")
+                           if start_has_time else ""),
+            "day_start": day_start,
+            "day_end": day_end,
             "status": str(item.status or "pending"),
             "done": str(item.status or "") == "completed",
             "repeat": str(item.repeat or ""),
@@ -591,6 +634,39 @@ def _group_by_date(rows: list[dict[str, Any]]) -> dict[str, list[dict]]:
     return grouped
 
 
+def _expand_ddl_days(rows: list[dict[str, Any]]
+                     ) -> dict[str, list[dict[str, Any]]]:
+    """把带起止区间的待办展开到其覆盖的每一天，并给出当日起止时段。"""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        start_date = str(row.get("start_date") or "").strip()
+        due_date = str(row.get("date") or "").strip()
+        if not start_date or not due_date or start_date == due_date:
+            grouped.setdefault(due_date, []).append(row)
+            continue
+        try:
+            first = datetime.strptime(start_date, "%Y-%m-%d").date()
+            last = datetime.strptime(due_date, "%Y-%m-%d").date()
+        except ValueError:
+            grouped.setdefault(due_date, []).append(row)
+            continue
+        if last < first or (last - first).days > 62:
+            grouped.setdefault(due_date, []).append(row)
+            continue
+        timed = bool(row.get("day_start") and row.get("day_end"))
+        cursor = first
+        while cursor <= last:
+            entry = dict(row)
+            if timed:
+                entry["day_start"] = (str(row["day_start"]) if cursor == first
+                                      else "00:00")
+                entry["day_end"] = (str(row["day_end"]) if cursor == last
+                                    else "24:00")
+            grouped.setdefault(cursor.isoformat(), []).append(entry)
+            cursor += timedelta(days=1)
+    return grouped
+
+
 def _parse_month(value: Any) -> tuple[int, int] | None:
     match = re.match(r"^\s*(\d{4})-(\d{1,2})\s*$", str(value or ""))
     if not match:
@@ -627,7 +703,7 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
                         "仅展示待办与考试。")
     ddls = _calendar_ddl_rows(workspace)
     exams = _calendar_exam_rows(workspace)
-    ddl_by_date = _group_by_date(ddls)
+    ddl_by_date = _expand_ddl_days(ddls)
     exam_by_date = _group_by_date(exams)
     view = "month" if str(view or "").strip().lower() == "month" else "week"
 

@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from ..common.atomic import atomic_write_bytes, atomic_write_json, atomic_write_text
 from ..common.workspace import Workspace
-from .ddl import PlannerError, load_items, parse_due
+from .ddl import PlannerError, load_items, parse_due, parse_start
 
 UID_SUFFIX = "folioforge.local"
 PRODID = "-//FolioForge//local-study-workbench//CN"
@@ -65,10 +65,28 @@ def _ddl_event(item, stamp: str, warnings: list[str]) -> list[str]:
     except PlannerError as exc:
         warnings.append(f"DDL #{item.id} 跳过：{exc}")
         return []
+    start_raw = str(getattr(item, "start_at", "") or "").strip()
+    start_dt = None
+    if start_raw:
+        try:
+            start_dt = parse_start(start_raw)
+        except PlannerError as exc:
+            warnings.append(f"DDL #{item.id} 的开始时间已忽略：{exc}")
     lines = ["BEGIN:VEVENT"]
     lines += _emit("UID", f"ddl-{item.id}@{UID_SUFFIX}")
     lines += _emit("DTSTAMP", stamp)
-    if ":" in str(item.due).strip():
+    due_has_time = ":" in str(item.due).strip()
+    if start_dt is not None:
+        span_has_time = due_has_time or ":" in start_raw
+        if span_has_time:
+            end_dt = due if due > start_dt else start_dt + timedelta(minutes=30)
+            lines += _emit("DTSTART", start_dt.strftime("%Y%m%dT%H%M%S"))
+            lines += _emit("DTEND", end_dt.strftime("%Y%m%dT%H%M%S"))
+        else:
+            end_day = max(due.date(), start_dt.date()) + timedelta(days=1)
+            lines += _emit("DTSTART;VALUE=DATE", start_dt.strftime("%Y%m%d"))
+            lines += _emit("DTEND;VALUE=DATE", end_day.strftime("%Y%m%d"))
+    elif due_has_time:
         lines += _emit("DTSTART", due.strftime("%Y%m%dT%H%M%S"))
         lines += _emit("DTEND", (due + timedelta(minutes=30)).strftime(
             "%Y%m%dT%H%M%S"))

@@ -1,0 +1,393 @@
+# -*- coding: utf-8 -*-
+"""待办起止双时间：数据契约、校验、智能解析、接口透出与日历跨度。"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parent
+sys.path.insert(0, str(TESTS_DIR))
+sys.path.insert(0, str(ROOT))
+
+from _demo_support import copy_demo, load_json, save_json  # noqa: E402
+from src.common.workspace import Workspace  # noqa: E402
+from src.contracts.models import ContractError, DdlItem, load_ddls  # noqa: E402
+from src.planner.ddl import (  # noqa: E402
+    PlannerError,
+    add_ddl,
+    complete_ddl,
+    list_ddls,
+    update_ddl,
+)
+from src.planner.ics import build_calendar  # noqa: E402
+from src.web import affairs_tools  # noqa: E402
+from src.web.page import PAGE  # noqa: E402
+from src.web.server import create_web_server  # noqa: E402
+
+LOOPBACK = ".".join(("127", "0", "0", "1"))
+NODE = shutil.which("node")
+BUNDLE = ROOT / "registry" / "bundles" / "calendar_sync"
+QUICK_INBOX = ROOT / "registry" / "bundles" / "quick_inbox"
+
+_spec = importlib.util.spec_from_file_location(
+    "calendar_sync_window_plugin_under_test", BUNDLE / "plugin.py")
+calendar_plugin = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(calendar_plugin)
+
+_qspec = importlib.util.spec_from_file_location(
+    "quick_inbox_window_store_under_test", QUICK_INBOX / "store.py")
+quick_store = importlib.util.module_from_spec(_qspec)
+_qspec.loader.exec_module(quick_store)
+
+
+class DdlStartAtModelTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "ddls.json"
+
+    def test_add_with_start_at_and_due_validates_order(self) -> None:
+        added = add_ddl(self.path, course="calculus-1", title="区间任务",
+                        start_at="2026-12-16 10:10",
+                        due="2026-12-16 12:00")
+        self.assertEqual(added["start_at"], "2026-12-16 10:10")
+        self.assertEqual(added["due"], "2026-12-16 12:00")
+        self.assertEqual(load_ddls(self.path)[0].start_at,
+                         "2026-12-16 10:10")
+        with self.assertRaises(PlannerError) as ctx:
+            add_ddl(self.path, course="calculus-1", title="倒挂区间",
+                    start_at="2026-12-16 12:00",
+                    due="2026-12-16 10:10")
+        self.assertIn("不能晚于", str(ctx.exception))
+        self.assertEqual(len(load_ddls(self.path)), 1)
+
+    def test_only_due_keeps_start_at_empty(self) -> None:
+        added = add_ddl(self.path, course="intro-cs", title="只设截止",
+                        due="2026-12-18 23:59")
+        self.assertEqual(added["start_at"], "")
+        self.assertEqual(added["due"], "2026-12-18 23:59")
+        legacy = load_ddls(self.path)[0].to_dict()
+        self.assertIn("start_at", legacy)
+        item = DdlItem.from_dict({"id": 1, "title": "旧数据",
+                                  "due": "2026-12-18"})
+        item.validate()
+        self.assertEqual(item.start_at, "")
+
+    def test_contract_rejects_reversed_span(self) -> None:
+        item = DdlItem.from_dict({
+            "id": 3, "title": "非法区间", "due": "2026-12-16 09:00",
+            "start_at": "2026-12-16 10:00"})
+        with self.assertRaises(ContractError) as ctx:
+            item.validate()
+        self.assertIn("不能晚于", str(ctx.exception))
+        # 日期形态的 start_at 按当日 00:00 比较，同日合法、跨日倒挂非法
+        DdlItem.from_dict({"id": 4, "title": "同日", "due": "2026-12-16",
+                           "start_at": "2026-12-16"}).validate()
+        with self.assertRaises(ContractError):
+            DdlItem.from_dict({"id": 5, "title": "倒挂", "due": "2026-12-16",
+                               "start_at": "2026-12-17"}).validate()
+
+    def test_update_sets_clears_and_validates_start_at(self) -> None:
+        added = add_ddl(self.path, course="calculus-1", title="改写区间",
+                        due="2026-12-20 23:59")
+        updated = update_ddl(self.path, added["id"],
+                             start_at="2026-12-20 09:00")
+        self.assertEqual(updated["start_at"], "2026-12-20 09:00")
+        with self.assertRaises(PlannerError) as ctx:
+            update_ddl(self.path, added["id"],
+                       start_at="2026-12-21 09:00")
+        self.assertIn("不能晚于", str(ctx.exception))
+        cleared = update_ddl(self.path, added["id"], start_at="")
+        self.assertEqual(cleared["start_at"], "")
+        with self.assertRaises(PlannerError):
+            update_ddl(self.path, added["id"], start_at="not-a-time")
+
+    def test_recurring_completion_shifts_start_at(self) -> None:
+        added = add_ddl(self.path, course="calculus-1", title="每日值班",
+                        start_at="2026-12-16 09:00",
+                        due="2026-12-16 11:00", repeat="daily")
+        done = complete_ddl(self.path, added["id"],
+                            now=datetime(2026, 12, 16, 12, 0))
+        nxt = done["next"]
+        self.assertEqual(nxt["due"], "2026-12-17 11:00")
+        self.assertEqual(nxt["start_at"], "2026-12-17 09:00")
+
+
+class SmartParseRangeTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 16, 9, 0)
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = Path(self._tmp.name) / "wb"
+        self.wb.mkdir()
+        self.workspace = Workspace.open(self.wb)
+
+    def _fields(self, text: str) -> dict:
+        return affairs_tools.parse_fields(
+            self.workspace, text, now=self.NOW)["fields"]
+
+    def test_clock_ranges_fill_start_and_end(self) -> None:
+        cases = (
+            ("12月16日 10:10-12:00 提交读书报告",
+             "2026-12-16 10:10", "2026-12-16 12:00", "提交读书报告"),
+            ("2026-12-16 14:00~16:30 小组汇报",
+             "2026-12-16 14:00", "2026-12-16 16:30", "小组汇报"),
+            ("上午9点至11点 开会",
+             "2026-12-16 09:00", "2026-12-16 11:00", "开会"),
+            ("下午2点-4点 实验",
+             "2026-12-16 14:00", "2026-12-16 16:00", "实验"),
+            ("今晚 23:00 至 明天 01:00 值班",
+             "2026-12-16 23:00", "2026-12-17 01:00", "值班"),
+        )
+        for text, start_at, due, title in cases:
+            fields = self._fields(text)
+            self.assertEqual(fields["start_at"], start_at, text)
+            self.assertEqual(fields["due"], due, text)
+            self.assertEqual(fields["title"], title, text)
+            self.assertEqual(fields["time_precision"], "exact", text)
+
+    def test_single_deadline_keeps_start_empty(self) -> None:
+        fields = self._fields("12月16日 23:59前提交作业")
+        self.assertEqual(fields["start_at"], "")
+        self.assertEqual(fields["due"], "2026-12-16 23:59")
+        self.assertEqual(fields["title"], "提交作业")
+
+    def test_confirm_notice_persists_start_at(self) -> None:
+        payload = affairs_tools.parse_notice(
+            self.workspace, "12月16日 10:10-12:00 提交读书报告", now=self.NOW)
+        self.assertEqual(payload["fields"]["start_at"], "2026-12-16 10:10")
+        result = affairs_tools.confirm_notice(
+            self.workspace, payload["token"],
+            overrides={"title": "提交读书报告"}, now=self.NOW)
+        self.assertEqual(result["item"]["start_at"], "2026-12-16 10:10")
+        self.assertEqual(result["item"]["due"], "2026-12-16 12:00")
+        stored = list_ddls(self.wb / "ddls.json", bucket="all")
+        self.assertTrue(any(row["start_at"] == "2026-12-16 10:10"
+                            for row in stored))
+        reversed_token = affairs_tools.parse_notice(
+            self.workspace, "12月16日 23:59前提交作业", now=self.NOW)["token"]
+        with self.assertRaises(PlannerError):
+            affairs_tools.confirm_notice(
+                self.workspace, reversed_token,
+                overrides={"start_at": "2026-12-17 10:00"}, now=self.NOW)
+
+
+class ApiExposureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=self.server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://{LOOPBACK}:{self.server.server_address[1]}"
+
+    def _get(self, path: str):
+        request = urllib.request.Request(self.base + path)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read().decode("utf-8")
+
+    def _post(self, path: str, payload: dict):
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.loads(
+                response.read().decode("utf-8"))
+
+    def test_action_validates_and_today_exposes_start_at(self) -> None:
+        _status, added = self._post("/api/action", {
+            "action": "ddl.add",
+            "args": {"course": "calculus-1", "title": "区间待办",
+                     "start_at": "2026-12-20 10:00",
+                     "due": "2026-12-20 12:00"}})
+        self.assertTrue(added["ok"])
+        ddl_id = added["item"]["id"]
+        self.assertEqual(added["item"]["start_at"], "2026-12-20 10:00")
+        _status, plain = self._post("/api/action", {
+            "action": "ddl.add",
+            "args": {"course": "calculus-1", "title": "仅截止待办",
+                     "due": "2026-12-21"}})
+        self.assertEqual(plain["item"]["start_at"], "")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post("/api/action", {
+                "action": "ddl.add",
+                "args": {"course": "calculus-1", "title": "倒挂",
+                         "start_at": "2026-12-20 13:00",
+                         "due": "2026-12-20 12:00"}})
+        self.assertEqual(ctx.exception.code, 400)
+        body = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertIn("不能晚于", body["error"]["message"])
+        status, raw_today = self._get("/api/today")
+        self.assertEqual(status, 200)
+        today = json.loads(raw_today)
+        rows = {row["id"]: row for row in today["affairs"]["pending_ddls"]}
+        self.assertEqual(rows[ddl_id]["start_at"], "2026-12-20 10:00")
+        _status, raw_affairs = self._get("/api/affairs")
+        affairs_rows = {row["id"]: row
+                        for row in json.loads(raw_affairs)["pending_ddls"]}
+        self.assertEqual(affairs_rows[ddl_id]["start_at"],
+                         "2026-12-20 10:00")
+        _status, raw_ics = self._get("/api/calendar.ics")
+        self.assertIn("DTSTART:20261220T100000", raw_ics)
+        self.assertIn("DTEND:20261220T120000", raw_ics)
+        _status, updated = self._post("/api/action", {
+            "action": "ddl.update",
+            "args": {"id": ddl_id, "start_at": ""}})
+        self.assertEqual(updated["item"]["start_at"], "")
+
+
+class CalendarWindowTests(unittest.TestCase):
+    CLOCK = datetime(2026, 12, 16, 10, 0)
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        save_json(self.wb / "semesters.json", {
+            "schema_version": "1.0",
+            "active": "2026-fall",
+            "semesters": [{
+                "id": "2026-fall", "display_name": "Demo Fall",
+                "start_date": "2026-09-07", "aliases": [],
+                "status": "active",
+            }],
+        })
+        self.workspace = Workspace.open(self.wb)
+
+    def test_planner_ics_uses_real_span(self) -> None:
+        add_ddl(self.wb / "ddls.json", course="calculus-1", title="阶段汇报",
+                start_at="2026-12-16 10:10", due="2026-12-16 12:00",
+                semester="2026-fall")
+        result = build_calendar(self.workspace, now=self.CLOCK, sync=False)
+        content = Path(result["ics_path"]).read_text(encoding="utf-8")
+        self.assertIn("DTSTART:20261216T101000", content)
+        self.assertIn("DTEND:20261216T120000", content)
+
+    def test_calendar_sync_ics_span_and_grid_blocks(self) -> None:
+        add_ddl(self.wb / "ddls.json", course="calculus-1", title="阶段汇报",
+                start_at="2026-12-16 10:10", due="2026-12-16 12:00",
+                semester="2026-fall")
+        add_ddl(self.wb / "ddls.json", course="intro-cs", title="跨日值守",
+                start_at="2026-12-16 22:00", due="2026-12-17 02:00",
+                semester="2026-fall")
+        config = calendar_plugin.ensure_config(self.wb)
+        built = calendar_plugin.build_ics(self.workspace, config,
+                                          now=self.CLOCK)
+        content = built["content"]
+        self.assertIn("DTSTART;TZID=Asia/Shanghai:20261216T101000", content)
+        self.assertIn("DTEND;TZID=Asia/Shanghai:20261216T120000", content)
+        self.assertIn("DTSTART;TZID=Asia/Shanghai:20261216T220000", content)
+        self.assertIn("DTEND;TZID=Asia/Shanghai:20261217T020000", content)
+        grid = calendar_plugin.build_grid(self.workspace, now=self.CLOCK,
+                                          view="week")
+        days = {day["date"]: day
+                for day in grid["week"]["days"]}
+        wednesday = days["2026-12-16"]["ddls"]
+        thursday = days["2026-12-17"]["ddls"]
+        report = next(row for row in wednesday if row["title"] == "阶段汇报")
+        self.assertEqual(report["start_at"], "2026-12-16 10:10")
+        self.assertEqual(report["day_start"], "10:10")
+        self.assertEqual(report["day_end"], "12:00")
+        span_wed = next(row for row in wednesday if row["title"] == "跨日值守")
+        span_thu = next(row for row in thursday if row["title"] == "跨日值守")
+        self.assertEqual(span_wed["start_at"], "2026-12-16 22:00")
+        self.assertEqual((span_wed["day_start"], span_wed["day_end"]),
+                         ("22:00", "24:00"))
+        self.assertEqual((span_thu["day_start"], span_thu["day_end"]),
+                         ("00:00", "02:00"))
+        self.assertEqual(span_thu["due"], "2026-12-17 02:00")
+
+    def test_quick_inbox_to_ddl_preserves_start_at(self) -> None:
+        clip = quick_store.create(self.workspace, "复习线性代数",
+                                  title="复习线性代数")
+        result = quick_store.to_ddl(
+            self.workspace, clip["id"],
+            {"start_at": "2026-12-16 14:00", "due": "2026-12-16 16:30"},
+            now=self.CLOCK)
+        self.assertEqual(result["ddl"]["start_at"], "2026-12-16 14:00")
+        self.assertEqual(result["ddl"]["due"], "2026-12-16 16:30")
+        saved = result["clip"]["saved_to"][-1]
+        self.assertEqual(saved["start_at"], "2026-12-16 14:00")
+        reloaded = quick_store.list_clips(self.workspace)
+        row = next(item for item in reloaded if item["id"] == clip["id"])
+        self.assertEqual(row["saved_to"][-1]["start_at"],
+                         "2026-12-16 14:00")
+
+
+class FrontendWindowTests(unittest.TestCase):
+    def test_page_wiring_and_calendar_assets(self) -> None:
+        for marker in ("quick-ddl-start-date", "quick-ddl-start-time",
+                       "quick-ddl-date", "quick-ddl-time",
+                       "ddlTimeFieldsHtml", "bindDdlTimeFields",
+                       "readDdlTimeFields", "openDdlEdit", "data-ddl-edit",
+                       "fmtDdlWindow", "开始时间（可选）", "结束 / 截止时间",
+                       "parse-start"):
+            self.assertIn(marker, PAGE, marker)
+        calendar_js = (BUNDLE / "web" / "calendar.js").read_text(
+            encoding="utf-8")
+        for marker in ("cal-ddl-block", "ddlBlockHtml", "ddlBlockBounds",
+                       "data-ddl-start", "开始时间（可选）",
+                       "结束 / 截止时间", "v=1.2.2"):
+            self.assertIn(marker, calendar_js, marker)
+        calendar_css = (BUNDLE / "web" / "calendar.css").read_text(
+            encoding="utf-8")
+        self.assertIn(".cal-ddl-block", calendar_css)
+
+    def test_fmt_ddl_window_helper(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function fmtWhen(value){');
+const end = src.indexOf('function whenHtml(value, cls){', start);
+if (start < 0 || end < 0) throw new Error('fmt block missing');
+eval(src.slice(start, end));
+const out = {
+  same: fmtDdlWindow({start_at: '2026-12-16 10:10', due: '2026-12-16 12:00'}),
+  cross: fmtDdlWindow({start_at: '2026-12-16 22:00', due: '2026-12-17 02:00'}),
+  plain: fmtDdlWindow({due: '2026-12-16 23:59'}),
+  dateOnly: fmtDdlWindow({start_at: '2026-12-16', due: '2026-12-17'}),
+  joinTime: joinDdlMoment('2026-12-16', '10:10'),
+  joinDate: joinDdlMoment('2026-12-16', ''),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8")
+            harness_path = Path(tmp) / "window.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run([NODE, str(harness_path), str(js_path)],
+                                capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
+                                timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json.loads(cp.stdout)
+        self.assertEqual(result["same"], "12-16 10:10 ~ 12:00")
+        self.assertEqual(result["cross"], "12-16 22:00 ~ 12-17 02:00")
+        self.assertEqual(result["plain"], "12-16 23:59")
+        self.assertEqual(result["dateOnly"], "12-16 00:00 ~ 12-17 23:59")
+        self.assertEqual(result["joinTime"], "2026-12-16 10:10")
+        self.assertEqual(result["joinDate"], "2026-12-16")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

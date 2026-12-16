@@ -9,7 +9,7 @@ from typing import Any, Iterable
 
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
-from ..contracts.models import ContractError, DdlItem, load_ddls
+from ..contracts.models import ContractError, DdlItem, load_ddls, span_moment
 from ..watchers.dates import parse_due as parse_due_text
 
 
@@ -25,6 +25,28 @@ def parse_due(value: str) -> datetime:
     if parsed is None:
         raise PlannerError(f"无法解析截止时间：{value!r}（示例：2026-09-28 23:59）")
     return parsed
+
+
+def parse_start(value: str) -> datetime | None:
+    """解析可选起始时间；空串返回 None，仅日期按当日 00:00 处理。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    parsed = span_moment(raw, is_end=False)
+    if parsed is None:
+        raise PlannerError(f"无法解析开始时间：{value!r}（示例：2026-09-28 18:00）")
+    return parsed
+
+
+def validate_span(start_at: str, due: str) -> None:
+    """校验可选的起止区间：同时存在时要求 start_at <= due。"""
+    start = parse_start(start_at)
+    if start is None:
+        return
+    end = parse_due(due)
+    if start > end:
+        raise PlannerError(
+            f"开始时间（{str(start_at).strip()}）不能晚于结束时间（{str(due).strip()}）。")
 
 
 def _add_months(moment: datetime, months: int = 1) -> datetime:
@@ -100,10 +122,12 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             kind: str = "", place: str = "", link: str = "", note: str = "",
             source_label: str = "", time_precision: str = "",
             repeat: str = "", semester: str = "", priority: str = "",
-            now: datetime | None = None) -> dict[str, Any]:
+            start_at: str = "", now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
         raise PlannerError("DDL 标题不能为空。")
     parse_due(due)
+    start_at = str(start_at or "").strip()
+    validate_span(start_at, due)
     repeat = _normalize_repeat(repeat)
     with _lock(path):
         items = load_items(path)
@@ -113,6 +137,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             course=str(course or "").strip(),
             title=str(title).strip(),
             due=str(due).strip(),
+            start_at=start_at,
             status="pending",
             kind=str(kind or "").strip(),
             place=str(place or "").strip(),
@@ -133,15 +158,18 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
 
 def update_ddl(path: str | Path, ddl_id: Any,
                **fields: Any) -> dict[str, Any]:
-    allowed = {"course", "title", "due", "status", "kind", "place", "link",
-               "note", "source_label", "time_precision", "completed_at",
-               "completed_by", "repeat", "semester", "priority"}
+    allowed = {"course", "title", "due", "start_at", "status", "kind", "place",
+               "link", "note", "source_label", "time_precision",
+               "completed_at", "completed_by", "repeat", "semester",
+               "priority"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")
     target_id = _require_id(ddl_id)
     if "due" in fields and fields["due"] is not None:
         parse_due(fields["due"])
+    if "start_at" in fields and fields["start_at"] is not None:
+        parse_start(fields["start_at"])
     if "title" in fields and not str(fields["title"] or "").strip():
         raise PlannerError("DDL 标题不能为空。")
     if "repeat" in fields and fields["repeat"] is not None:
@@ -156,6 +184,7 @@ def update_ddl(path: str | Path, ddl_id: Any,
                 continue
             setattr(item, key, str(value).strip() if isinstance(value, str)
                     else value)
+        validate_span(item.start_at, item.due)
         if str(item.status or "") == "pending":
             item.completed_at = ""
             item.completed_by = ""
@@ -189,11 +218,23 @@ def complete_ddl(path: str | Path, ddl_id: Any, *, by: str = "manual",
         if repeat in ("daily", "weekly", "monthly"):
             # 周期性琐事：完成本期后自动排下一期（同标题 / 空间 / 备注）。
             next_id = max([entry.id for entry in items] + [0]) + 1
+            next_due = next_repeat_due(item.due, repeat, now)
+            next_start = ""
+            if item.start_at:
+                try:
+                    offset = parse_due(next_due) - parse_due(item.due)
+                    shifted = parse_start(item.start_at) + offset
+                    fmt = ("%Y-%m-%d %H:%M" if ":" in item.start_at
+                           else "%Y-%m-%d")
+                    next_start = shifted.strftime(fmt)
+                except (PlannerError, TypeError, ValueError):
+                    next_start = ""
             upcoming = DdlItem(
                 id=next_id,
                 course=item.course,
                 title=item.title,
-                due=next_repeat_due(item.due, repeat, now),
+                due=next_due,
+                start_at=next_start,
                 status="pending",
                 kind=item.kind,
                 place=item.place,

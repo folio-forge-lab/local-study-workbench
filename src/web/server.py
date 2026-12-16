@@ -1187,6 +1187,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     registry.notify_event("ddl.added", {
                         "id": item.get("id"), "title": item.get("title"),
                         "due": item.get("due"),
+                        "start_at": item.get("start_at"),
                         "source": "smart-parse"})
                 except Exception:  # noqa: BLE001 - 通知失败不影响写入
                     pass

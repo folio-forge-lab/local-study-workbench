@@ -37,6 +37,26 @@ CN_CLOCK_RE = re.compile(
 WEEKDAY_RE = re.compile(r"(下{0,1})(?:周|星期|礼拜)([一二三四五六日天])")
 DAYS_LATER_RE = re.compile(r"(\d{1,2})\s*天(?:之)?内")
 PLACE_RE = re.compile(r"(?:地点|教室|考场)[:：\s]*([^\s，。,；;、]{2,24})")
+PERIOD_PATTERN = r"(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)"
+CLOCK_PATTERN = (
+    PERIOD_PATTERN + r"?\s*(?:"
+    r"(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d"
+    r"|(?:[0-2]?\d)\s*(?:点|时)\s*(?:半|一刻|\d{1,2}\s*分?)?"
+    r")")
+RANGE_SEP_PATTERN = r"(?:-|—|–|~|～|至|到)"
+MID_DATE_PATTERN = (
+    r"(?:20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}日?"
+    r"|\d{1,2}月\d{1,2}日"
+    r"|今天|明天|后天|今晚|明晚|今早|明早)")
+CLOCK_RANGE_RE = re.compile(
+    r"(?P<left>" + CLOCK_PATTERN + r")\s*" + RANGE_SEP_PATTERN
+    + r"\s*(?P<mid>" + MID_DATE_PATTERN + r")?\s*"
+    + r"(?P<right>" + CLOCK_PATTERN + r")")
+LEADING_RANGE_RE = re.compile(
+    r"^\s*" + CLOCK_RANGE_RE.pattern + r"\s*(?:之?前|以前|截止)?\s*")
+CLOCK_HM_RE = re.compile(
+    r"(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)?\s*"
+    r"([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)")
 KIND_RULES = (
     ("exam", ("考试", "测验", "期中", "期末", "quiz", "小测")),
     ("homework", ("作业", "提交", "上交", "截止", "报告", "实验", "论文")),
@@ -125,10 +145,8 @@ def _match_repeat(text: str) -> str:
     return ""
 
 
-def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
-    """返回 (due_text, 是否含具体时间, warnings)。"""
-    warnings: list[str] = []
-    base = now
+def _extract_date(text: str, now: datetime,
+                  warnings: list[str]) -> tuple[str, bool]:
     date_text = ""
     matched_relative = False
     match = DATE_RE.search(text)
@@ -171,8 +189,80 @@ def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
             date_text = (now.date() + timedelta(
                 days=int(match.group(1)))).isoformat()
             matched_relative = True
+    return date_text, matched_relative
 
-    time_text = ""
+
+def _apply_period(hour: int, period: str) -> int:
+    if period in ("下午", "晚上", "傍晚", "夜里") and hour < 12:
+        return hour + 12
+    if period == "中午" and hour < 6:
+        return hour + 12
+    if period == "凌晨" and hour == 12:
+        return 0
+    return hour
+
+
+def _clock_parts(text: str) -> tuple[int, int, str] | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    match = CLOCK_HM_RE.fullmatch(raw)
+    if match:
+        return (int(match.group(2)), int(match.group(3)),
+                match.group(1) or "")
+    clock = CN_CLOCK_RE.fullmatch(raw)
+    if not clock:
+        return None
+    hour = int(clock.group("hour"))
+    if clock.group("half"):
+        minute = 30
+    elif clock.group("quarter"):
+        minute = 15
+    elif clock.group("minute") is not None:
+        minute = int(clock.group("minute"))
+    else:
+        minute = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute, clock.group("period") or ""
+
+
+def _extract_time_range(text: str
+                        ) -> tuple[str, str, bool, str] | None:
+    """识别时间区间（如 10:10-12:00、14:00~16:30、上午9点至11点）。
+
+    返回 (开始 HH:MM, 结束 HH:MM, 结束是否跨到次日, 区间内显式结束日期原文)。
+    """
+    match = CLOCK_RANGE_RE.search(text)
+    if not match:
+        return None
+    left = _clock_parts(match.group("left"))
+    right = _clock_parts(match.group("right"))
+    if left is None or right is None:
+        return None
+    lh, lm, lperiod = left
+    rh, rm, rperiod = right
+    explicit_end_period = rperiod
+    if not rperiod and lperiod:
+        rperiod = lperiod
+    lh = _apply_period(lh, lperiod)
+    rh = _apply_period(rh, rperiod)
+    lmin = lh * 60 + lm
+    rmin = rh * 60 + rm
+    rollover = False
+    if rmin <= lmin:
+        adjusted = (rh + 12) * 60 + rm
+        if not explicit_end_period and rh < 12 and adjusted > lmin:
+            rmin = adjusted
+        else:
+            rollover = True
+    return (f"{lmin // 60:02d}:{lmin % 60:02d}",
+            f"{rmin // 60:02d}:{rmin % 60:02d}", rollover,
+            match.group("mid") or "")
+
+
+def _extract_time_point(text: str) -> str:
+    """识别单个时刻（中文钟点优先，其次 HH:MM），返回 HH:MM 或空串。"""
     clock = CN_CLOCK_RE.search(text)
     if clock:
         hour = int(clock.group("hour"))
@@ -184,50 +274,74 @@ def _extract_due(text: str, now: datetime) -> tuple[str, bool, list[str]]:
             minute = int(clock.group("minute"))
         else:
             minute = 0
-        period = clock.group("period") or ""
-        if period in ("下午", "晚上", "傍晚", "夜里") and hour < 12:
-            hour += 12
-        elif period == "中午" and hour < 6:
-            hour += 12
-        elif period == "凌晨" and hour == 12:
-            hour = 0
+        hour = _apply_period(hour, clock.group("period") or "")
         if 0 <= hour <= 23 and 0 <= minute <= 59:
-            time_text = f"{hour:02d}:{minute:02d}"
-    if not time_text:
-        match = TIME_RE.search(text)
-        if match:
-            hour, minute = int(match.group(1)), int(match.group(2))
-            before = text[max(0, match.start() - 4):match.start()]
-            if re.search(r"(下午|晚上|傍晚|夜里)", before) and hour < 12:
-                hour += 12
-            elif "中午" in before and hour < 6:
-                hour += 12
-            time_text = f"{hour:02d}:{minute:02d}"
+            return f"{hour:02d}:{minute:02d}"
+    match = TIME_RE.search(text)
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        before = text[max(0, match.start() - 4):match.start()]
+        if re.search(r"(下午|晚上|傍晚|夜里)", before) and hour < 12:
+            hour += 12
+        elif "中午" in before and hour < 6:
+            hour += 12
+        return f"{hour:02d}:{minute:02d}"
+    return ""
+
+
+def _extract_schedule(text: str, now: datetime
+                      ) -> tuple[str, str, bool, list[str]]:
+    """返回 (start_at, due, 是否含具体时间, warnings)。"""
+    warnings: list[str] = []
+    date_text, matched_relative = _extract_date(text, now, warnings)
+    window = _extract_time_range(text)
+    if window is not None:
+        start_hm, end_hm, rollover, mid_date = window
+        if not date_text:
+            date_text = now.date().isoformat()
+            warnings.append("只识别到时间，日期按今天处理。")
+        end_date_text = date_text
+        explicit_end_date = ""
+        if mid_date:
+            explicit_end_date, _rel = _extract_date(mid_date, now, warnings)
+        if explicit_end_date:
+            end_date_text = explicit_end_date
+        elif rollover:
+            try:
+                end_date = (datetime.fromisoformat(date_text).date()
+                            + timedelta(days=1))
+                end_date_text = end_date.isoformat()
+            except ValueError:
+                pass
+        return (f"{date_text} {start_hm}", f"{end_date_text} {end_hm}",
+                True, warnings)
+    time_text = _extract_time_point(text)
     if not date_text and time_text:
         date_text = now.date().isoformat()
         warnings.append("只识别到时间，日期按今天处理。")
     if date_text and time_text:
-        return f"{date_text} {time_text}", True, warnings
+        return "", f"{date_text} {time_text}", True, warnings
     if date_text:
-        return date_text, False, warnings
+        return "", date_text, False, warnings
     if matched_relative:
         warnings.append("未识别到具体截止时间，请手动补充。")
-    return "", False, warnings
+    return "", "", False, warnings
 
 
 def _strip_title_when(text: str) -> str:
-    """剥离标题开头的日期 / 具体时刻短语（如「明天晚上8点」「每周五 18:00 前」）。"""
+    """剥离标题开头的日期 / 具体时刻 / 时间区间短语（如「明天晚上8点」「上午9点至11点」）。"""
     value = str(text or "").strip()
     for _ in range(4):
         changed = False
-        for pattern in (LEADING_DATE_RE, LEADING_TIME_RE):
+        for pattern in (LEADING_DATE_RE, LEADING_RANGE_RE, LEADING_TIME_RE):
             match = pattern.match(value)
             if not match or not match.group(0).strip():
                 continue
             rest = value[match.end():].lstrip(" ,，:：-—")
-            if rest:
-                value = rest
-                changed = True
+            value = rest
+            changed = True
+            if not value:
+                break
         if not changed:
             break
     return value.strip()
@@ -254,7 +368,7 @@ def parse_fields(workspace, text: str, *,
         raise AffairsToolError("请先粘贴通知或输入口语指令。")
     title = _extract_title(body)
     course, course_hint = _match_course(workspace, body)
-    due, has_time, warnings = _extract_due(body, moment)
+    start_at, due, has_time, warnings = _extract_schedule(body, moment)
     kind = _match_kind(body)
     place_match = PLACE_RE.search(body)
     place = place_match.group(1).strip() if place_match else ""
@@ -274,6 +388,7 @@ def parse_fields(workspace, text: str, *,
         "title": title or "新待办",
         "course": course,
         "course_hint": course_hint,
+        "start_at": start_at,
         "due": due,
         "kind": kind,
         "place": place,
@@ -360,8 +475,8 @@ def parse_notice(workspace, text: str, *, now: datetime | None = None,
     }
 
 
-ALLOWED_OVERRIDES = ("title", "course", "due", "kind", "place", "note",
-                     "repeat")
+ALLOWED_OVERRIDES = ("title", "course", "start_at", "due", "kind", "place",
+                     "note", "repeat")
 
 
 def confirm_notice(workspace, token: str, *,
@@ -402,6 +517,7 @@ def confirm_notice(workspace, token: str, *,
             course=fields.get("course") or "",
             title=fields.get("title") or "",
             due=fields.get("due") or "",
+            start_at=fields.get("start_at") or "",
             kind=fields.get("kind") or "",
             place=fields.get("place") or "",
             note=fields.get("note") or "",

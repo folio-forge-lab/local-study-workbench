@@ -1129,7 +1129,8 @@ def run_action(workspace: Workspace, action: str,
         try:
             registry.notify_event(event, {
                 "id": item.get("id"), "title": item.get("title"),
-                "due": item.get("due"), "course": item.get("course"),
+                "due": item.get("due"), "start_at": item.get("start_at"),
+                "course": item.get("course"),
             })
         except Exception:  # noqa: BLE001 - 广播失败不得回滚写入
             pass
@@ -1148,6 +1149,7 @@ def run_action(workspace: Workspace, action: str,
             course=str(args.get("course") or ""),
             title=str(args.get("title") or ""),
             due=str(args.get("due") or ""),
+            start_at=str(args.get("start_at") or ""),
             kind=str(args.get("kind") or ""),
             place=str(args.get("place") or ""),
             note=str(args.get("note") or ""),
@@ -1160,8 +1162,9 @@ def run_action(workspace: Workspace, action: str,
         return {"ok": True, "item": item}
     if action == "ddl.update":
         fields = {key: args[key] for key in (
-            "course", "title", "due", "status", "kind", "place", "link",
-            "note", "source_label", "time_precision", "repeat", "priority")
+            "course", "title", "due", "start_at", "status", "kind", "place",
+            "link", "note", "source_label", "time_precision", "repeat",
+            "priority")
             if key in args and args[key] is not None}
         if not fields:
             raise WebError("没有可更新的字段。")
@@ -1651,6 +1654,7 @@ def _ddl_hits(workspace: Workspace, query: str,
             "title": str(data.get("title") or ""),
             "id": data.get("id"),
             "due": str(data.get("due") or ""),
+            "start_at": str(data.get("start_at") or ""),
             "status": status,
             "meta": meta,
             "snippet": _search_snippet(context or str(data.get("title") or ""),

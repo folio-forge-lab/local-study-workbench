@@ -158,6 +158,7 @@ def _load(path: Path) -> dict[str, Any]:
                     "kind": "ddl",
                     "ddl_id": ddl_id,
                     "title": str(saved.get("title") or "").strip(),
+                    "start_at": str(saved.get("start_at") or "").strip(),
                     "due": str(saved.get("due") or "").strip(),
                     "at": str(saved.get("at") or ""),
                 })
@@ -401,6 +402,7 @@ def to_ddl(workspace, clip_id: Any, payload: dict[str, Any] | None = None, *,
     if not due:
         due_dt = (now or datetime.now()) + timedelta(days=1)
         due = due_dt.strftime("%Y-%m-%d") + " 23:59"
+    start_at = str(payload.get("start_at") or "").strip()
     course = str(payload.get("course") or "").strip()
     from src.planner.ddl import add_ddl
     item = add_ddl(
@@ -408,6 +410,7 @@ def to_ddl(workspace, clip_id: Any, payload: dict[str, Any] | None = None, *,
         course=course,
         title=str(clip.get("title") or clip.get("content") or clip["id"])[:200],
         due=due,
+        start_at=start_at,
         note=str(clip.get("content") or "")[:2000],
         link=str(clip.get("url") or ""),
         source_label="quick_inbox",
@@ -418,6 +421,7 @@ def to_ddl(workspace, clip_id: Any, payload: dict[str, Any] | None = None, *,
         "kind": "ddl",
         "ddl_id": int(item.get("id") or 0),
         "title": item.get("title") or "",
+        "start_at": start_at,
         "due": due,
         "at": stamp,
     }

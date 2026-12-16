@@ -602,6 +602,18 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .parse-field label{font-size:11px;color:var(--muted);font-weight:600}
 .parse-field input,.parse-field select,.parse-field textarea{width:100%}
 .parse-note{grid-column:1 / -1}
+.ddl-time-group{border:1px solid var(--line);border-radius:10px;padding:8px 10px 9px;
+  background:#fbfcff;display:flex;flex-direction:column;gap:6px;min-width:0}
+.ddl-time-group+.ddl-time-group{margin-top:8px}
+.ddl-time-group-title{font-size:11.5px;font-weight:650;color:var(--muted);
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ddl-time-group .parse-row{gap:8px}
+.ddl-time-group .parse-field{min-width:0}
+.ddl-time-group .parse-field input{min-width:0;max-width:100%;box-sizing:border-box}
+.ddl-smart-fold{border:1px solid var(--line);border-radius:10px;padding:7px 10px;
+  background:#fbfcff;margin-bottom:8px}
+.ddl-smart-fold>summary{font-size:12px;font-weight:600;color:var(--muted);
+  cursor:pointer;min-height:30px;display:flex;align-items:center}
 .parse-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .parse-warnings{font-size:11.5px;color:#92400e;background:var(--amber-bg);
   border:1px solid var(--amber-line);border-radius:8px;padding:7px 9px;margin-top:8px}
@@ -1161,6 +1173,8 @@ body.nt-fs-open{overflow:hidden}
   .lecture>summary .meta{display:none}
   .lecture .lec-title{flex:1 1 100%}
   .ddl-card .d-due{width:100%}
+  .ddl-time-group{padding:8px 9px}
+  .ddl-time-group .parse-field input{min-height:42px;font-size:16px}
   .stat b{font-size:17px}
   .pdf-frame{height:62vh}
   :root{--drawer-w:100vw}
@@ -1333,6 +1347,11 @@ body.nt-fs-open{overflow:hidden}
 .layout-mobile .ddl-card .d-title{flex:1 1 calc(100% - 90px);font-size:14px;
   overflow-wrap:anywhere}
 .layout-mobile .ddl-card .d-due{width:100%;grid-column:1/-1}
+.layout-mobile .ddl-time-group{padding:9px 10px;border-radius:12px}
+.layout-mobile .ddl-time-group .parse-row{grid-template-columns:minmax(0,1fr)!important}
+.layout-mobile .ddl-time-group .parse-field input{min-height:44px;font-size:16px;
+  width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.layout-mobile .ddl-smart-fold>summary{min-height:44px}
 .layout-mobile .ddl-card .d-body{padding:10px}
 .layout-mobile .meta-grid{grid-template-columns:minmax(0,1fr)}
 .layout-mobile .heat-row{grid-template-columns:minmax(0,1fr) repeat(4,34px);
@@ -2196,6 +2215,41 @@ function fmtWhen(value){
   const m = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
   if(m) return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
   return text;
+}
+function ddlMomentParts(value){
+  const text = String(value == null ? "" : value).trim();
+  const m = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  if(!m) return null;
+  return {
+    date: `${m[1]}-${m[2]}-${m[3]}`,
+    shortDate: `${m[2]}-${m[3]}`,
+    time: m[4] ? `${m[4]}:${m[5]}` : "",
+  };
+}
+function fmtDdlWindow(item){
+  const dueText = String((item && item.due) || "").trim();
+  const startText = String((item && item.start_at) || "").trim();
+  if(!startText) return fmtWhen(dueText);
+  const start = ddlMomentParts(startText);
+  const end = ddlMomentParts(dueText);
+  if(!start || !end) return `${fmtWhen(startText)} ~ ${fmtWhen(dueText)}`;
+  const startTime = start.time || "00:00";
+  const endTime = end.time || "23:59";
+  if(start.date === end.date) return `${start.shortDate} ${startTime} ~ ${endTime}`;
+  return `${start.shortDate} ${startTime} ~ ${end.shortDate} ${endTime}`;
+}
+function joinDdlMoment(dateText, timeText){
+  const date = String(dateText || "").trim();
+  const time = String(timeText || "").trim();
+  if(!date) return "";
+  return time ? date + " " + time : date;
+}
+function fillDdlMoment(value, dateSel, timeSel){
+  const parts = ddlMomentParts(value) || {date:"", time:""};
+  const dateEl = typeof dateSel === "string" ? $(dateSel) : dateSel;
+  const timeEl = typeof timeSel === "string" ? $(timeSel) : timeSel;
+  if(dateEl) dateEl.value = parts.date || "";
+  if(timeEl) timeEl.value = parts.time || "";
 }
 function whenHtml(value, cls){
   const full = String(value == null ? "" : value).trim();
@@ -3188,7 +3242,9 @@ function parsePreviewHtml(data){
         <input id="parse-title" value="${esc(f.title||"")}"></div>
       <div class="parse-field"><label>空间</label>
         <select id="parse-course">${courseOptions}</select></div>
-      <div class="parse-field"><label>截止时间</label>
+      <div class="parse-field"><label>开始时间（可选）</label>
+        <input id="parse-start" value="${esc(f.start_at||"")}" placeholder="YYYY-MM-DD HH:MM"></div>
+      <div class="parse-field"><label>结束 / 截止时间</label>
         <input id="parse-due" value="${esc(f.due||"")}" placeholder="YYYY-MM-DD HH:MM"></div>
       <div class="parse-field"><label>类型</label>
         <select id="parse-kind">
@@ -3228,6 +3284,7 @@ function bindParsePreview(data){
     const fields = {
       title: $("#parse-title").value.trim(),
       course: $("#parse-course").value,
+      start_at: ($("#parse-start") || {}).value ? $("#parse-start").value.trim() : "",
       due: $("#parse-due").value.trim(),
       kind: $("#parse-kind").value,
       place: $("#parse-place").value.trim(),
@@ -4665,7 +4722,7 @@ function renderDdlRow(item){
       <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""} ${notifyCls?badge("amber","通知入库"):""}</div>
       <div class="d-meta">${item.course?esc(item.course):"通用"}${item.place?" · "+esc(item.place):""}</div>
     </div>
-    <span class="d-due">${esc(fmtWhen(item.due))}</span>
+    <span class="d-due">${esc(fmtDdlWindow(item))}</span>
   </div>`;
 }
 function renderOverviewKpis(){
@@ -5394,6 +5451,8 @@ $("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 function renderDdl(d, tone){
   const rows = [
     ["空间", d.course], ["类型", d.kind], ["地点", d.place],
+    ["开始时间", d.start_at ? fmtWhen(d.start_at) : ""],
+    ["结束 / 截止", d.due ? fmtWhen(d.due) : ""],
     ["来源", d.source_label || d.source], ["发布时间", d.published_at],
     ["时间精度", d.time_precision],
     ["重复周期", d.repeat ? (REPEAT_LABELS[d.repeat] || d.repeat) : ""],
@@ -5419,7 +5478,7 @@ function renderDdl(d, tone){
       ${statusBadge}
       ${d.repeat?badge("violet",REPEAT_LABELS[d.repeat]||d.repeat):""}
       <span class="d-title">${esc(d.title)}</span>
-      <span class="d-due">${esc(d.due)}</span>
+      <span class="d-due">${esc(fmtDdlWindow(d))}</span>
       <span class="meta">#${d.id}${d.course?" · "+esc(d.course):""}</span>
     </summary>
     <div class="d-body">
@@ -5429,6 +5488,8 @@ function renderDdl(d, tone){
       ${link}
       ${attach}
       <div class="actions">
+        <button class="btn small" data-ddl-edit="${d.id}"
+          ${READ_ONLY()?"disabled":""}>编辑</button>
         ${DDL_SUBMIT_ENABLED ? `<button class="btn small" data-ddl-submit="${d.id}"
           data-course="${esc(d.course||"")}" data-title="${esc(d.title||"")}">投递附件…</button>` : ""}
         ${d.status==="pending"
@@ -5522,6 +5583,12 @@ function renderAffairsList(data){
   }
   markCompleteButtons(box, ()=>loadAffairs());
   markReopenButtons(box, ()=>loadAffairs());
+  box.querySelectorAll("[data-ddl-edit]").forEach(btn=>{
+    btn.onclick = ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      openDdlEdit(btn.dataset.ddlEdit);
+    };
+  });
   box.querySelectorAll("[data-ddl-submit]").forEach(btn=>{
     btn.onclick = ()=>submitDdlAttachment(btn);
   });
@@ -5798,6 +5865,51 @@ function openCalendarSubscribe(){
   openPluginCenter("installed");
 }
 
+/* ---------- 待办起止时间表单（添加 / 编辑共用） ---------- */
+function ddlTimeFieldsHtml(prefix, values){
+  const v = values || {};
+  return `
+    <div class="ddl-time-group">
+      <div class="ddl-time-group-title">开始时间（可选）<span class="meta" style="font-weight:500">留空表示只设结束 / 截止时间</span></div>
+      <div class="parse-row">
+        <div class="parse-field"><label>开始日期</label>
+          <input id="${prefix}-start-date" type="date" value="${esc(v.startDate||"")}"></div>
+        <div class="parse-field"><label>开始时间</label>
+          <input id="${prefix}-start-time" type="time" value="${esc(v.startTime||"")}"></div>
+      </div>
+    </div>
+    <div class="ddl-time-group">
+      <div class="ddl-time-group-title">结束 / 截止时间</div>
+      <div class="parse-row">
+        <div class="parse-field"><label>结束日期</label>
+          <input id="${prefix}-date" type="date" value="${esc(v.endDate||"")}"></div>
+        <div class="parse-field"><label>结束时间</label>
+          <input id="${prefix}-time" type="time" value="${esc(v.endTime||"")}"></div>
+      </div>
+    </div>`;
+}
+function bindDdlTimeFields(prefix){
+  const startDate = $("#" + prefix + "-start-date");
+  const endDate = $("#" + prefix + "-date");
+  if(!startDate || !endDate) return;
+  startDate.addEventListener("change", ()=>{
+    if(startDate.value && !endDate.value) endDate.value = startDate.value;
+  });
+}
+function readDdlTimeFields(prefix){
+  const value = id => String((($("#" + prefix + id) || {}).value) || "").trim();
+  const startDate = value("-start-date");
+  const startTime = value("-start-time");
+  const endDate = value("-date");
+  const endTime = value("-time");
+  if(!endDate) return {error: "结束日期不能为空"};
+  if(startTime && !startDate) return {error: "填写开始时间前请先选择开始日期"};
+  return {
+    start_at: joinDdlMoment(startDate, startTime),
+    due: joinDdlMoment(endDate, endTime),
+  };
+}
+
 /* ---------- 快速添加待办（日历空白日期格 / 通用） ---------- */
 function openDdlQuickAdd(prefillDate, prefillCourse){
   if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
@@ -5815,7 +5927,7 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
           <summary>智能文本解析（可选）：粘贴通知自动填表</summary>
           <div class="parse-zone">
             <textarea id="quick-ddl-smart-text"
-              placeholder="例如：明天晚上8点 提交读书报告"></textarea>
+              placeholder="例如：12月16日 10:10-12:00 提交读书报告"></textarea>
             <div class="actions">
               <button class="btn small" type="button" id="quick-ddl-smart-fill">解析并填入表单</button>
               <span class="meta" id="quick-ddl-smart-msg"></span>
@@ -5824,13 +5936,8 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
         </details>
         <div class="field"><label>标题</label>
           <input id="quick-ddl-title" placeholder="例如：提交本周作业"></div>
-        <div class="parse-row">
-          <div class="parse-field"><label>截止日期</label>
-            <input id="quick-ddl-date" type="date" value="${esc(initDate)}"></div>
-          <div class="parse-field"><label>具体时间</label>
-            <input id="quick-ddl-time" type="time" value="${esc(initTime)}"></div>
-        </div>
-        <div class="parse-row">
+        ${ddlTimeFieldsHtml("quick-ddl", {endDate: initDate, endTime: initTime})}
+        <div class="parse-row" style="margin-top:8px">
           <div class="parse-field"><label>所属空间 / 分类</label>
             <select id="quick-ddl-course">${options}</select></div>
           <div class="parse-field"><label>优先级</label>
@@ -5847,6 +5954,7 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
         </div>
       </section>
     </div>`);
+  bindDdlTimeFields("quick-ddl");
   const smartFill = $("#quick-ddl-smart-fill");
   if(smartFill) smartFill.onclick = async ()=>{
     const msg = $("#quick-ddl-smart-msg");
@@ -5857,15 +5965,9 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
       const data = await api("/api/v1/affairs/parse",{method:"POST", body:JSON.stringify({text})});
       const f = data.fields || {};
       const titleEl = $("#quick-ddl-title");
-      const dateEl = $("#quick-ddl-date");
-      const timeEl = $("#quick-ddl-time");
       if(titleEl && f.title) titleEl.value = f.title;
-      const dueText = String(f.due || "").trim();
-      if(dueText){
-        const parts = dueText.split(/\s+/);
-        if(dateEl && parts[0]) dateEl.value = parts[0];
-        if(timeEl && parts[1]) timeEl.value = parts[1];
-      }
+      fillDdlMoment(f.start_at, "#quick-ddl-start-date", "#quick-ddl-start-time");
+      fillDdlMoment(f.due, "#quick-ddl-date", "#quick-ddl-time");
       const courseEl = $("#quick-ddl-course");
       if(courseEl && f.course) courseEl.value = f.course;
       const noteEl = $("#quick-ddl-note");
@@ -5882,16 +5984,15 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
   if(!save) return;
   save.onclick = async ()=>{
     const title = $("#quick-ddl-title").value.trim();
-    const dateText = $("#quick-ddl-date").value.trim();
-    const timeText = $("#quick-ddl-time").value.trim();
-    if(!title || !dateText){ toast("标题与截止日期不能为空"); return; }
-    const dueText = timeText ? (dateText + " " + timeText) : dateText;
+    if(!title){ toast("标题不能为空"); return; }
+    const times = readDdlTimeFields("quick-ddl");
+    if(times.error){ toast(times.error); return; }
     save.disabled = true; save.textContent = "保存中…";
     try{
       await api("/api/action", {method:"POST", body:JSON.stringify({
         action:"ddl.add", args:{
           course: $("#quick-ddl-course").value,
-          title, due: dueText,
+          title, start_at: times.start_at, due: times.due,
           priority: $("#quick-ddl-priority").value,
           note: $("#quick-ddl-note").value.trim(),
           source_label: "web"}})});
@@ -5907,6 +6008,91 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
     }
   };
   setTimeout(()=>{ const target = $("#quick-ddl-title"); if(target) target.focus(); }, 30);
+}
+
+/* ---------- 编辑待办（列表卡片 / 查看与修改起止时间） ---------- */
+function findDdlRecord(id){
+  const data = AFFAIRS_DATA || LAST_AFFAIRS || {};
+  const pools = [];
+  Object.values(data.ddls || {}).forEach(list=>{
+    if(Array.isArray(list)) pools.push(...list);
+  });
+  pools.push(...(data.pending_ddls || []), ...(data.completed_ddls || []));
+  return pools.find(item => item && String(item.id) === String(id)) || null;
+}
+function openDdlEdit(ddlId){
+  if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+  const d = findDdlRecord(ddlId);
+  if(!d){ toast("未找到该待办，请刷新后重试"); return; }
+  const rows = (SPACES||[]).length ? SPACES
+    : ((LAST_OVERVIEW && LAST_OVERVIEW.courses) || []);
+  const course = String(d.course || "");
+  const options = [`<option value="">通用 / 未归属</option>`].concat(
+    rows.map(space=>`<option value="${esc(space.slug)}"
+      ${space.slug === course ? "selected" : ""}>${esc(space.name)}</option>`));
+  if(course && !rows.some(space=>space.slug === course)){
+    options.push(`<option value="${esc(course)}" selected>${esc(course)}</option>`);
+  }
+  const start = ddlMomentParts(d.start_at) || {date:"", time:""};
+  const end = ddlMomentParts(d.due) || {date:"", time:""};
+  const priority = String(d.priority || "normal");
+  showModal("编辑待办", `
+    <div class="form-grid" style="grid-template-columns:1fr">
+      <section>
+        <div class="field"><label>标题</label>
+          <input id="ddl-edit-title" value="${esc(d.title || "")}"></div>
+        ${ddlTimeFieldsHtml("ddl-edit", {
+          startDate: start.date, startTime: start.time,
+          endDate: end.date, endTime: end.time,
+        })}
+        <div class="parse-row" style="margin-top:8px">
+          <div class="parse-field"><label>所属空间 / 分类</label>
+            <select id="ddl-edit-course">${options.join("")}</select></div>
+          <div class="parse-field"><label>优先级</label>
+            <select id="ddl-edit-priority">
+              <option value="normal" ${priority === "normal" ? "selected" : ""}>普通</option>
+              <option value="high" ${priority === "high" ? "selected" : ""}>高</option>
+              <option value="low" ${priority === "low" ? "selected" : ""}>低</option>
+            </select></div>
+        </div>
+        <div class="field"><label>备注（可选）</label>
+          <input id="ddl-edit-note" value="${esc(d.note || "")}"></div>
+        <div class="actions">
+          <button class="btn primary" id="ddl-edit-save">保存修改</button>
+        </div>
+      </section>
+    </div>`);
+  bindDdlTimeFields("ddl-edit");
+  const save = $("#ddl-edit-save");
+  if(!save) return;
+  save.onclick = async ()=>{
+    const title = $("#ddl-edit-title").value.trim();
+    if(!title){ toast("标题不能为空"); return; }
+    const times = readDdlTimeFields("ddl-edit");
+    if(times.error){ toast(times.error); return; }
+    save.disabled = true; save.textContent = "保存中…";
+    try{
+      await action("ddl.update", {
+        id: Number(d.id),
+        title,
+        course: $("#ddl-edit-course").value,
+        start_at: times.start_at,
+        due: times.due,
+        priority: $("#ddl-edit-priority").value,
+        note: $("#ddl-edit-note").value.trim(),
+      });
+      closeModal();
+      toast("待办已更新");
+      notifyDdlChanged("host");
+      const active = document.querySelector("#tabs .tab.active");
+      if(active && active.dataset.tab === "today") loadToday();
+      if(active && active.dataset.tab !== "today") loadAffairs();
+    }catch(err){
+      toast(err.message);
+      save.disabled = false; save.textContent = "保存修改";
+    }
+  };
+  setTimeout(()=>{ const target = $("#ddl-edit-title"); if(target) target.focus(); }, 30);
 }
 
 /* ---------- 周期课表 ---------- */
@@ -6429,6 +6615,7 @@ $("#chat-form").onsubmit = async (event)=>{
 /* ---------- 插件 JS 接口 ---------- */
 window.FolioForge = {
   api, action, toast, esc, badge, renderMath, mdToHtml, mdInline, fmtWhen, fmtSize,
+  fmtDdlWindow,
   fmtStatus, STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
