@@ -65,6 +65,10 @@ from .daemon_heartbeats import (
     resolve_heartbeat_file,
 )
 from .page import PAGE
+from .weakness_summary import (
+    build_weakness_payload,
+    resolve_weakness_summary_file,
+)
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 # 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
@@ -82,6 +86,9 @@ WEB_PUSH_MAX_SUBSCRIPTIONS = 20
 DAEMON_HEARTBEATS_PATHS = {
     "/api/daemons/heartbeats",
     "/api/v1/health/daemons",
+}
+STUDY_WEAKNESS_PATHS = {
+    "/api/study/weakness_summary",
 }
 CORS_PING_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -185,6 +192,7 @@ class WebServer(ThreadingHTTPServer):
         self.token_rotation = load_rotation_state(self.data_dir)
         self.auth_limiter = AuthRateLimiter()
         self.daemon_heartbeats_file = resolve_heartbeat_file(self.data_dir)
+        self.weakness_summary_file = resolve_weakness_summary_file(self.data_dir)
         self._idem_lock = threading.Lock()
         self._idem_cache: dict[tuple[str, str], tuple[float, int, dict]] = {}
 
@@ -603,6 +611,20 @@ class WebHandler(BaseHTTPRequestHandler):
                         "total": 0, "healthy": 0, "stale": 0, "error": 0},
                     "daemons": [],
                     "message": "后台守护心跳暂不可读：%s" % type(exc).__name__,
+                }
+            self._json(payload)
+            return
+        if path in STUDY_WEAKNESS_PATHS:
+            try:
+                payload = build_weakness_payload(
+                    self.server.weakness_summary_file)
+            except Exception as exc:  # noqa: BLE001 - 只读降级，不拖垮宿主
+                payload = {
+                    "ok": True, "available": False, "source": "invalid",
+                    "generated_at": "", "updated_at": "",
+                    "summary": {"subjects": 0, "weak_points": 0},
+                    "subjects": [],
+                    "message": "考前薄弱点快照暂不可读：%s" % type(exc).__name__,
                 }
             self._json(payload)
             return

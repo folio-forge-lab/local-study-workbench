@@ -196,6 +196,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 周期课表 | 学期分桶的每周固定课程、教学周 / 日期展开、RRULE 与 JSON / ICS 导入，今日课表高亮 | `src/common/timetable.py` |
 | 健康监控 | 2 项宿主底座探针 + 已启用插件动态探针 + 外部连接器 TTL 探针，心跳与指标聚合 | `src/plugins/health.py` |
 | 后台守护心跳看板 | 只读聚合外部守护脚本写入的 `state/daemon_heartbeats.json`，按 `next_expected_interval_sec × 2` 计算 `healthy / stale / error`；文件缺失或字段残缺时优雅降级；「设置」弹窗与「系统健康监控」抽屉提供紧凑状态卡片，并在前台唤醒 / 恢复联网时自动刷新 | `src/web/daemon_heartbeats.py`、`src/web/page.py`、`GET /api/daemons/heartbeats` |
+| 考前速查 / 薄弱点卡片 | 只读解析与工作区同级的 `state/exam_weakness_summary.json`（可用 `WORKBENCH_EXAM_WEAKNESS_SUMMARY_FILE` 覆盖），按科目展示 Top 薄弱知识点、错误频次徽标、正确率、一行核心公式 / 避坑摘要与最近练习时间；首页卡片可折叠并支持按科目切换筛选，窄屏单列布局，`createForegroundSync` 前台同步时顺带刷新；文件缺失/无数据时返回 200 `available:false` 并显示空态 | `src/web/weakness_summary.py`、`src/web/page.py`、`GET /api/study/weakness_summary` |
 | 引导与演示 | 三步上手卡、生活与项目演示数据、首空间创建、Study Pack 一键启用 | `src/onboarding/` |
 | 指令网关 | 斜杠指令 + 多轮对话 Agent（chat / tool / confirm）、`POST /api/bot/command`、Bearer Token | `src/gateway/` |
 | 微内核 | 插件清单发现、状态持久化、热切换、生命周期钩子、导入钩子 | `src/plugins/` |
@@ -265,7 +266,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 能力 | 说明 | 入口 |
 | --- | --- | --- |
 | 两级订阅树 | `groups → sources` 结构（`web` / `rss` / `local_push`），首次从 `feed_catalog.example.json` 初始化；订阅勾选实时持久化，并显示各分组已订阅数与信源近期条数；顶部「信源已订阅 X/Y」徽章可点击直达订阅管理，已订阅明细置顶并支持快速取消 | `GET /api/info_feed`、`POST /api/info_feed/subscriptions` |
-| 时间轴卡片 | 按「今天 / 明天 / MM月DD日 周X」分组；展示来源徽章（教学网 / 邮箱 / 教学网 · 邮件同步）、分类、所属课程、发布时间、`要报名`、时间地点、截止与摘要；附「标为已读 / 标为未读」「一键转为 DDL」「打开原链接」，合并卡片保留原网页链接与邮件摘要 / 原文 | 「资讯」标签页 |
+| 时间轴卡片 | 按「今天 / 明天 / MM月DD日 周X」分组；展示来源徽章（教学网 / 邮箱 / 教学网 · 邮件同步）、分类、所属课程、发布时间、`要报名`、时间地点、截止与摘要；附「标为已读 / 标为未读」「一键转为 DDL」「打开原链接」，合并卡片保留原网页链接与邮件摘要 / 原文；`GET /api/info_feed` 每条记录只读暴露 `id`、`title`、`due_at`、`deadline` 与 `read` 状态 | 「资讯」标签页 |
 | 多源通知入库 | `POST /api/info_feed/notify` 接收外部 Bot 的通知卡片：按「规范化课程名 / 课程 ID + 规范化标题（去前后缀）+ 两天近似时间窗口」生成 `dedup_key` 幂等入库；同一门课同一份作业 / 公告的教学网与邮箱双源自动合并为同一张卡片（来源标签变为「教学网 · 邮件同步」，未读只计 1 次）；`tier=action` 的强行动类自动按截止时间写入待办并在首页 DDL 卡片带「通知入库」角标，`tier=info` 只沉淀资讯流，`tier=system` 忽略不进学习通知流 | `POST /api/info_feed/notify` |
 | 未读角标与筛选 | 导航「资讯」标签与资讯页「全部 / 未读 / 教学网 / 邮箱」分段筛选均展示未读角标；顶部计数含 `未读 X 条` 与「一键全部已读」；已阅条目收进 `state/feed_read.json`，增量同步 / 跨源合并不会重置已阅状态；`GET /api/info_feed?summary=1` 返回轻量未读计数与最近 5 条未读摘要，供回归前台 / 恢复联网时刷新角标（页面若正打开「资讯」标签则同步重载） | `GET /api/info_feed?filter=&q=&show_read=&channel=&unread=`、`GET /api/info_feed?summary=1`、`POST /api/info_feed/read`、`POST /api/info_feed/read-all` |
 | 已阅收纳 | 「标为已读 / 标为未读」即时写入 `state/feed_read.json`；筛选「未读」仅显示未读条目，切到「全部」或「教学网 / 邮箱」可查看历史已阅条目；增量同步不会重置已阅状态 | `POST /api/info_feed/read` |
@@ -297,7 +298,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（priority 1，局域网 IP:8765）→ `mesh`（priority 2，`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（priority 3，固定域名隧道，读取 `WORKBENCH_TUNNEL_NAMED` 进程环境变量 / 本地未入库 `.env` / `state/device_bridge/config.json` 或 `named_tunnel.json` / `workspace.json`，高于 `tunnel_quick` 的 priority 4）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
-| 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
+| 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新、`GET /api/study/weakness_summary` 考前速查卡片刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -367,6 +368,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | GET | `/api/v1/health` | 宿主 + 已启用插件 + 外部连接器的动态健康探针聚合 |
 | POST | `/api/v1/health/report` | 外部连接器注册 / 续报探针（`probe_id`、`label`、`group`、`status`、`summary`、`metrics`、`ttl_seconds`） |
 | GET | `/api/daemons/heartbeats` | 后台守护心跳聚合（只读，别名 `/api/v1/health/daemons`）：读取 `<data_dir>/../state/daemon_heartbeats.json`（可用 `WORKBENCH_DAEMON_HEARTBEATS_FILE` 覆盖），节点清单与名称由心跳文件 `expected_daemons` / `daemons` 提供（按任务名后缀映射为托盘守护 / 笔记精编监听 / 每日早报），返回各任务的 `healthy / stale / error`、`last_run_at`、`duration_ms`、`summary`、`age_sec` 与 `summary{healthy,stale,error,total}`；文件缺失/损坏/字段缺失均返回 200 空状态或占位记录 |
+| GET | `/api/study/weakness_summary` | 考前速查 / 薄弱点聚合（只读）：读取 `<data_dir>/../state/exam_weakness_summary.json`（可用 `WORKBENCH_EXAM_WEAKNESS_SUMMARY_FILE` 覆盖），返回 `available`、`subjects[]`（`course_name` / `weak_points[]`：`kp`、`wrong_count`、`accuracy`、`accuracy_percent`、`mistake_summary`、`last_practiced_at`）与 `summary{subjects,weak_points}`；科目标签/摘要全部来自快照动态渲染，文件缺失、损坏或无数据时返回 200 `available:false` + `subjects:[]` |
 | GET | `/api/notes` | 笔记栏目：课程目录、置顶、统一讲次与产物 |
 | GET | `/api/notes/search?q=` | 讲次标题、概念定理与正文片段 FTS5 检索 |
 | POST | `/api/notes/pin` | 课程 / 讲次 / 合订本 / 速查表置顶 |
@@ -430,7 +432,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 │  ├─ demo_workspace/        完全虚构的学习示例工作区
 │  └─ demo_upstream/         虚构上游讲义样例（core_output + flat_dir）
 ├─ tools/                    隐私门禁、create_plugin.py、plugin_manager.py、setup.py、migrate_semesters.py
-├─ tests/                    296 项离线单元测试（localhost / mock）
+├─ tests/                    475 项离线单元测试（localhost / mock）
 ├─ AGENT_BOOTSTRAP.md        交给本地 AI Agent 的接线与红线说明
 └─ README.md
 ```
@@ -535,6 +537,14 @@ plugins/<plugin_id>/          # 安装后的位置（git 忽略）
 缺失时接口仍返回 `200` 与 `available:false` 空状态 / `missing` 占位记录，不拖垮宿主。
 卡片同时嵌入「设置」弹窗与「系统健康监控」抽屉；`createForegroundSync` 触发时会并行
 刷新该接口，并实时替换已打开卡片的内容。
+
+**考前速查 / 薄弱点卡片**：`GET /api/study/weakness_summary` 只读解析与 `workbench_data/`
+同级的 `state/exam_weakness_summary.json`（快照由外部学习聚合流程生成，公开源码不硬编码任何
+学校或具体课程名称，学科名、知识点与速查摘要均来自接口数据动态渲染）。首页「考前速查 / 薄弱点」
+卡片可折叠，按科目切换筛选，展示知识点标签、错误频次徽标、正确率与一行核心公式 / 避坑要点；
+iPhone / iPad 窄屏下科目胶囊横向滑动、薄弱点列表单列铺满，`createForegroundSync` 前台同步时
+会并行刷新该接口。文件缺失、JSON 损坏或无记录时接口返回 `200` 与 `available:false`，卡片
+显示空态而不是报错。
 
 - `host_api` 为必填字段（当前宿主 `1.6`）；主版本不同或次版本超前会被拒绝加载；
 - 启停状态保存在 `<工作区>/state/plugins.json`；初始化结果在 `state/setup.json`；
@@ -707,7 +717,8 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   的连续切屏 / 切网只合并为一次尾随同步。触发时并行执行轻量健康探针 `GET /api/health`
   与 `GET /api/info_feed?summary=1`（刷新桌面 / 移动端未读角标与最新未读缓存，若「资讯」
   标签正在显示则同步重载列表），并调用 `GET /api/daemons/heartbeats` 刷新「后台守护心跳」
-  卡片；同时让 `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
+  卡片、调用 `GET /api/study/weakness_summary` 刷新首页「考前速查 / 薄弱点」卡片；同时让
+  `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
   浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
   待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与
@@ -862,7 +873,7 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 ## 测试与 CI
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py" -v   # 296 项，全部离线
+python -m unittest discover -s tests -p "test_*.py" -v   # 全部离线
 python tools/check_privacy.py                            # 0 处敏感命中
 ```
 

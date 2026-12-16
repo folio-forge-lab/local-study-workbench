@@ -658,6 +658,7 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
             "event_time": event,
             "location": _clean_text(raw.get("location"), 120),
             "deadline": deadline,
+            "due_at": _clean_text(raw.get("due_at") or deadline, 40),
             "requires_signup": bool(raw.get("requires_signup")),
             "summary": _clean_text(raw.get("summary"), MAX_TEXT),
             "url": _safe_url(raw.get("url")),
@@ -1296,6 +1297,7 @@ def view(workspace: Workspace, *, filter_mode: str = "subscribed",
             "read": is_read,
             "read_at": str(read_entry.get("read_at") or ""),
             "unread": not is_read,
+            "due_at": str(row.get("due_at") or row.get("deadline") or ""),
         })
         visible.append(row)
 
@@ -1420,6 +1422,7 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
         or moment.strftime("%Y-%m-%d %H:%M")
     deadline = _clean_text(payload.get("deadline"), 40)
     event_time = _clean_text(payload.get("event_time"), 40)
+    due_at = _clean_text(payload.get("due_at") or deadline, 40)
     if not deadline and not event_time:
         parsed_event, parsed_deadline = parse_notice_dates(
             " ".join((title, summary)), now=moment)
@@ -1527,6 +1530,9 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
             if deadline and merged.get("deadline") != deadline:
                 merged["deadline"] = deadline
                 changes = True
+            if due_at and merged.get("due_at") != due_at:
+                merged["due_at"] = due_at
+                changes = True
             if event_time and merged.get("event_time") != event_time:
                 merged["event_time"] = event_time
                 changes = True
@@ -1572,6 +1578,7 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 "event_time": event_time,
                 "location": location,
                 "deadline": deadline,
+                "due_at": due_at,
                 "requires_signup": requires_signup,
                 "summary": summary,
                 "url": url,

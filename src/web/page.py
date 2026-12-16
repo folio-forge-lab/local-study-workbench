@@ -575,6 +575,26 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .daemon-hb-main{flex:1;min-width:0}
 .daemon-hb-sum{font-size:11.5px;color:var(--muted);line-height:1.45;
   word-break:break-word;margin-top:2px}
+.weakness-subjects{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.weakness-subject-btn{border:1px solid var(--line);background:var(--soft);border-radius:var(--radius-pill);
+  padding:4px 10px;font-size:12px;color:var(--text);cursor:pointer}
+.weakness-subject-btn.active{border-color:var(--blue);background:var(--blue-soft);
+  color:var(--blue);font-weight:600}
+.weakness-list{display:grid;grid-template-columns:1fr;gap:7px}
+.weakness-item{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fcfdff}
+.weakness-item-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.weakness-item-head b{font-size:12.5px;min-width:0;word-break:break-word}
+.weakness-note{font-size:12px;line-height:1.5;color:var(--text);margin-top:4px;
+  word-break:break-word}
+.weakness-meta{font-size:10.5px;color:var(--muted);margin-top:3px}
+.weakness-empty{font-size:12px;color:var(--muted);padding:6px 0}
+@media(max-width:767px){
+  .weakness-subjects{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}
+  .weakness-subject-btn{flex:0 0 auto;min-height:36px}
+  .weakness-item{padding:8px}
+  .weakness-item-head{align-items:flex-start}
+  .weakness-list{grid-template-columns:1fr}
+}
 .parse-zone{display:flex;flex-direction:column;gap:8px}
 .parse-zone textarea{min-height:72px}
 .parse-row{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
@@ -1591,6 +1611,16 @@ body.nt-fs-open{overflow:hidden}
             <button class="btn primary" id="start-sprint">开始今日冲刺</button>
           </div>
         </div>
+        <div class="card dash-card weakness-card" id="weakness-card">
+          <div class="card-hd">
+            <div><h2>考前速查 / 薄弱点</h2><span class="sub" id="weakness-sub"></span></div>
+            <div class="actions" style="margin-left:auto">
+              <button class="btn ghost small" type="button" id="weakness-toggle"
+                aria-expanded="true" aria-controls="weakness-body">收起</button>
+            </div>
+          </div>
+          <div id="weakness-body" class="weakness-body"></div>
+        </div>
         <div class="card dash-card link-card" id="overview-health"
           title="点击进入事务与监控">
           <div class="card-hd"><h2>后台健康简报</h2>
@@ -2391,6 +2421,83 @@ document.addEventListener("click", event=>{
   event.preventDefault();
   loadDaemonHeartbeats();
 });
+let WEAKNESS_SUMMARY = null;
+let WEAKNESS_SUBJECT = "";
+let WEAKNESS_COLLAPSED = false;
+function weaknessFallback(message){
+  return {ok:true, available:false, source:"fallback", subjects:[],
+    summary:{subjects:0, weak_points:0}, message: message || "暂无薄弱点数据"};
+}
+function weaknessSubjectId(subject, index){
+  return String((subject && (subject.id || subject.course_slug || subject.course_id || subject.name)) || ("subject-" + index));
+}
+function weaknessCardBody(data){
+  const info = data || weaknessFallback();
+  const subjects = Array.isArray(info.subjects) ? info.subjects.filter(s=>s && Array.isArray(s.weak_points)) : [];
+  if(!info.available || !subjects.length){
+    return `<div class="weakness-empty">${esc(info.message || "暂无模考或错题薄弱点数据")}</div>`;
+  }
+  let selected = null;
+  subjects.forEach((subject, index)=>{
+    const id = weaknessSubjectId(subject, index);
+    if(!selected && (!WEAKNESS_SUBJECT || WEAKNESS_SUBJECT === id)) selected = subject;
+  });
+  if(!selected) selected = subjects[0];
+  WEAKNESS_SUBJECT = weaknessSubjectId(selected, Math.max(0, subjects.indexOf(selected)));
+  const tabs = subjects.map((subject, index)=>{
+    const id = weaknessSubjectId(subject, index);
+    const name = subject.name || subject.course_name || subject.course_slug || "科目";
+    return `<button type="button" class="weakness-subject-btn${id === WEAKNESS_SUBJECT ? " active" : ""}"
+      data-weakness-subject="${esc(id)}">${esc(name)}</button>`;
+  }).join("");
+  const points = (selected.weak_points || []).map(point=>{
+    const label = point.label || point.kp || "知识点";
+    const wrong = Number(point.wrong_count || 0);
+    const acc = (point.accuracy_percent !== null && point.accuracy_percent !== undefined)
+      ? `<span class="meta">正确率 ${esc(String(point.accuracy_percent))}%</span>` : "";
+    const note = point.mistake_summary || point.quick_note || "暂无速查要点";
+    const last = point.last_practiced_at ? `<div class="weakness-meta">最近练习 ${esc(fmtWhen(point.last_practiced_at))}</div>` : "";
+    return `<div class="weakness-item" data-weakness-kp="${esc(label)}">
+      <div class="weakness-item-head"><b>${esc(label)}</b>
+        <span class="weakness-badge">${badge("red", "错 " + wrong + " 次")}</span>${acc}</div>
+      <div class="weakness-note">${esc(note)}</div>${last}
+    </div>`;
+  }).join("");
+  return `<div class="weakness-subjects" role="tablist" aria-label="按科目筛选">${tabs}</div>
+    <div class="weakness-list">${points || `<div class="weakness-empty">该科目暂无薄弱点</div>`}</div>`;
+}
+function renderWeaknessCard(){
+  const body = $("#weakness-body");
+  if(!body) return;
+  const info = WEAKNESS_SUMMARY || weaknessFallback();
+  const sub = $("#weakness-sub");
+  if(sub){
+    const summary = info.summary || {};
+    sub.textContent = info.available
+      ? `${Number(summary.subjects || 0)} 科 · ${Number(summary.weak_points || 0)} 个薄弱点${info.updated_at ? " · 更新 " + fmtWhen(info.updated_at) : ""}`
+      : (info.message || "暂无数据");
+  }
+  const toggle = $("#weakness-toggle");
+  if(toggle){
+    toggle.textContent = WEAKNESS_COLLAPSED ? "展开" : "收起";
+    toggle.setAttribute("aria-expanded", WEAKNESS_COLLAPSED ? "false" : "true");
+    toggle.onclick = ()=>{ WEAKNESS_COLLAPSED = !WEAKNESS_COLLAPSED; renderWeaknessCard(); };
+  }
+  body.style.display = WEAKNESS_COLLAPSED ? "none" : "";
+  body.innerHTML = weaknessCardBody(info);
+  body.querySelectorAll("[data-weakness-subject]").forEach(btn=>{
+    btn.onclick = ()=>{ WEAKNESS_SUBJECT = btn.dataset.weaknessSubject || ""; renderWeaknessCard(); };
+  });
+}
+async function loadWeaknessSummary(){
+  try{
+    WEAKNESS_SUMMARY = await api("/api/study/weakness_summary");
+  }catch(err){
+    WEAKNESS_SUMMARY = weaknessFallback("考前速查暂不可用：" + ((err && err.message) || "请求失败"));
+  }
+  renderWeaknessCard();
+  return WEAKNESS_SUMMARY;
+}
 function renderHealthStrip(data){
   if(data) HEALTH = data;
   renderHealthBrief();
@@ -4625,6 +4732,7 @@ async function loadToday(){
       const startSprint = $("#start-sprint"); if(startSprint) startSprint.disabled = true;
     }
     renderHealthBrief();
+    loadWeaknessSummary();
     const spacesBox = $("#today-spaces");
     const spaces = overview.spaces || [];
     spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
@@ -6711,7 +6819,8 @@ function runForegroundInstantSync(reason){
   const tasks = [
     Promise.resolve().then(()=>checkService()).catch(()=>null),
     Promise.resolve().then(()=>refreshInfoFeedUnread(reason)).catch(()=>null),
-    Promise.resolve().then(()=>loadDaemonHeartbeats()).catch(()=>null)
+    Promise.resolve().then(()=>loadDaemonHeartbeats()).catch(()=>null),
+    Promise.resolve().then(()=>loadWeaknessSummary()).catch(()=>null)
   ];
   if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
     tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));
