@@ -23,6 +23,8 @@ def _truthy(value: Any) -> bool:
 
 def get_feed(workspace: Workspace, payload: dict[str, Any] | None = None,
              query: dict[str, Any] | None = None) -> dict[str, Any]:
+    if _truthy(_query_value(query, "summary")):
+        return store.summary(workspace)
     return store.view(
         workspace,
         filter_mode=_query_value(query, "filter") or "subscribed",

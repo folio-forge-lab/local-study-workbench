@@ -737,6 +737,30 @@ class FeedWebTests(unittest.TestCase):
         self.assertIn("portal",
                       [link["id"] for link in updated["quick_links"]])
 
+    def test_summary_route_is_lightweight_and_tracks_unread(self) -> None:
+        summary = self._get("/api/info_feed?summary=1")[1]
+        self.assertTrue(summary["ok"])
+        self.assertTrue(summary["summary"])
+        self.assertEqual(summary["counts"]["unread"], 8)
+        self.assertIsInstance(summary["counts"]["unread_today"], int)
+        self.assertLessEqual(summary["counts"]["unread_today"], 8)
+        self.assertEqual(len(summary["unread_items"]), 5)
+        self.assertEqual(
+            set(summary["unread_items"][0]),
+            {"id", "title", "source_id", "date", "channels", "url"})
+        self.assertNotIn("items", summary)
+        self.assertNotIn("groups", summary)
+        marked = self._post("/api/info_feed/read", {"item_id": "demo-001"})
+        refreshed = self._get("/api/info_feed?summary=1")[1]
+        self.assertEqual(refreshed["counts"]["unread"], marked["unread"])
+        self.assertEqual(refreshed["counts"]["unread"], 7)
+
+    def test_feed_script_handles_foreground_refresh_event(self) -> None:
+        source = (BUNDLE / "web" / "feed.js").read_text(encoding="utf-8")
+        for marker in ("folioforge:info-feed-refresh", "detail.counts",
+                       "load(PANEL)"):
+            self.assertIn(marker, source)
+
     def test_calendar_read_widget_routes(self) -> None:
         calendar_view = self._get(
             "/api/info_feed/academic-calendar?semester=2026-fall")[1]
@@ -879,7 +903,7 @@ class FeedWiringTests(unittest.TestCase):
                      "/api/info_feed/widgets/<widget_id>",
                      "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
-        self.assertEqual(manifest["version"], "1.3.0")
+        self.assertEqual(manifest["version"], "1.3.1")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
         self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
         self.assertTrue((BUNDLE / "widgets.example.json").is_file())

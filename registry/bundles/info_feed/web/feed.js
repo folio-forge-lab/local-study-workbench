@@ -1537,6 +1537,16 @@
     if(event.key === "Escape") closeModal();
   });
   document.addEventListener("folioforge:tab-change", closeModal);
+  document.addEventListener("folioforge:info-feed-refresh", event=>{
+    const detail = (event && event.detail) || {};
+    if(detail.counts && F.setTabBadge){
+      F.setTabBadge(PLUGIN_ID, (detail.counts || {}).unread || 0);
+    }
+    if(STATE.view !== "feed" || !PANEL) return;
+    const feed = document.getElementById("if-feed-view");
+    if(!feed || feed.hidden) return;
+    load(PANEL);
+  });
 
   F.registerTab(PLUGIN_ID, render);
 })();

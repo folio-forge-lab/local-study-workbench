@@ -54,6 +54,12 @@ from ..plugins.health import (
 from ..plugins.loader import plugins_root
 from . import channel_bind
 from . import data
+from .auth_guard import (
+    AuthRateLimiter,
+    is_previous_token_valid,
+    load_rotation_state,
+    resolve_auth_source,
+)
 from .page import PAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -168,6 +174,8 @@ class WebServer(ThreadingHTTPServer):
             self.token_mtime = self.token_file.stat().st_mtime_ns
         except OSError:
             self.token_mtime = 0
+        self.token_rotation = load_rotation_state(self.data_dir)
+        self.auth_limiter = AuthRateLimiter()
         self._idem_lock = threading.Lock()
         self._idem_cache: dict[tuple[str, str], tuple[float, int, dict]] = {}
 
@@ -201,22 +209,20 @@ class WebServer(ThreadingHTTPServer):
         return PluginRegistry(self.data_dir, plugins_dir=self.plugins_dir)
 
     def refresh_token(self) -> None:
-        """Token 文件被插件轮换后热更新（显式 --token 不受影响）。"""
+        """Token / 轮换宽限文件被插件改写后热更新（显式 --token 不受影响）。"""
         if self.token_source != "file":
-            return
-        try:
-            mtime = self.token_file.stat().st_mtime_ns
-        except OSError:
-            return
-        if mtime == self.token_mtime:
             return
         try:
             token = self.token_file.read_text(encoding="utf-8").strip()
         except OSError:
-            return
+            token = ""
         if token:
             self.token = token
-            self.token_mtime = mtime
+            try:
+                self.token_mtime = self.token_file.stat().st_mtime_ns
+            except OSError:
+                pass
+        self.token_rotation = load_rotation_state(self.data_dir)
 
 
 class WebHandler(BaseHTTPRequestHandler):
@@ -236,7 +242,10 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        for key, value in (extra_headers or {}).items():
+        headers = dict(extra_headers or {})
+        for key, value in (getattr(self, "_auth_headers", None) or {}).items():
+            headers.setdefault(str(key), str(value))
+        for key, value in headers.items():
             self.send_header(str(key), str(value))
         self.end_headers()
         self.wfile.write(body)
@@ -252,7 +261,9 @@ class WebHandler(BaseHTTPRequestHandler):
             "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
             "Access-Control-Allow-Headers":
                 "Authorization, Content-Type, X-Web-Token, Idempotency-Key",
-            "Access-Control-Expose-Headers": "Idempotency-Replayed",
+            "Access-Control-Expose-Headers":
+                "Idempotency-Replayed, Retry-After, "
+                "X-Token-Grace-Active, X-Token-Grace-Until",
         }
 
     def _json(self, payload: dict[str, Any], status: int = 200,
@@ -406,21 +417,91 @@ class WebHandler(BaseHTTPRequestHandler):
                 return value.strip(), False
         return "", False
 
-    def _authorized(self, parsed) -> tuple[bool, bool]:
+    def _auth_source(self) -> tuple[str, bool]:
+        peer = self.client_address[0] if self.client_address else ""
+        return resolve_auth_source(peer, self.headers)
+
+    def _authorize(self, parsed) -> dict[str, Any]:
+        """返回鉴权结果：allowed / via_query / limited / retry_after 等。"""
+        self._auth_headers = {}
         if not self.server.require_token:
-            return True, False
+            return {"allowed": True, "via_query": False}
+        self.server.refresh_token()
         if self._is_local_request():
             supplied, via_query = self._supplied_token(parsed)
             if via_query and self.server.token and supplied and \
                     secrets.compare_digest(supplied, self.server.token):
-                return True, True
-            return True, False
-        self.server.refresh_token()
+                return {"allowed": True, "via_query": True}
+            return {"allowed": True, "via_query": False}
+        source, exempt = self._auth_source()
+        limiter = self.server.auth_limiter
+        if not exempt:
+            remaining = limiter.retry_after(source)
+            if remaining > 0:
+                return {"allowed": False, "via_query": False,
+                        "limited": True, "retry_after": remaining,
+                        "source": source, "exempt": False}
         supplied, via_query = self._supplied_token(parsed)
         token = self.server.token
         if supplied and token and secrets.compare_digest(supplied, token):
-            return True, via_query
-        return False, False
+            if not exempt:
+                limiter.record_success(source)
+            return {"allowed": True, "via_query": via_query,
+                    "source": source, "exempt": exempt}
+        rotation = getattr(self.server, "token_rotation", None) or {}
+        if supplied and self.server.token_source == "file" and \
+                is_previous_token_valid(rotation, supplied):
+            if not exempt:
+                limiter.record_success(source)
+            until = str(rotation.get("grace_until_at") or "")
+            self._auth_headers = {"X-Token-Grace-Active": "1"}
+            if until:
+                self._auth_headers["X-Token-Grace-Until"] = until
+            return {"allowed": True, "via_query": via_query, "grace": True,
+                    "grace_until": until, "source": source, "exempt": exempt}
+        if supplied and not exempt:
+            # 公共 GET 路由（如日历订阅源）自带独立 Token 校验，其 ?token=
+            # 不应当作宿主访问密钥失败计数，避免误锁正常订阅刷新。
+            public_get_query = False
+            if via_query:
+                try:
+                    entry = self._registry().find_route_entry(
+                        "GET", parsed.path)
+                    public_get_query = bool(entry and entry.get("public"))
+                except Exception:  # noqa: BLE001 - 注册表异常不阻断限流
+                    public_get_query = False
+            if not public_get_query:
+                retry_after = limiter.record_failure(source)
+                if retry_after > 0:
+                    return {"allowed": False, "via_query": False,
+                            "limited": True, "retry_after": retry_after,
+                            "source": source, "exempt": False,
+                            "lock_triggered": True}
+        return {"allowed": False, "via_query": False,
+                "source": source, "exempt": exempt}
+
+    def _authorized(self, parsed) -> tuple[bool, bool]:
+        result = self._authorize(parsed)
+        return bool(result.get("allowed")), bool(result.get("via_query"))
+
+    def _reject_auth(self, result: dict[str, Any]) -> None:
+        if result.get("limited"):
+            retry_after = max(1, int(result.get("retry_after") or 1))
+            self._json({
+                "ok": False,
+                "error": {
+                    "code": "rate_limited",
+                    "message": "访问密钥校验失败次数过多，已临时锁定，请稍后重试",
+                    "retry_after": retry_after,
+                },
+            }, status=429,
+                extra_headers={"Retry-After": str(retry_after)})
+            return
+        self._json({"ok": False,
+                    "error": {"code": "unauthorized",
+                              "message": "需要 Web Token（?token= 或 "
+                                         "Authorization: Bearer）"}},
+                   status=401)
 
     def _cookie_header(self) -> dict[str, str]:
         if not self.server.require_token or not self.server.token:
@@ -433,17 +514,18 @@ class WebHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
-        allowed, via_query = self._authorized(parsed)
+        auth = self._authorize(parsed)
+        allowed = bool(auth.get("allowed"))
+        via_query = bool(auth.get("via_query"))
         public_route = None
         if not allowed:
+            if auth.get("limited"):
+                self._reject_auth(auth)
+                return
             # 插件可声明 public 路由（由插件自行校验访问令牌），如日历订阅源。
             public_route = self._registry().find_route_entry("GET", path)
             if public_route is None or not public_route.get("public"):
-                self._json({"ok": False,
-                            "error": {"code": "unauthorized",
-                                      "message": "需要 Web Token（?token= 或 "
-                                                 "Authorization: Bearer）"}},
-                           status=401)
+                self._reject_auth(auth)
                 return
         headers = self._cookie_header() if via_query else None
         if path in ("/mock", "/mock/"):
@@ -858,11 +940,9 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlsplit(self.path)
-        allowed, _ = self._authorized(parsed)
-        if not allowed:
-            self._json({"ok": False,
-                        "error": {"code": "unauthorized",
-                                  "message": "需要 Web Token"}}, status=401)
+        auth = self._authorize(parsed)
+        if not auth.get("allowed"):
+            self._reject_auth(auth)
             return
         idem_key = (self.headers.get("Idempotency-Key") or "").strip()[:128]
         if idem_key:

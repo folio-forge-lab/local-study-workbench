@@ -976,7 +976,12 @@ class DeviceBridgeWebTests(unittest.TestCase):
         for marker in ("/assets/bridge-router.js", "bridgeFetch",
                        "BridgeRouterCore", "enqueueOutbox", "heartbeat",
                        "22000", "visibilitychange", "outboxEligible",
-                       "deviceEventWatchdog", "scheduleDevicePoll"):
+                       "deviceEventWatchdog", "scheduleDevicePoll",
+                       "createForegroundSync", "FOREGROUND_SYNC_DEBOUNCE_MS",
+                       "runForegroundInstantSync", "refreshInfoFeedUnread",
+                       "/api/info_feed?summary=1", "Promise.all",
+                       "autoListeners: false",
+                       'window.addEventListener("online"'):
             self.assertIn(marker, html)
 
     def test_pairing_entry_button_and_modal_markup(self):
@@ -998,6 +1003,8 @@ class DeviceBridgeWebTests(unittest.TestCase):
                        "各链路状态", "data-pairing-copy-endpoint",
                        "data-pairing-status", "/api/bridge/ping",
                        "固定域名隧道优先", "data-pairing-bind-code",
+                       "轮换访问密钥", "data-pairing-rotate",
+                       "data-pairing-grace", "token_grace_active",
                        'showModal("手机访问 / 配对码"'):
             self.assertIn(marker, html)
         self.assertNotIn('openDrawer("手机访问', html)
@@ -1005,7 +1012,9 @@ class DeviceBridgeWebTests(unittest.TestCase):
         for marker in ("settingsPairingHtml", "多端伴侣 · 手机访问 / 配对码",
                        "多链路配对二维码", "settings-copy-pairing",
                        "settings-open-pairing", "settings-bind-code",
-                       "生成通道绑定码", "settings-push-enable"):
+                       "生成通道绑定码", "settings-push-enable",
+                       "settings-rotate-token", "settings-grace",
+                       "token_grace_active"):
             self.assertIn(marker, html)
 
     def test_device_bridge_settings_panel_renders_qr_and_bind_code(self):
@@ -1018,7 +1027,9 @@ class DeviceBridgeWebTests(unittest.TestCase):
                        "/api/bridge/bind-code", "data-db-bind-result",
                        "固定域名隧道已配置", "WORKBENCH_TUNNEL_NAMED",
                        "named_pairing_url", "quick_suppressed",
-                       "data-db-named-copy"):
+                       "data-db-named-copy", "轮换访问密钥",
+                       "data-db-grace", "grace_seconds", "token_policy",
+                       "grace_until_at", "旧访问密钥"):
             self.assertIn(marker, plugin_source)
 
     def test_ping_and_tunnel_start_with_named_tunnel_env(self):

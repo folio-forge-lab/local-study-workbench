@@ -17,6 +17,7 @@
   var PROBE_TIMEOUT_MS = 3500;
   var REQUEST_TIMEOUT_MS = 15000;
   var HEARTBEAT_TIMEOUT_MS = 22000;
+  var FOREGROUND_SYNC_DEBOUNCE_MS = 4000;
   var STORAGE_ENDPOINTS_KEY = "folioforge_bridge_endpoints";
   var STORAGE_TOKEN_KEY = "folioforge_token";
   var IDB_NAME = "folioforge_bridge";
@@ -148,6 +149,90 @@
     });
     return copy;
   };
+
+  function LeadingDebouncer(fn, delayMs, options) {
+    options = options || {};
+    this.fn = typeof fn === "function" ? fn : function () {};
+    this.delayMs = Math.max(0, Number(delayMs == null ? 0 : delayMs) || 0);
+    this.now = options.now || function () { return Date.now(); };
+    this.timers = options.timers || {
+      setTimeout: function (callback, ms) { return setTimeout(callback, ms); },
+      clearTimeout: function (id) { clearTimeout(id); }
+    };
+    this.lastRunAt = -Infinity;
+    this.timer = null;
+    this.pendingReason = undefined;
+  }
+
+  LeadingDebouncer.prototype.trigger = function (reason) {
+    var self = this;
+    var now = Number(this.now());
+    if (this.timer === null && (now - this.lastRunAt) >= this.delayMs) {
+      this.lastRunAt = now;
+      this.fn(reason);
+      return true;
+    }
+    this.pendingReason = reason;
+    if (this.timer !== null) return false;
+    var wait = Math.max(0, this.delayMs - (now - this.lastRunAt));
+    this.timer = this.timers.setTimeout(function () {
+      self.timer = null;
+      var pending = self.pendingReason;
+      self.pendingReason = undefined;
+      self.lastRunAt = Number(self.now());
+      self.fn(pending);
+    }, wait);
+    return false;
+  };
+
+  LeadingDebouncer.prototype.cancel = function () {
+    if (this.timer !== null) {
+      this.timers.clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pendingReason = undefined;
+  };
+
+  function createForegroundSync(options) {
+    options = options || {};
+    var delayMs = options.debounceMs == null ? FOREGROUND_SYNC_DEBOUNCE_MS : options.debounceMs;
+    var onSync = typeof options.onSync === "function" ? options.onSync : function () {};
+    var debouncer = new LeadingDebouncer(function (reason) {
+      return onSync(reason || "foreground");
+    }, delayMs, options);
+    var doc = options.document || (typeof document !== "undefined" ? document : null);
+    var win = options.window || (typeof window !== "undefined" ? window : null);
+    var sync = {
+      debounceMs: debouncer.delayMs,
+      trigger: function (reason) { return debouncer.trigger(reason || "foreground"); },
+      cancel: function () { debouncer.cancel(); },
+      install: function () {
+        if (doc && doc.addEventListener && !sync._onVisibility) {
+          sync._onVisibility = function () {
+            if (doc.visibilityState === "visible") debouncer.trigger("visibility");
+          };
+          doc.addEventListener("visibilitychange", sync._onVisibility);
+        }
+        if (win && win.addEventListener && !sync._onOnline) {
+          sync._onOnline = function () { debouncer.trigger("online"); };
+          win.addEventListener("online", sync._onOnline);
+        }
+        return sync;
+      },
+      uninstall: function () {
+        if (doc && doc.removeEventListener && sync._onVisibility) {
+          doc.removeEventListener("visibilitychange", sync._onVisibility);
+        }
+        if (win && win.removeEventListener && sync._onOnline) {
+          win.removeEventListener("online", sync._onOnline);
+        }
+        sync._onVisibility = null;
+        sync._onOnline = null;
+        debouncer.cancel();
+      }
+    };
+    return sync;
+  }
 
   function anyPromise(promises) {
     if (typeof Promise.any === "function") return Promise.any(promises);
@@ -425,6 +510,9 @@
     this.staggerMs = options.staggerMs == null ? DEFAULT_STAGGER_MS : options.staggerMs;
     this.probeTimeoutMs = options.probeTimeoutMs || PROBE_TIMEOUT_MS;
     this.requestTimeoutMs = options.requestTimeoutMs || REQUEST_TIMEOUT_MS;
+    this.foregroundDebounceMs = options.foregroundDebounceMs == null
+      ? FOREGROUND_SYNC_DEBOUNCE_MS
+      : Math.max(0, Number(options.foregroundDebounceMs) || 0);
     this.sleep = options.sleep || function (ms) {
       return new Promise(function (resolve) { setTimeout(resolve, ms); });
     };
@@ -441,6 +529,10 @@
     this._racePromise = null;
     this._replaying = false;
     this._foregroundListeners = [];
+    var router = this;
+    this._foregroundDebounced = new LeadingDebouncer(function (reason) {
+      return router.handleForeground(reason);
+    }, this.foregroundDebounceMs, { now: this.now, timers: this.timers });
     this._loadEndpoints();
     if (options.autoListeners !== false) this.installListeners();
   }
@@ -888,12 +980,12 @@
     var self = this;
     if (typeof document !== "undefined" && document.addEventListener) {
       this._onVisibility = function () {
-        if (document.visibilityState === "visible") self.handleForeground("visibility");
+        if (document.visibilityState === "visible") self._foregroundDebounced.trigger("visibility");
       };
       document.addEventListener("visibilitychange", this._onVisibility);
     }
     if (typeof window !== "undefined" && window.addEventListener) {
-      this._onOnline = function () { self.handleForeground("online"); };
+      this._onOnline = function () { self._foregroundDebounced.trigger("online"); };
       window.addEventListener("online", this._onOnline);
     }
   };
@@ -913,10 +1005,13 @@
     BASE_BACKOFF_MS: BASE_BACKOFF_MS,
     MAX_BACKOFF_MS: MAX_BACKOFF_MS,
     HEARTBEAT_TIMEOUT_MS: HEARTBEAT_TIMEOUT_MS,
+    FOREGROUND_SYNC_DEBOUNCE_MS: FOREGROUND_SYNC_DEBOUNCE_MS,
     STORAGE_ENDPOINTS_KEY: STORAGE_ENDPOINTS_KEY,
     KIND_LABELS: KIND_LABELS,
     OfflineError: OfflineError,
     CircuitBreaker: CircuitBreaker,
+    LeadingDebouncer: LeadingDebouncer,
+    createForegroundSync: createForegroundSync,
     staggeredRace: staggeredRace,
     normalizeEndpoints: normalizeEndpoints,
     createMemoryStore: createMemoryStore,

@@ -80,8 +80,8 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
 | **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
-| **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 课程 / 来源 / 摘要搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，支持多源通知入库与「教学网 · 邮件同步」跨源去重合并、按全部 / 未读 / 教学网 / 邮箱筛选、导航未读角标、一键全部已读与一键转为 DDL；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
-| **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 零配置双场景配对：「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」（Cloudflare 临时公网隧道）；本机预检与一键防火墙放行、Tailscale 进阶直连、Web Token 轮换；PWA 应用壳（仅缓存外壳，不缓存 `/api/*`）与 SSE 变更推送；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
+| **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 课程 / 来源 / 摘要搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，支持多源通知入库与「教学网 · 邮件同步」跨源去重合并、按全部 / 未读 / 教学网 / 邮箱筛选、导航未读角标、一键全部已读与一键转为 DDL；提供轻量 `?summary=1` 未读摘要供前台唤醒 / 切网恢复瞬时刷新角标；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
+| **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 零配置双场景配对：「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」（Cloudflare 临时公网隧道）；本机预检与一键防火墙放行、Tailscale 进阶直连、访问密钥防爆破限流与可配置宽限窗口轮换；PWA 应用壳（仅缓存外壳，不缓存 `/api/*`）、SSE 变更推送与前台唤醒 / 恢复联网瞬时同步；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
 
 安装后插件默认关闭（首次向导里勾选的会直接启用），可随时启停。启用后，插件会按需
 增加导航标签、首页卡片和网关指令。例如 Quick Inbox 提供 `/clip`、`/clips`，
@@ -266,7 +266,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 两级订阅树 | `groups → sources` 结构（`web` / `rss` / `local_push`），首次从 `feed_catalog.example.json` 初始化；订阅勾选实时持久化，并显示各分组已订阅数与信源近期条数；顶部「信源已订阅 X/Y」徽章可点击直达订阅管理，已订阅明细置顶并支持快速取消 | `GET /api/info_feed`、`POST /api/info_feed/subscriptions` |
 | 时间轴卡片 | 按「今天 / 明天 / MM月DD日 周X」分组；展示来源徽章（教学网 / 邮箱 / 教学网 · 邮件同步）、分类、所属课程、发布时间、`要报名`、时间地点、截止与摘要；附「标为已读 / 标为未读」「一键转为 DDL」「打开原链接」，合并卡片保留原网页链接与邮件摘要 / 原文 | 「资讯」标签页 |
 | 多源通知入库 | `POST /api/info_feed/notify` 接收外部 Bot 的通知卡片：按「规范化课程名 / 课程 ID + 规范化标题（去前后缀）+ 两天近似时间窗口」生成 `dedup_key` 幂等入库；同一门课同一份作业 / 公告的教学网与邮箱双源自动合并为同一张卡片（来源标签变为「教学网 · 邮件同步」，未读只计 1 次）；`tier=action` 的强行动类自动按截止时间写入待办并在首页 DDL 卡片带「通知入库」角标，`tier=info` 只沉淀资讯流，`tier=system` 忽略不进学习通知流 | `POST /api/info_feed/notify` |
-| 未读角标与筛选 | 导航「资讯」标签与资讯页「全部 / 未读 / 教学网 / 邮箱」分段筛选均展示未读角标；顶部计数含 `未读 X 条` 与「一键全部已读」；已阅条目收进 `state/feed_read.json`，增量同步 / 跨源合并不会重置已阅状态 | `GET /api/info_feed?filter=&q=&show_read=&channel=&unread=`、`POST /api/info_feed/read`、`POST /api/info_feed/read-all` |
+| 未读角标与筛选 | 导航「资讯」标签与资讯页「全部 / 未读 / 教学网 / 邮箱」分段筛选均展示未读角标；顶部计数含 `未读 X 条` 与「一键全部已读」；已阅条目收进 `state/feed_read.json`，增量同步 / 跨源合并不会重置已阅状态；`GET /api/info_feed?summary=1` 返回轻量未读计数与最近 5 条未读摘要，供回归前台 / 恢复联网时刷新角标（页面若正打开「资讯」标签则同步重载） | `GET /api/info_feed?filter=&q=&show_read=&channel=&unread=`、`GET /api/info_feed?summary=1`、`POST /api/info_feed/read`、`POST /api/info_feed/read-all` |
 | 已阅收纳 | 「标为已读 / 标为未读」即时写入 `state/feed_read.json`；筛选「未读」仅显示未读条目，切到「全部」或「教学网 / 邮箱」可查看历史已阅条目；增量同步不会重置已阅状态 | `POST /api/info_feed/read` |
 | 学年校历 | 顶部「校历 / 周期视图」打开完整学年面板：学年标题 + 当前周横幅、按学期展示开学 / 教学周卡片网格（每周一日期、本周高亮）/ 停课 / 照常上课 / 考试周 / 寒暑假；支持多学期 | `GET /api/info_feed/academic-calendar` |
 | 照片转校历 | 校历面板右上角「导入 / 照片转校历」：图片选择或 `Ctrl+V` 粘贴预览；配置本地视觉 / OCR 钩子时可直接识别，未配置时给出友好提示；内置「复制校历识别提示词（含 JSON Schema）」与「粘贴 JSON 生成预览」，确认后「保存并应用」；手动导入优先级高于自动同步，避免被定时同步误覆盖 | `POST /api/info_feed/academic-calendar`、`POST /api/info_feed/academic-calendar/parse-image` |
@@ -292,13 +292,15 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 顶栏配对入口 | 顶部导航栏紧邻系统健康状态指示器固定显示「手机访问 / 配对码」按钮（桌面宽屏显示完整文案，窄屏/移动端折叠为「配对码」图标按钮，均不隐藏）；点击弹出独立的「手机访问 / 配对码」模态框，展示多链路二维码、各链路实时状态（在线 / 429 限流 / 需配对 / 不可达）、一键复制链接与通道绑定码，不依赖也不混淆「系统健康监控」抽屉 | 顶栏 `#pairing-toggle` → `openPairingModal()` |
 | 网卡发现 | 枚举活跃局域网 IPv4 与 Tailscale 地址，过滤 loopback / APIPA / Docker / WSL / Hyper-V / VMware 等虚拟网卡，优先默认出口地址；`?address=` 可指定要生成二维码的地址 | `GET /api/device_bridge/network`（仅本机） |
 | 扫码配对 | 内联 SVG 二维码编码 `http://<IP>:8765/?token=...&bridge=<多链路清单>`；仍兼容旧版单 URL 配对码（无 `bridge` 参数时仅使用当前地址），配对页写入安全 Cookie 并自动清除地址栏 Token/清单参数；设置面板同步完整渲染二维码与「生成通道绑定码」按钮 | 同上 |
+| 配对防爆破 | 同一来源 15 分钟内连续鉴权校验失败达到 5 次即锁定 15 分钟，锁定期间返回 HTTP 429 并附带 `Retry-After`；直连本机回环默认豁免（不计数），经本机反向代理 / 公网隧道转发时按 `CF-Connecting-IP` / `X-Forwarded-For` 的真实来源 IP 计数；校验成功后清零连续失败计数；公共 GET 订阅源自带 Token 的 `?token=` 不误计 | `src/web/auth_guard.py`、`src/web/server.py` |
 | 多链路无感重连 | `GET /api/bridge/ping` 与配对二维码 payload 返回按优先级排序的 `endpoints[]`：`lan`（priority 1，局域网 IP:8765）→ `mesh`（priority 2，`100.64.0.0/10` 组网/Tailscale）→ `tunnel_named`（priority 3，固定域名隧道，读取 `WORKBENCH_TUNNEL_NAMED` 进程环境变量 / 本地未入库 `.env` / `state/device_bridge/config.json` 或 `named_tunnel.json` / `workspace.json`，高于 `tunnel_quick` 的 priority 4）→ `tunnel_quick`（当前临时隧道，重启后自动刷新）；前端 `BridgeRouter` 持久化清单，每 180ms 交错竞速（Promise.any）抢占首个健康节点 | `GET /api/bridge/ping`、`/assets/bridge-router.js` |
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
+| 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
-| Token 轮换 | 一键生成新的 `state/web_token.txt`，旧 Cookie/链接立即失效；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机） |
+| 访问密钥轮换 | 「轮换访问密钥」生成新的 `state/web_token.txt`；支持立即失效（默认，`grace_seconds=0`）或 60 / 300 / 900 秒宽限窗口（API 接受 `0–3600`，也可用 `WORKBENCH_TOKEN_ROTATION_GRACE_SEC` 设定默认值）。旧 Token 只把 SHA-256 哈希与截止时间写入 `state/web_token_rotation.json`（不保存明文）；宽限期内旧 Token 仍可通过鉴权并返回 `X-Token-Grace-Active` / `X-Token-Grace-Until`，到期后旧 Cookie / 链接自动失效，已配对设备需重新扫码或输入新配对码；本机回环不受影响 | `POST /api/device_bridge/rotate-token`（仅本机回环，body `{"grace_seconds": 0}`） |
 | PWA 应用壳 | 提供 Manifest、图标与版本化 Service Worker；仅缓存应用壳/静态资源，`/api/*` 直接走网络；只在安全上下文注册 | `/manifest.webmanifest`、`/sw.js` |
 | SSE 联动 | 推送 `ddl_changed` / `chat_changed` / `delivery_changed` / `notify_changed` 与每 15 秒 `heartbeat` 心跳帧；2 秒轮询文件签名，最多 8 个连接；前端超过 22 秒未收到心跳自动降级为 3s→10s 自适应短轮询，并在后台异步探测 SSE 恢复；插件停用后不再建立连接 | `GET /api/device_bridge/events` |
 | 状态隔离 | 手机/平板自动生成 `client_id`，AI 会话为 `web:<client_id>`；`pending_actions` 按会话哈希分文件，避免多端互相确认 | `src/web/page.py`、`src/gateway/router.py` |
@@ -375,8 +377,9 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 | POST | `/api/bridge/bind-code` | 生成 5 分钟有效的 6 位消息通道绑定码（仅本机回环；写入 `state/channel_bind.json`，仅存哈希；工作台「设置 → 消息通道」与命令行共用） |
 | GET | `/api/bridge/web-push/key` | 读取 VAPID 公钥快照（`state/web_push_vapid.json`，供已配对 PWA 订阅锁屏通知） |
 | POST | `/api/bridge/web-push/subscribe` | 保存已授权手机 PWA 的 Web Push 订阅到 `state/web_push_subscriptions.json`（按 endpoint 幂等合并，最多 20 条） |
-| GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、`endpoints[]`、配对链接与内联 SVG 二维码；**仅本机回环可用** |
-| POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换 Web Token，旧手机/平板立即失效；**仅本机回环可用** |
+| GET | `/api/info_feed?summary=1` | info_feed 插件：轻量未读摘要（`counts` 未读计数 / 分渠道未读与最近 5 条未读元数据），供前台唤醒 / 恢复联网瞬时刷新未读角标 |
+| GET | `/api/device_bridge/network` | device_bridge 插件：本机网卡 / Tailscale 地址、`endpoints[]`、配对链接、内联 SVG 二维码与 `token_policy`（限流阈值、当前轮换宽限状态）；**仅本机回环可用** |
+| POST | `/api/device_bridge/rotate-token` | device_bridge 插件：轮换访问密钥，`grace_seconds` 可设 `0`（默认，旧手机/平板立即失效）或 `1–3600` 秒宽限（到期后旧密钥失效，需重新扫码/输入新配对码）；旧 Token 仅存哈希；**仅本机回环可用** |
 | GET | `/api/device_bridge/events` | device_bridge 插件：SSE 事件流（ready / DDL / 助手历史 / 投递队列 / 通知队列变更，含心跳与连接数上限） |
 | GET | `/api/device-bridge/preflight` | 8765 本机转发到 8766：网卡绑定 / 网络类别 / 防火墙覆盖预检；转发或云隧道请求返回 403 |
 | POST | `/api/device-bridge/fix-firewall` | 8765 本机转发到 8766：UAC 提权创建当前局域网子网 + Tailscale 的 8765/8766 放行规则 |
@@ -626,10 +629,15 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
 - **访问预检**：面板顶部检查 8765 是否以 `--lan` 启动、当前 Windows 网络类别
   与防火墙覆盖范围；若防火墙未放行当前子网/Tailscale，可点「一键放行」触发
   UAC，创建仅允许 `LocalSubnet,100.64.0.0/10` 访问 TCP 8765/8766 的规则。
-- **本机回环免 Token**；外部设备必须携带 Token。首次用带 `?token=` 的链接打开后，
+- **本机回环免 Token**；外部设备必须携带 Token。同一来源（反向代理 / 公网隧道按
+  `CF-Connecting-IP` / `X-Forwarded-For` 真实来源 IP 计数，直连回环豁免）在 15 分钟内
+  连续校验失败达到 5 次即锁定 15 分钟，返回 HTTP 429 并附带 `Retry-After`；成功校验
+  清零连续失败计数。首次用带 `?token=` 的链接打开后，
   页面会写入 `HttpOnly; SameSite=Strict` Cookie，并把 Token 备份到浏览器
-  `localStorage`，再用 `history.replaceState` 清掉地址栏参数。Token 可随时在
-  面板轮换，旧设备立即失效。
+  `localStorage`，再用 `history.replaceState` 清掉地址栏参数。可在配对面板、设置弹窗
+  或插件配置抽屉点「轮换访问密钥」：选择「立即失效」（默认）则旧 Cookie / 链接马上失效；
+  选择 1 / 5 / 15 分钟宽限则旧访问密钥在宽限期内仍有效（到期后已配对设备需重新扫码 /
+  输入新配对码），界面会明确显示当前宽限截止时间；旧 Token 只保存 SHA-256 哈希。
 - 「多端伴侣」配置与预检/隧道管理只在本机开放：
   `/api/device_bridge/network`、`/api/device_bridge/rotate-token`、
   `/api/device-bridge/preflight`、`/api/device-bridge/fix-firewall` 与隧道启停
@@ -678,6 +686,12 @@ python -m src.gateway --data-dir ./my-workbench --serve    # 8766 仍只监听�
   全部链路不可达时，快捷记录 / 标记已读等写操作进入 IndexedDB Outbox，提示
   「已离线暂存」，在 `online` / 回到前台或链路恢复后按序回放；回到前台与联网事件
   同时重置熔断并拉取增量数据。
+- **iOS PWA 前台唤醒瞬时同步**：全局生命周期监听 `document` 的 `visibilitychange`
+  （仅 `visibilityState === 'visible'`）与 `window` 的 `online`，通过 4 秒前缘防抖
+  （`FOREGROUND_SYNC_DEBOUNCE_MS = 4000`）保证首次唤醒 / 恢复联网立即执行，4 秒窗口内
+  的连续切屏 / 切网只合并为一次尾随同步。触发时并行执行轻量健康探针 `GET /api/health`
+  与 `GET /api/info_feed?summary=1`（刷新桌面 / 移动端未读角标与最新未读缓存，若「资讯」
+  标签正在显示则同步重载列表），同时让 `BridgeRouter` 复位熔断、回放离线 Outbox 并恢复 SSE。
 - 插件提供 `manifest.webmanifest` 与版本化 `sw.js`：Manifest 使用与页面一致的
   浅色主题（`theme_color/background_color: #f5f7fb`）、独立窗口 `standalone` 与
   待办 / 笔记快捷方式；页面带 `apple-mobile-web-app-capable`、状态栏样式与
@@ -809,6 +823,10 @@ URL 安装均受原生支持（安装前仍会执行 `host_api` 版本兼容检�
 - **上游只读**：扫描 `core_output` / `flat_dir` 时绝不写入、移动或删除上游文件；
 - **本机优先**：网关与 Web 默认绑定 `localhost`；`--lan` 强制 Token
   （`state/web_token.txt`，`--print-token` 查看），网关支持 Bearer Token；
+- **公网鉴权防爆破**：按来源限流（15 分钟窗口 / 连续 5 次失败锁定 15 分钟，
+  HTTP 429 + `Retry-After`），直连回环豁免、反向代理与隧道按真实来源 IP 计数；
+  访问密钥轮换支持 0–3600 秒可配置宽限窗口，旧密钥只存 SHA-256 哈希，界面明确展示
+  是否处于宽限期以及到期后需重新扫码的边界；
 - **凭证不进仓库**：Gist 令牌只读环境变量 `STUDY_WORKBENCH_GIST_TOKEN` /
   `GITHUB_TOKEN`；通知通道凭证优先读环境变量；
 - **隐私门禁**：`tools/check_privacy.py` 在提交前与 CI 强制运行，

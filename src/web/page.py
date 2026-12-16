@@ -1443,8 +1443,11 @@ body.nt-fs-open{overflow:hidden}
 .mobile-sheet-item i{font-style:normal;font-size:17px;flex:none;color:var(--blue)}
 .mobile-sheet-item.active{border-color:var(--blue);background:var(--blue-soft);
   color:var(--blue)}
-.mobile-sheet-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;
+.mobile-sheet-item>span{min-width:0;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap}
+.mobile-sheet-item .tab-unread{flex:none;margin-left:4px;min-width:17px;height:17px;
+  padding:0 5px;border-radius:999px;background:var(--blue);color:#fff;font-size:10.5px;
+  font-weight:700;line-height:17px;text-align:center}
 @media(max-width:430px){
   .layout-mobile .topbar{gap:4px;padding-left:8px;padding-right:8px}
   .layout-mobile .top-actions{gap:4px}
@@ -2360,6 +2363,46 @@ function copyPlainText(text, label){
     navigator.clipboard.writeText(value).then(done).catch(fallback);
   }else fallback();
 }
+const ROTATION_GRACE_OPTIONS = [
+  [0, "立即失效（推荐）"],
+  [60, "宽限 1 分钟"],
+  [300, "宽限 5 分钟"],
+  [900, "宽限 15 分钟"]
+];
+function rotationGraceLabel(seconds){
+  const hit = ROTATION_GRACE_OPTIONS.find(row=>row[0] === Number(seconds));
+  if(!hit) return Number(seconds) > 0 ? (seconds + " 秒") : "立即失效";
+  return hit[1].replace("宽限 ", "");
+}
+function rotationGraceSelect(attr, network){
+  const defaults = Number((network && network.token_policy && network.token_policy.grace_default_sec) || 0);
+  const current = ROTATION_GRACE_OPTIONS.some(row=>row[0] === defaults) ? defaults : 0;
+  return `<select ${attr} title="轮换时旧访问密钥的宽限窗口" style="min-height:32px;border:1px solid var(--line);border-radius:9px;padding:4px 8px;background:#fff;font-size:12px">
+    ${ROTATION_GRACE_OPTIONS.map(row=>`<option value="${row[0]}" ${row[0]===current?"selected":""}>${esc(row[1])}</option>`).join("")}
+  </select>`;
+}
+async function rotateAccessTokenFromUi(graceSeconds, afterRotate){
+  const seconds = Math.max(0, Math.floor(Number(graceSeconds || 0)));
+  const scope = seconds > 0
+    ? `旧访问密钥在 ${rotationGraceLabel(seconds)}内仍可使用，到期后已配对设备需重新扫码/输入新配对码`
+    : "旧访问密钥会立即失效，已配对设备需重新扫码/输入新配对码";
+  if(!window.confirm(scope + "。继续轮换访问密钥？")) return null;
+  try{
+    const data = await api("/api/device_bridge/rotate-token?port=" + encodeURIComponent(pairingPort()), {
+      method: "POST",
+      body: JSON.stringify({grace_seconds: seconds})
+    });
+    if(BRIDGE && BRIDGE.setToken && data && data.token) BRIDGE.setToken(data.token);
+    toast(seconds > 0
+      ? ("访问密钥已轮换，旧密钥宽限至 " + String(data.grace_until_at || ""))
+      : "访问密钥已轮换，旧密钥已立即失效");
+    if(typeof afterRotate === "function") await afterRotate(data);
+    return data;
+  }catch(err){
+    toast(err.message);
+    return null;
+  }
+}
 function pairingEndpointCopy(ep, data){
   const base = String((ep && ep.url) || "").replace(/\/+$/, "");
   if(!base) return "";
@@ -2431,6 +2474,15 @@ function applyPairingLinks(root, data){
   if(refresh) refresh.onclick = ()=>openPairingModal();
   const bindBtn = root.querySelector("[data-pairing-bind-code]");
   if(bindBtn) bindBtn.onclick = ()=>requestChannelBindCode(root);
+  const rotateBtn = root.querySelector("[data-pairing-rotate]");
+  if(rotateBtn) rotateBtn.onclick = async ()=>{
+    const graceEl = root.querySelector("[data-pairing-grace]");
+    rotateBtn.disabled = true;
+    const result = await rotateAccessTokenFromUi(
+      graceEl ? graceEl.value : 0,
+      ()=>{ if(document.body.contains(root)) openPairingModal(); });
+    if(!result) rotateBtn.disabled = false;
+  };
 }
 async function requestChannelBindCode(root, btn){
   const box = root && root.querySelector("[data-pairing-bind-result], #settings-bind-result");
@@ -2488,9 +2540,11 @@ async function openPairingModal(){
           <button class="btn primary small" type="button" data-pairing-copy-main>一键复制链接</button>
           <button class="btn small" type="button" data-pairing-refresh>刷新状态</button>
           <button class="btn small" type="button" data-pairing-bind-code>生成通道绑定码</button>
+          ${remoteFallback ? "" : `<button class="btn small" type="button" data-pairing-rotate>轮换访问密钥</button>${rotationGraceSelect("data-pairing-grace", data)}`}
         </div>
         <div class="meta" data-pairing-bind-result></div>
-        <div class="meta">${remoteFallback ? "当前设备已配对，展示已保存的链路清单（二维码仅电脑本机生成）。" : (data.quick_tunnel_suppressed ? "已配置固定域名隧道，自动跳过 trycloudflare 临时隧道，避免 429 限流。" : "扫码后自动保存多链路清单，任一链路可用时自动切换。")}</div>
+        ${data.token_grace_active ? `<div class="db-warn">旧访问密钥宽限中，至 ${esc(data.grace_until_at || "")} 自动失效；到期后已配对设备需重新扫码/输入新配对码。</div>` : ""}
+        <div class="meta">${remoteFallback ? "当前设备已配对，展示已保存的链路清单（二维码仅电脑本机生成）。" : (data.quick_tunnel_suppressed ? "已配置固定域名隧道，自动跳过 trycloudflare 临时隧道，避免 429 限流。" : "扫码后自动保存多链路清单，任一链路可用时自动切换。")}${remoteFallback ? "" : " 轮换访问密钥后，旧密钥按所选宽限窗口失效，到期后已配对设备需重新扫码/输入新配对码。"}</div>
       </div>
     </div>
     <div style="margin-top:12px">
@@ -3048,10 +3102,12 @@ function loadScript(src){
   return TAB_SCRIPTS[src];
 }
 function setTabBadge(tabId, count){
+  const n = Math.max(0, Math.floor(Number(count || 0)));
+  const meta = (PLUGIN_META.nav_tabs || []).find(item=>item.id === tabId);
+  if(meta) meta.badge = n;
   const btn = Array.from(document.querySelectorAll("#tabs .tab"))
     .find(el=>el.dataset.tab === tabId);
   if(!btn) return;
-  const n = Math.max(0, Math.floor(Number(count || 0)));
   let node = btn.querySelector(".tab-unread");
   if(!n){ if(node) node.remove(); scheduleNavOverflow(); return; }
   if(!node){
@@ -3466,8 +3522,13 @@ function settingsPairingHtml(network){
       <div class="db-pair-main">
         <div class="row" style="display:flex;gap:6px;flex-wrap:wrap">${badge("green","多链路配对二维码")}${network.quick_tunnel_suppressed ? badge("blue","固定域名隧道优先") : ""}</div>
         <code class="db-url" id="settings-pairing-url">${esc(network.pairing_url || "")}</code>
-        <div class="actions"><button class="btn small" id="settings-copy-pairing" type="button">复制配对链接</button></div>
-        <div class="meta">共 ${endpoints.length} 条链路（局域网 → Tailscale → 固定域名 → 临时隧道），扫码自动切换。</div>
+        <div class="actions">
+          <button class="btn small" id="settings-copy-pairing" type="button">复制配对链接</button>
+          <button class="btn small" id="settings-rotate-token" type="button">轮换访问密钥</button>
+          ${rotationGraceSelect('id="settings-grace"', network)}
+        </div>
+        <div class="meta">共 ${endpoints.length} 条链路（局域网 → Tailscale → 固定域名 → 临时隧道），扫码自动切换。轮换后旧访问密钥在所选宽限期内仍有效，到期后已配对设备需重新扫码/输入新配对码；选择“立即失效”则旧密钥立刻失效。</div>
+        ${network.token_grace_active ? `<div class="db-warn">旧访问密钥宽限中，至 ${esc(network.grace_until_at || "")} 自动失效；到期后已配对设备需重新扫码/输入新配对码。</div>` : ""}
       </div>
     </div>`;
 }
@@ -3501,6 +3562,15 @@ function bindChannelSettings(){
   };
   const openPairing = $("#settings-open-pairing");
   if(openPairing) openPairing.onclick = ()=>openPairingModal();
+  const rotateBtn = $("#settings-rotate-token");
+  if(rotateBtn) rotateBtn.onclick = async ()=>{
+    const graceEl = $("#settings-grace");
+    rotateBtn.disabled = true;
+    const result = await rotateAccessTokenFromUi(
+      graceEl ? graceEl.value : 0,
+      ()=>{ if(document.body.contains(rotateBtn)) openPairingModal(); });
+    if(!result) rotateBtn.disabled = false;
+  };
   const pushBtn = $("#settings-push-enable");
   if(pushBtn) pushBtn.onclick = async ()=>{
     const statusEl = $("#settings-push-status");
@@ -6005,6 +6075,7 @@ function mobileMenuItems(){
   ];
   const plugins = (PLUGIN_META.nav_tabs || []).map(tab=>({
     id:tab.id, label:tab.label || tab.id, icon:tab.icon || "•",
+    badge: Math.max(0, Math.floor(Number(tab.badge || 0))),
   }));
   const seen = new Set();
   return base.concat(plugins).filter(item=>{
@@ -6021,7 +6092,7 @@ function openMobileMenu(){
   const activeId = active.tab || "today";
   const nav = mobileMenuItems().map(item=>`
     <button type="button" class="mobile-sheet-item ${item.id===activeId?"active":""}"
-      data-mobile-tab="${esc(item.id)}"><i>${esc(item.icon)}</i><span>${esc(item.label)}</span></button>`).join("");
+      data-mobile-tab="${esc(item.id)}"><i>${esc(item.icon)}</i><span>${esc(item.label)}${Number(item.badge||0)>0?`<span class="tab-unread">${Number(item.badge)>99?"99+":Number(item.badge)}</span>`:""}</span></button>`).join("");
   body.innerHTML = `
     <div class="mobile-sheet-section">页面</div>
     <div class="mobile-sheet-grid">${nav}</div>
@@ -6241,7 +6312,8 @@ if(window.BridgeRouterCore){
   BRIDGE = new window.BridgeRouterCore.BridgeRouter({
     storage: window.localStorage,
     origin: location.origin,
-    store: bridgeStore
+    store: bridgeStore,
+    autoListeners: false
   });
   BRIDGE.outbox = new window.BridgeRouterCore.Outbox(bridgeStore, {});
   BRIDGE.persistState();
@@ -6515,6 +6587,77 @@ function applyDeviceBridgeState(){
 }
 
 
+const FOREGROUND_SYNC_DEBOUNCE_MS = 4000;
+let FOREGROUND_SYNC = null;
+async function refreshInfoFeedUnread(reason){
+  if(!pluginEnabled("info_feed")) return null;
+  const data = await api("/api/info_feed?summary=1");
+  const counts = data.counts || {};
+  const unread = Math.max(0, Number(counts.unread || 0));
+  setTabBadge("info_feed", unread);
+  try{
+    document.dispatchEvent(new CustomEvent("folioforge:info-feed-refresh", {
+      detail: {counts, unread_items: data.unread_items || [], reason: reason || ""}
+    }));
+  }catch(err){}
+  return data;
+}
+function runForegroundInstantSync(reason){
+  // 首次回到前台 / 恢复联网立即并行探测：轻量健康探针 + info_feed 未读摘要 + 链路复位回放。
+  const tasks = [
+    Promise.resolve().then(()=>checkService()).catch(()=>null),
+    Promise.resolve().then(()=>refreshInfoFeedUnread(reason)).catch(()=>null)
+  ];
+  if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
+    tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));
+  }else if(deviceBridgeEnabled()){
+    tasks.push(Promise.resolve().then(()=>{
+      deviceSseDegraded = false;
+      connectDeviceEvents({force: true});
+    }).catch(()=>null));
+  }
+  return Promise.all(tasks);
+}
+function installForegroundInstantSync(){
+  if(FOREGROUND_SYNC) return FOREGROUND_SYNC;
+  const core = window.BridgeRouterCore || {};
+  if(typeof core.createForegroundSync === "function"){
+    FOREGROUND_SYNC = core.createForegroundSync({
+      debounceMs: FOREGROUND_SYNC_DEBOUNCE_MS,
+      onSync: runForegroundInstantSync
+    });
+    FOREGROUND_SYNC.install();
+    return FOREGROUND_SYNC;
+  }
+  let lastRunAt = 0;
+  let timer = null;
+  let pendingReason = "";
+  function trigger(reason){
+    const now = Date.now();
+    if(!timer && now - lastRunAt >= FOREGROUND_SYNC_DEBOUNCE_MS){
+      lastRunAt = now;
+      Promise.resolve(runForegroundInstantSync(reason)).catch(()=>{});
+      return true;
+    }
+    pendingReason = reason;
+    if(timer) return false;
+    timer = setTimeout(()=>{
+      timer = null;
+      lastRunAt = Date.now();
+      const nextReason = pendingReason || reason;
+      pendingReason = "";
+      Promise.resolve(runForegroundInstantSync(nextReason)).catch(()=>{});
+    }, Math.max(0, FOREGROUND_SYNC_DEBOUNCE_MS - (now - lastRunAt)));
+    return false;
+  }
+  document.addEventListener("visibilitychange", ()=>{
+    if(document.visibilityState === "visible") trigger("visibility");
+  });
+  window.addEventListener("online", ()=>trigger("online"));
+  FOREGROUND_SYNC = {trigger};
+  return FOREGROUND_SYNC;
+}
+
 async function checkService(){
   try{
     const health = await api("/api/health");
@@ -6525,9 +6668,15 @@ async function checkService(){
       assistant_tools: Array.isArray(health.assistant_tools) ? health.assistant_tools : []
     };
     renderAssistantMeta();
-    $("#service-status").classList.remove("offline");
+    const statusEl = $("#service-status");
+    if(statusEl) statusEl.classList.remove("offline");
+    return health;
   }
-  catch(err){ $("#service-status").classList.add("offline"); }
+  catch(err){
+    const statusEl = $("#service-status");
+    if(statusEl) statusEl.classList.add("offline");
+    return null;
+  }
 }
 document.addEventListener("DOMContentLoaded", async ()=>{
   AFFAIRS_VIEW = readAffairsView();
@@ -6563,6 +6712,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
     }
   });
   maybeShowSetupWizard();
+  installForegroundInstantSync();
 });
 $("#plugin-center").onclick = ()=>openPluginCenter();
 </script>

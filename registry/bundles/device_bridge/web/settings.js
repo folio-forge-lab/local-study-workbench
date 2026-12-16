@@ -9,6 +9,13 @@
   let TAILSCALE = null;
   let TUNNEL_TIMER = null;
   let FIXING = false;
+  let GRACE = null;
+  const GRACE_OPTIONS = [
+    [0, "立即失效（推荐）"],
+    [60, "宽限 1 分钟"],
+    [300, "宽限 5 分钟"],
+    [900, "宽限 15 分钟"]
+  ];
 
   function esc(v){ return F.esc(v); }
   function badge(c,t){ return F.badge(c,t); }
@@ -54,6 +61,25 @@
     const cat = (PRE.network && PRE.network.category) || "Unknown";
     return `<div class="db-ok">${badge("green","检查通过")} ${badge("slate","网络：" + cat)} ${badge("slate","8765 " + (PRE.web && PRE.web.lan_binding ? "已绑定" : "未绑定"))}</div>`;
   }
+  function graceSeconds(){
+    if(GRACE === null){
+      const defaults = (DATA && DATA.token_policy && DATA.token_policy.grace_default_sec);
+      const n = Number(defaults || 0);
+      GRACE = GRACE_OPTIONS.some(row=>row[0] === n) ? String(n) : "0";
+    }
+    return Number(GRACE || 0);
+  }
+  function graceLabel(sec){
+    const hit = GRACE_OPTIONS.find(row=>row[0] === Number(sec));
+    if(!hit) return Number(sec) > 0 ? (sec + " 秒") : "立即失效";
+    return hit[1].replace("宽限 ", "");
+  }
+  function graceSelect(){
+    const current = graceSeconds();
+    return `<select data-db-grace title="轮换时旧访问密钥的宽限窗口" style="min-height:32px;border:1px solid var(--line);border-radius:9px;padding:4px 8px;background:#fff;font-size:12px">
+      ${GRACE_OPTIONS.map(row=>`<option value="${row[0]}" ${row[0]===current?"selected":""}>${esc(row[1])}</option>`).join("")}
+    </select>`;
+  }
   function tabBar(){
     return `<div class="db-tabs" role="tablist">
       <button type="button" role="tab" data-db-tab="wifi" class="${TAB==="wifi"?"active":""}">同一 Wi-Fi 直连</button>
@@ -76,9 +102,11 @@
           <code class="db-url">${esc(DATA.pairing_url || "")}</code>
           <div class="actions">
             <button class="btn primary small" data-db-copy>复制配对链接</button>
-            <button class="btn small" data-db-rotate>轮换 Token</button>
+            <button class="btn small" data-db-rotate>轮换访问密钥</button>
+            ${graceSelect()}
           </div>
-          <div class="meta">首次打开后会写入安全 Cookie，并自动清除地址栏 Token。轮换 Token 会使旧手机/平板立即失效。</div>
+          <div class="meta">首次打开后会写入安全 Cookie，并自动清除地址栏 Token。轮换后旧访问密钥在所选宽限期内仍有效，到期后已配对设备需重新扫码/输入新配对码；“立即失效”则旧密钥立刻失效。</div>
+          ${DATA && DATA.token_grace_active ? `<div class="db-warn">旧访问密钥宽限中，至 ${esc(DATA.grace_until_at || (DATA.token_policy && DATA.token_policy.grace_until_at) || "")} 自动失效；到期后已配对设备需重新扫码。</div>` : ""}
           ${endpointList()}
         </div>
       </div>`;
@@ -205,6 +233,8 @@
     if(copyBtn) copyBtn.onclick = ()=>copy(DATA && DATA.pairing_url, "配对链接");
     const rotate = root.querySelector("[data-db-rotate]");
     if(rotate) rotate.onclick = rotateToken;
+    const grace = root.querySelector("[data-db-grace]");
+    if(grace) grace.onchange = ()=>{ GRACE = String(grace.value || "0"); };
     const toggle = root.querySelector("[data-db-tunnel-toggle]");
     if(toggle) toggle.onchange = ()=>toggle.checked ? startTunnel() : stopTunnel();
     const tc = root.querySelector("[data-db-tunnel-copy]");
@@ -293,11 +323,17 @@
     finally{ FIXING = false; if(document.getElementById("drawer-body")) paint(); }
   }
   async function rotateToken(){
-    if(!window.confirm("轮换后旧手机/平板会立即失效，需要重新扫码。继续？")) return;
+    const seconds = graceSeconds();
+    const scope = seconds > 0
+      ? `旧访问密钥在 ${graceLabel(seconds)}内仍可使用，到期后已配对设备需重新扫码/输入新配对码`
+      : "旧访问密钥会立即失效，已配对设备需重新扫码/输入新配对码";
+    if(!window.confirm(scope + "。继续轮换访问密钥？")) return;
     try{
-      DATA = await apiPost("/api/device_bridge/rotate-token?port=" + encodeURIComponent(port()), {});
+      DATA = await apiPost("/api/device_bridge/rotate-token?port=" + encodeURIComponent(port()), {grace_seconds: seconds});
       if(window.FOLIOFORGE_BRIDGE && DATA && DATA.token) window.FOLIOFORGE_BRIDGE.setToken(DATA.token);
-      F.toast("Token 已轮换，请用新二维码重新配对");
+      F.toast(seconds > 0
+        ? ("访问密钥已轮换，旧密钥宽限至 " + String(DATA.grace_until_at || ""))
+        : "访问密钥已轮换，旧密钥已立即失效");
       await load(false);
     }catch(err){ F.toast(err.message); }
   }

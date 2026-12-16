@@ -327,6 +327,109 @@ async function testOutboxEligibility() {
   assert.strictEqual(router.outboxEligible("/api/chat", "POST"), false);
 }
 
+function makeEventTarget() {
+  const listeners = {};
+  return {
+    listeners: listeners,
+    addEventListener: function (type, fn) {
+      (listeners[type] = listeners[type] || []).push(fn);
+    },
+    removeEventListener: function (type, fn) {
+      listeners[type] = (listeners[type] || []).filter(row => row !== fn);
+    },
+    emit: function (type, event) {
+      (listeners[type] || []).slice().forEach(fn => fn(event || {}));
+    },
+    count: function (type) {
+      return (listeners[type] || []).length;
+    }
+  };
+}
+
+async function testForegroundSyncDebouncesAndListensBothEvents() {
+  let now = 100000;
+  const timers = [];
+  const calls = [];
+  const doc = makeEventTarget();
+  doc.visibilityState = "hidden";
+  const win = makeEventTarget();
+  const sync = core.createForegroundSync({
+    debounceMs: core.FOREGROUND_SYNC_DEBOUNCE_MS,
+    document: doc,
+    window: win,
+    now: () => now,
+    timers: {
+      setTimeout: (fn, ms) => {
+        const row = { fn: fn, ms: ms, cleared: false };
+        timers.push(row);
+        return row;
+      },
+      clearTimeout: row => { if (row) row.cleared = true; }
+    },
+    onSync: reason => calls.push({ reason: reason, at: now })
+  });
+  assert.strictEqual(sync.install(), sync);
+  assert.strictEqual(sync.install(), sync, "install must be idempotent");
+  assert.strictEqual(core.FOREGROUND_SYNC_DEBOUNCE_MS, 4000);
+  assert.strictEqual(doc.count("visibilitychange"), 1);
+  assert.strictEqual(win.count("online"), 1);
+
+  doc.visibilityState = "hidden";
+  doc.emit("visibilitychange");
+  assert.strictEqual(calls.length, 0, "hidden page must not sync");
+
+  doc.visibilityState = "visible";
+  doc.emit("visibilitychange");
+  assert.deepStrictEqual(calls, [{ reason: "visibility", at: 100000 }],
+    "first foreground sync runs immediately");
+  assert.strictEqual(timers.length, 0);
+
+  // 3-5s debounce window: burst of wake/switch events coalesces into one trailing run
+  now = 101000;
+  win.emit("online");
+  doc.emit("visibilitychange");
+  now = 102000;
+  win.emit("online");
+  assert.strictEqual(calls.length, 1, "burst must not trigger a request storm");
+  assert.strictEqual(timers.length, 1);
+  assert.strictEqual(timers[0].ms, 3000);
+  now = 104000;
+  timers[0].fn();
+  assert.deepStrictEqual(calls[1], { reason: "online", at: 104000 });
+
+  now = 108000;
+  win.emit("online");
+  assert.strictEqual(calls.length, 3, "next event after window runs immediately");
+  assert.strictEqual(calls[2].reason, "online");
+  sync.uninstall();
+  assert.strictEqual(doc.count("visibilitychange"), 0);
+  assert.strictEqual(win.count("online"), 0);
+}
+
+async function testBridgeRouterDefaultForegroundDebounce() {
+  const now = 200000;
+  const timerCalls = [];
+  const router = makeRouter(
+    () => Promise.resolve(jsonResponse(200, { ok: true })),
+    { foregroundDebounceMs: undefined, now: () => now }
+  );
+  assert.strictEqual(router.foregroundDebounceMs, 4000);
+  assert.strictEqual(router._foregroundDebounced.delayMs, 4000);
+  const seen = [];
+  const debouncer = new core.LeadingDebouncer(reason => seen.push(reason), 4000, {
+    now: () => now,
+    timers: {
+      setTimeout: (fn, ms) => { timerCalls.push(ms); return 1; },
+      clearTimeout: () => {}
+    }
+  });
+  assert.strictEqual(debouncer.trigger("visibility"), true);
+  assert.strictEqual(debouncer.trigger("online"), false);
+  assert.strictEqual(debouncer.trigger("visibility"), false);
+  assert.deepStrictEqual(seen, ["visibility"]);
+  assert.deepStrictEqual(timerCalls, [4000]);
+}
+
 (async function main() {
   const tests = [
     testNormalizeEndpoints,
@@ -338,6 +441,8 @@ async function testOutboxEligibility() {
     testBridgeFetchFailoverKeepsIdempotencyKey,
     testBridgeFetchAllUnreachableThrowsOffline,
     testForegroundResetsBreakerAndNotifies,
+    testForegroundSyncDebouncesAndListensBothEvents,
+    testBridgeRouterDefaultForegroundDebounce,
     testOutboxOrderedReplay,
     testOutboxEligibility
   ];

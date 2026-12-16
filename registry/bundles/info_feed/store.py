@@ -1139,6 +1139,50 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
 
 
 # ------------------------------------------------------------ 视图与同步 ----
+def summary(workspace: Workspace, *, now: datetime | None = None
+            ) -> dict[str, Any]:
+    """轻量未读摘要：供前台唤醒 / 切网恢复时刷新未读角标与最新未读条目。"""
+    moment = now or _now()
+    today = moment.date().isoformat()
+    items = load_items(workspace)
+    read_map = load_read(workspace)
+    unread_items: list[dict[str, Any]] = []
+    unread_channels = {CHANNEL_COURSE: 0, CHANNEL_EMAIL: 0}
+    unread_today = 0
+    for item in items:
+        if item["id"] in read_map:
+            continue
+        channels = [str(name) for name in (item.get("channels") or [])]
+        for name in channels:
+            if name in unread_channels:
+                unread_channels[name] += 1
+        if str(item.get("date") or "") == today:
+            unread_today += 1
+        unread_items.append({
+            "id": item["id"],
+            "title": item["title"],
+            "source_id": item["source_id"],
+            "date": item.get("date", ""),
+            "channels": channels,
+            "url": item.get("url", ""),
+        })
+    unread_items.sort(key=lambda row: str(row.get("date") or ""),
+                      reverse=True)
+    return {
+        "ok": True,
+        "summary": True,
+        "counts": {
+            "total": len(items),
+            "read": len(read_map),
+            "unread": len(unread_items),
+            "unread_today": unread_today,
+            "unread_channels": unread_channels,
+        },
+        "unread_items": unread_items[:5],
+        "generated_at": _stamp(moment),
+    }
+
+
 def semester_context(workspace: Workspace) -> dict[str, Any]:
     entry = workspace.semester_entry()
     return {

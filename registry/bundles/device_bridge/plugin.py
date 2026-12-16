@@ -12,7 +12,6 @@ import ipaddress
 import json
 import os
 import re
-import secrets
 import socket
 import subprocess
 import sys
@@ -23,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from src.common.atomic import atomic_write_text
+from src.web import auth_guard
 
 from . import tunnel as tunnel_mod
 
@@ -49,7 +48,7 @@ _APIPA = ipaddress.IPv4Network("169.254.0.0/16")
 _BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE = 0
-_CACHE_VERSION = "folioforge-shell-v5"
+_CACHE_VERSION = "folioforge-shell-v6"
 ENDPOINT_KINDS = ("lan", "mesh", "tunnel_named", "tunnel_quick")
 ENDPOINT_LABELS = {
     "lan": "局域网直连",
@@ -509,12 +508,38 @@ def _read_token(root: Path) -> str:
         return ""
 
 
-def _rotate_token(root: Path) -> str:
-    token = secrets.token_urlsafe(24)
-    path = _token_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, token + "\n")
-    return token
+def _rotate_token(root: Path, grace_seconds: Any = None) -> str:
+    result = auth_guard.rotate_access_token(
+        root, grace_seconds=grace_seconds)
+    return str(result["token"])
+
+
+def _rotation_grace_input(payload: Any = None, query: Any = None) -> Any:
+    if isinstance(payload, dict) and "grace_seconds" in payload:
+        return payload.get("grace_seconds")
+    if isinstance(query, dict) and "grace_seconds" in query:
+        values = query.get("grace_seconds")
+        if isinstance(values, list):
+            return values[0] if values else None
+        return values
+    return None
+
+
+def _token_policy_payload(root: Path) -> dict[str, Any]:
+    status = auth_guard.public_rotation_status(root)
+    return {
+        "fail_limit": auth_guard.AUTH_FAIL_LIMIT,
+        "fail_window_sec": auth_guard.AUTH_FAIL_WINDOW_SEC,
+        "lock_sec": auth_guard.AUTH_LOCK_SEC,
+        "loopback_exempt": True,
+        "grace_default_sec": auth_guard.default_token_grace_seconds(),
+        "grace_max_sec": auth_guard.TOKEN_GRACE_MAX_SEC,
+        "rotation_grace_active": bool(status["active"]),
+        "grace_remaining_sec": int(status["remaining_sec"]),
+        "rotated_at": status["rotated_at"],
+        "grace_until_at": status["grace_until_at"],
+        "previous_token_expires_at": status["previous_token_expires_at"],
+    }
 
 
 def _qr_svg(data: str, size: int = 168) -> str:
@@ -661,12 +686,20 @@ def on_disable(context: dict) -> None:
 
 
 def network_payload(workspace, query: dict[str, Any] | None = None,
-                    rotate: bool = False) -> dict[str, Any]:
+                    rotate: bool = False, *,
+                    grace_seconds: Any = None) -> dict[str, Any]:
     root = Path(workspace.root)
     port = _web_port(root, query)
-    token = _rotate_token(root) if rotate else _read_token(root)
-    if not token:
-        token = _rotate_token(root)
+    rotated: dict[str, Any] | None = None
+    if rotate:
+        rotated = auth_guard.rotate_access_token(
+            root, grace_seconds=grace_seconds)
+        token = str(rotated["token"])
+    else:
+        token = _read_token(root)
+        if not token:
+            # 首次生成访问密钥，不存在旧密钥，不产生宽限期。
+            token = _rotate_token(root, grace_seconds=0)
     discovered = discover_addresses()
     urls = (["http://%s:%d" % (ip, port) for ip in discovered["lan"]]
             + ["http://%s:%d" % (ip, port)
@@ -696,7 +729,15 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
             selected_url = fallback[0] if fallback else ""
     pairing_url = _pairing_url(selected_url, token, endpoints)
     named = _named_tunnel_url(root)
-    return {
+    policy = _token_policy_payload(root)
+    if policy["rotation_grace_active"]:
+        notice = (
+            "当前旧访问密钥处于宽限期，至 %s 自动失效；到期后已配对设备需"
+            "重新扫码或输入新配对码。" % policy["grace_until_at"])
+    else:
+        notice = ("旧访问密钥已失效；已配对设备需使用新二维码或新访问密钥"
+                  "重新配对。")
+    payload = {
         "ok": True,
         "lan_enabled": os.environ.get("STUDY_WEB_LAN") == "1",
         "service_port": port,
@@ -711,9 +752,36 @@ def network_payload(workspace, query: dict[str, Any] | None = None,
         "token": token,
         "pairing_url": pairing_url,
         "qr_svg": _cached_qr_svg(pairing_url) if pairing_url else "",
+        "token_policy": policy,
+        "token_grace_active": bool(policy["rotation_grace_active"]),
+        "token_grace_seconds": int(policy["grace_default_sec"]),
+        "grace_until_at": policy["grace_until_at"],
+        "previous_token_expires_at": policy["previous_token_expires_at"],
+        "paired_devices_notice": notice,
         "generated_at": datetime.now().astimezone().isoformat(
             timespec="seconds"),
     }
+    if rotated is not None:
+        payload.update({
+            "rotated": True,
+            "token_grace_seconds": int(rotated["grace_seconds"]),
+            "token_grace_active": bool(rotated["grace_active"]),
+            "grace_until_at": rotated["grace_until_at"],
+            "previous_token_expires_at":
+                rotated["previous_token_expires_at"],
+            "previous_token_hash_stored":
+                bool(rotated["previous_token_hash_stored"]),
+        })
+        payload["token_policy"].update({
+            "rotation_grace_active": bool(rotated["grace_active"]),
+            "grace_remaining_sec": int(rotated["grace_seconds"])
+            if rotated["grace_active"] else 0,
+            "rotated_at": rotated["rotated_at"],
+            "grace_until_at": rotated["grace_until_at"],
+            "previous_token_expires_at":
+                rotated["previous_token_expires_at"],
+        })
+    return payload
 
 
 # ------------------------------------------------------------ HTTP 端点 ----
@@ -741,7 +809,9 @@ def get_bridge_ping(workspace, payload=None, query=None) -> dict[str, Any]:
 
 
 def post_rotate_token(workspace, payload=None, query=None) -> dict[str, Any]:
-    return network_payload(workspace, query, rotate=True)
+    grace = _rotation_grace_input(payload, query)
+    return network_payload(workspace, query, rotate=True,
+                           grace_seconds=grace)
 
 
 def get_manifest(workspace, payload=None, query=None) -> dict[str, Any]:
