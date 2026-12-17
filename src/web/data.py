@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
+from ..common import review_modes as review_mode_rules
 from ..common import semesters as semester_registry
 from ..common.net import is_local_host
 from ..common.workspace import (
@@ -72,7 +73,9 @@ MEDIA_NAME_RE = re.compile(
 YEAR_RE = re.compile(r"(20\d{2})")
 MATERIAL_KEY_SEP = "::"
 STUDY_ACTIONS = {"bricks.build", "bricks.review", "compendium.build",
-                 "exam.paper", "exam.hint", "exam.grade"}
+                 "exam.paper", "exam.hint", "exam.grade",
+                 "review.mode", "independent.checklist",
+                 "independent.resource", "coding.mark", "coding.rootcause"}
 
 
 class WebError(RuntimeError):
@@ -412,6 +415,14 @@ def spaces_view(workspace: Workspace, registry=None, slug: str = ""
         list(workspace.courses)
     rows = [_space_row(workspace, binding, status_map)
             for binding in bindings]
+    resolved = review_mode_rules.resolve_all(workspace)
+    for row in rows:
+        info = resolved.get(row["slug"]) or {}
+        mode = str(info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        row["review_mode"] = mode
+        row["review_mode_label"] = review_mode_rules.review_mode_label(mode)
+        row["review_mode_source"] = str(info.get("source") or "")
     if registry is not None:
         rows = registry.extend_spaces(workspace, rows)
     return {"ok": True, "spaces": rows,
@@ -520,8 +531,14 @@ def exam_rows(workspace: Workspace, *, now: datetime | None = None
               ) -> list[dict[str, Any]]:
     """当前学期各空间的考试日期（course_meta.exam.date），按日期升序。"""
     now = now or datetime.now()
+    resolved = review_mode_rules.resolve_all(workspace)
     rows = []
     for binding in workspace.courses:
+        info = resolved.get(binding.course_slug) or {}
+        mode = str(info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_countdown_visible(mode):
+            continue
         date_text = str((binding.exam or {}).get("date") or "").strip()
         if not date_text:
             continue
@@ -532,6 +549,7 @@ def exam_rows(workspace: Workspace, *, now: datetime | None = None
         rows.append({
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
+            "review_mode": mode,
             "date": exam_date.isoformat(),
             "kind": str((binding.exam or {}).get("kind") or ""),
             "days_left": (exam_date - now.date()).days,

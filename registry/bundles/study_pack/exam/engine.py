@@ -132,17 +132,109 @@ def _course_display(course_dir: Path) -> str:
     return str(meta.get("display_name") or course_dir.name)
 
 
+def _oj_question_items(course_dir: Path) -> list[QuestionItem]:
+    try:
+        from .. import coding as coding_mod
+        return coding_mod.oj_question_items(course_dir)
+    except Exception:  # noqa: BLE001 - OJ 旁挂缺失时回退题库
+        return []
+
+
+def _prefer_set(prefer_ids: list[str] | None) -> set[str]:
+    result: set[str] = set()
+    for raw in prefer_ids or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        result.add(text)
+        if not text.startswith("oj-"):
+            result.add(f"oj-{text}")
+    return result
+
+
+def _preferred_question(question: QuestionItem, preferred: set[str]) -> bool:
+    if not preferred:
+        return False
+    if question.question_id in preferred:
+        return True
+    source = question.source if isinstance(question.source, dict) else {}
+    problem_id = str(source.get("problem_id") or "")
+    return bool(problem_id and (problem_id in preferred
+                                or f"oj-{problem_id}" in preferred))
+
+
+def _select_oj_questions(course_dir: Path, candidates: list[QuestionItem],
+                         count: int, seed: int | None,
+                         weak: bool, prefer_ids: list[str] | None,
+                         ) -> list[QuestionItem]:
+    rng = random.Random(seed if seed is not None else 20260101)
+    preferred = _prefer_set(prefer_ids)
+    wrong_ids = _wrong_question_ids(course_dir)
+
+    def weight(question: QuestionItem) -> float:
+        value = 1.1 + 0.1 * max(0, min(5, question.difficulty))
+        if question.question_id in wrong_ids:
+            value += 2.5
+        if _preferred_question(question, preferred):
+            value += 6.0 if weak else 4.0
+        return max(0.1, value)
+
+    def pick(pool: list[QuestionItem]) -> QuestionItem:
+        chosen = rng.choices(pool, weights=[weight(item) for item in pool],
+                             k=1)[0]
+        pool.remove(chosen)
+        return chosen
+
+    pool = list(candidates)
+    picked: list[QuestionItem] = []
+    for tier in (1, 2, 3, 4):
+        if len(picked) >= count:
+            break
+        tier_pool = [item for item in pool
+                     if int((item.source or {}).get("tier") or 0) == tier]
+        if tier_pool:
+            preferred_pool = [item for item in tier_pool
+                              if _preferred_question(item, preferred)]
+            picked.append(pick(preferred_pool or tier_pool))
+            pool = [item for item in pool if item not in picked]
+    while pool and len(picked) < count:
+        preferred_pool = [item for item in pool
+                          if _preferred_question(item, preferred)]
+        chosen = pick(preferred_pool or pool)
+        if chosen in pool:
+            pool.remove(chosen)
+        picked.append(chosen)
+    return picked
+
+
 def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
                      tags: list[str] | None = None, limit: int | None = None,
                      mode: str = "written", seed: int | None = None,
+                     weak: bool = False,
+                     prefer_ids: list[str] | None = None,
                      ) -> tuple[list[QuestionItem], list[str]]:
     if mode not in ("written", "oj"):
         raise ExamError(f"不支持的考试模式：{mode!r}（可选 written / oj）")
-    bank = _bank(course_dir)
     chapters = [item for item in (chapters or []) if str(item).strip()]
     tags = [item for item in (tags or []) if str(item).strip()]
     warnings: list[str] = []
+    count = int(limit) if limit else (
+        OJ_DEFAULT_COUNT if mode == "oj" else WRITTEN_DEFAULT_COUNT)
 
+    if mode == "oj":
+        oj_items = _oj_question_items(course_dir)
+        if oj_items:
+            candidates = [question for question in oj_items
+                          if _match_question(question, chapters, tags)]
+            if not candidates:
+                raise ExamError(
+                    "筛选条件下没有可用题目（检查 --chapter / --tags）。")
+            count = max(1, min(count, len(candidates)))
+            picked = _select_oj_questions(
+                course_dir, candidates, count, seed, weak, prefer_ids)
+            return picked, warnings
+
+    bank = _bank(course_dir)
     candidates = [question for question in bank.questions
                   if _match_question(question, chapters, tags)]
     if mode == "oj":
@@ -154,8 +246,6 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
     if not candidates:
         raise ExamError("筛选条件下没有可用题目（检查 --chapter / --tags）。")
 
-    count = int(limit) if limit else (
-        OJ_DEFAULT_COUNT if mode == "oj" else WRITTEN_DEFAULT_COUNT)
     count = max(1, min(count, len(candidates)))
     mastery = _mastery(course_dir)
     library = _library_or_none(course_dir)
@@ -207,26 +297,43 @@ def create_paper(course_dir: str | Path, slug: str, *,
                  tags: list[str] | None = None,
                  limit: int | None = None, mode: str = "written",
                  duration_min: int | None = None, seed: int | None = None,
-                 now: datetime | None = None) -> dict[str, Any]:
+                 now: datetime | None = None, weak: bool = False,
+                 prefer_ids: list[str] | None = None) -> dict[str, Any]:
     course_dir = Path(course_dir)
     stamp = now or datetime.now()
     picked, warnings = select_questions(
         course_dir, chapters=chapters, tags=tags, limit=limit, mode=mode,
-        seed=seed)
+        seed=seed, weak=weak, prefer_ids=prefer_ids)
     duration = int(duration_min) if duration_min else (
         OJ_DEFAULT_DURATION if mode == "oj" else 120)
     exam_id = _exam_id(slug, mode, stamp, picked)
     points = _assign_points(len(picked))
-    questions = [{
-        "question_id": question.question_id,
-        "title": question.title,
-        "chapter": question.chapter,
-        "tags": list(question.tags),
-        "difficulty": question.difficulty,
-        "points": points[index],
-        "stem_md": question.stem_md,
-        "answer_md": question.answer_md,
-    } for index, question in enumerate(picked)]
+    questions = []
+    for index, question in enumerate(picked):
+        row = {
+            "question_id": question.question_id,
+            "title": question.title,
+            "chapter": question.chapter,
+            "tags": list(question.tags),
+            "difficulty": question.difficulty,
+            "points": points[index],
+            "stem_md": question.stem_md,
+            "answer_md": question.answer_md,
+        }
+        source = question.source if isinstance(question.source, dict) else {}
+        if question.question_id.startswith("oj-") or source.get("kind") == "oj":
+            row.update({
+                "source": "oj",
+                "problem_id": str(source.get("problem_id")
+                                  or question.question_id[3:]),
+                "bucket": str(source.get("bucket") or question.chapter),
+                "tier": int(source.get("tier") or 0),
+                "tier_label": str(source.get("tier_label") or ""),
+                "url": str(source.get("url") or ""),
+                "hint_count": len([hint for hint in question.hints
+                                   if str(hint).strip()]),
+            })
+        questions.append(row)
     paper = {
         "schema_version": SCHEMA_VERSION,
         "exam_id": exam_id,
@@ -235,7 +342,7 @@ def create_paper(course_dir: str | Path, slug: str, *,
         "generated_at": stamp.astimezone().isoformat(timespec="seconds"),
         "seed": seed,
         "filters": {"chapters": chapters or [], "tags": tags or [],
-                    "limit": limit},
+                    "limit": limit, "weak": bool(weak)},
         "duration_min": duration,
         "counts": {"questions": len(questions), "points_total": sum(points)},
         "questions": questions,
@@ -251,13 +358,31 @@ def create_paper(course_dir: str | Path, slug: str, *,
             "paths": {"json": str(json_path), "markdown": str(md_path)}}
 
 
+def _find_question(course_dir: Path,
+                   question_id: str) -> QuestionItem | None:
+    wanted = str(question_id).strip()
+    try:
+        bank = _bank(course_dir)
+    except ExamError:
+        bank = None
+    if bank is not None:
+        found = next((item for item in bank.questions
+                      if item.question_id == wanted), None)
+        if found is not None:
+            return found
+    if wanted.startswith("oj-"):
+        found = next((item for item in _oj_question_items(course_dir)
+                      if item.question_id == wanted), None)
+        if found is not None:
+            return found
+    return None
+
+
 def reveal_hint(course_dir: str | Path, question_id: str,
                 level: int) -> dict[str, Any]:
     if level not in (1, 2, 3):
         raise ExamError("提示级别必须是 1 / 2 / 3。")
-    bank = _bank(Path(course_dir))
-    question = next((item for item in bank.questions
-                     if item.question_id == str(question_id).strip()), None)
+    question = _find_question(Path(course_dir), str(question_id))
     if question is None:
         raise ExamError(f"未找到题目：{question_id}")
     hint = question.hints[level - 1]
@@ -306,9 +431,7 @@ def grade_answer(course_dir: str | Path, slug: str, question_id: str, *,
         raise ExamError("result 只支持 wrong / correct。")
     course_dir = Path(course_dir)
     stamp = now or datetime.now()
-    bank = _bank(course_dir)
-    question = next((item for item in bank.questions
-                     if item.question_id == str(question_id).strip()), None)
+    question = _find_question(course_dir, str(question_id))
     if question is None:
         raise ExamError(f"未找到题目：{question_id}")
     library = _library_or_none(course_dir)

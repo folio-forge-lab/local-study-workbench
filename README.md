@@ -40,7 +40,8 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 - **项目**：会议记录、参考资料、灵感剪藏、阶段待办与提醒。
 - **工作**：公告与网页变动监控、DDL、附件资料和通知队列。
 - **学习（可选）**：课程资料放进学习空间；启用 Study Pack 后使用知识砖看板、
-  间隔复习、模拟考和速查表。
+  间隔复习、按考型定制的复习模式（笔试 / 抽背翻卡 / 机试靶向 / 独立备考 / 免考）、
+  模拟考和速查表。
 - **随手记（可选）**：启用 Quick Inbox，把一句话或看到的链接先收进来，
   之后再整理、归档或转存到生活 / 项目空间。
 
@@ -78,7 +79,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | --- | --- | --- |
 | **灵感剪藏 Quick Inbox** | 先收进来，再慢慢整理 | 记录一句话或粘贴链接；链接自动尝试补网页标题；支持标签、搜索、归档，并可一键转存成生活 / 项目空间的 Markdown 资料 |
 | **习惯打卡 Habit Pulse** | 每天 / 每周的小事，坚持给你看 | 新建习惯、今日打卡、连续天数、本周达成率与最近 8 周热力图 |
-| **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
+| **学习复习 Study Pack** | 把课程内容变成可看板、可复习、可模考的题库 | 知识砖看板、笔记分屏阅读与 FTS5 检索、间隔复习、五档 `review_mode` 定制复习视图、模拟考、速查表；启用后才会出现「看板 / 笔记 / 复习 / 考试」标签 |
 | **日历同步 Calendar Sync** | 把周期课表、待办与考试日程同步到手机和电脑的日历 | 生成标准 `.ics` 订阅：GitHub Gist 托管（公网 / 手机通用）、本地令牌 WebCal（局域网）与单次下载；支持合并单源或课表 / 待办分源订阅，课程与待办变更后自动同步；内置可视化周 / 月日历（教学周翻页、课程分色、DDL / 考试分层、点击增改与快速添加待办），并附各平台绑定教程 |
 | **资讯聚合 Info Feed** | 把机构 / 院系两级的公告与活动收进一条时间轴 | 订阅树勾选网页 / RSS / 本地推送信源，按标题 / 课程 / 来源 / 摘要搜索；按日期分组的卡片流展示分类、时间地点、报名截止与摘要，支持多源通知入库与「教学网 · 邮件同步」跨源去重合并、按全部 / 未读 / 教学网 / 邮箱筛选、导航未读角标、一键全部已读与一键转为 DDL；提供轻量 `?summary=1` 未读摘要供前台唤醒 / 切网恢复瞬时刷新角标；内置多学期学年校历与「照片转校历」导入窗口，顶部快捷胶囊可进入场所时段网格与实时负载列表，另有只读「投递记录」面板；示例数据完全中性，不绑定任何学校或机构 |
 | **多端伴侣 Device Bridge** | 手机、平板扫码访问同一台电脑上的工作台 | 零配置双场景配对：「同一 Wi-Fi 直连」与「外出 5G / 跨网访问」（Cloudflare 临时公网隧道）；本机预检与一键防火墙放行、Tailscale 进阶直连、访问密钥防爆破限流与可配置宽限窗口轮换；PWA 应用壳（仅缓存外壳，不缓存 `/api/*`）、SSE 变更推送与前台唤醒 / 恢复联网瞬时同步；默认关闭，需以 `--lan` 启动 Web 后使用；本机回环免 Token，外部设备必须配对 |
@@ -214,7 +215,8 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 知识砖看板 | 零模型依赖切砖、两级课程 / 讲次热力图、跨讲索引与检索 | `python -m src.bricks`（转发层） |
 | 笔记栏目 | 课程星标、置顶讲次、统一讲次列表 + PDF 优先的 Markdown/PDF 分屏阅读、FTS5 全文检索；右侧阅读器可一键收起目录，并支持 `⛶ 全屏阅读` 沉浸层（100vw×100vh、上一篇/下一篇、浏览器原生全屏、Esc 退出） | `/api/notes` |
 | 间隔复习 | 三色掌握度、`again/hard/good` SRS、每日冲刺 | `python -m src.bricks sprint/review` |
-| 模拟考 | 按章节 / 标签抽题、笔试 / OJ、3 级提示、错题本联动 | `python -m src.exam` |
+| 复习模式 `review_mode` | 五档按考型定制视图：`written`（笔试主线：章节真题 / 推导模考、错题砖、CheatSheet 与合订本入口，Recall 辅助）、`memorization`（前置 Recall 熟 / 模糊 / 生分布与薄弱抽背）、`coding`（机试靶向看板：T1–T4 限时模考、薄弱靶向模拟、复用 OJ 三步提示、题型矩阵独立 AC / 看提示 AC / 待重敲、WA/TLE/RE 根因标签、模板速查与 pitfall 砖）、`independent`（独立考前卡片：倒计时 + 可编辑自主清单 + 资料直达，不展示知识砖掌握度）、`none`（免考空间：从复习栏 / 倒计时 / 总进度分母隐藏，保留合订本与全文检索）。缺省按数据兜底（有考试→`written`，无考试→`none`）；可在 `courses.json`、`course_meta.json`、工作区 `state/review_mode_overrides.json` 或复习页下拉手工覆盖 | `GET /api/review_modes`、`GET /api/coding_board?course=`、动作 `review.mode` |
+| 模拟考 | 按章节 / 标签抽题、笔试 / OJ（机试空间复用 `knowledge_map/kp_sources.json` 的 OJ 旁挂三级提示与 T1–T4 分档）、3 级提示、错题本 / 机试题型状态联动 | `python -m src.exam` |
 | 速查表 | 安全双栏、LaTeX 净化、固定文件名原子覆盖、弱项汇编 | `python -m src.compendium` |
 | 合订本与资料汇编 | 「笔记」栏置顶专区：完整合订本（靛蓝）/ 精简速查表（琥珀）/ 背诵讲义汇编（青绿）语义分色卡片，展示页数、大小与更新时间，支持分屏 PDF 预览、页码跳转、卡片快捷全屏阅读、新标签页与删除自建条目；无 PDF 的讲次回退 Markdown 时会自动折叠文首采集信息 | 「笔记」标签页 |
 | 一键合订 | 勾选并排序当前课程的单讲 PDF 或已上传资料，合并为单一 PDF 并自动写入可点击目录书签；或按讲次范围与红 / 黄掌握状态精选知识砖生成考前汇编（pypdf + reportlab，零 LaTeX） | `POST /api/compendiums/bind`、`POST /api/compendiums/build` |
@@ -454,6 +456,7 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 ├─ workspace.json  courses.json  semesters.json     # 工作区 / 空间 / 学期注册表
 ├─ ddls.json  watch_rules.json  watch_events.json  notify_queue.json
 ├─ calendar.ics  briefs/  state/plugins.json  state/setup.json
+├─ state/review_mode_overrides.json                 # 可选：工作区级复习模式手工覆盖
 ├─ state/health_reports.json                        # 插件健康心跳
 ├─ state/health_external.json                       # 外部连接器探针（TTL 续报）
 ├─ state/core_engine_status.json                    # Core 引擎最近唤醒结果
@@ -461,6 +464,8 @@ Web 侧提供同一套能力的 HTTP 接口（Web 8765 与网关 8766 均可用�
 ├─ state/sync_status.json                           # 可选：外部同步通用 Schema
 ├─ plugin_data/<plugin_id>/                          # 新插件私有数据（隔离）
 │  └─ study_pack/pins.json                          # 课程 / 讲次置顶
+│     study_pack/review_state.json                  # 独立备考清单 / 机试题型状态 / 根因标签
+│     study_pack/compendiums.json                   # 合订本与资料汇编索引
 └─ courses/<semester>/<space_slug>/                 # 学期分桶；旧路径仍可兼容读取
    ├─ course_meta.json  sessions_index.json          # category: life/project/work/study
    ├─ materials/<类型>/<年份>/...                     # 空间资料（PDF / 图片 / Markdown）

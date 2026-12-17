@@ -1,9 +1,9 @@
 {
   "id": "study_pack",
   "name": "学习与考试（Study Pack）",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "host_api": "1.6",
-  "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。笔记栏内置「合订本与资料汇编」专区：多份 PDF 一键装订（自动目录书签）、按知识砖精选考前汇编与本地 PDF 上传登记。",
+  "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。支持五档 review_mode（笔试 / 抽背 / 机试靶向 / 独立备考 / 免考空间）按考型定制视图，机试看板复用 OJ 三步提示与题型矩阵；笔记栏内置「合订本与资料汇编」专区：多份 PDF 一键装订（自动目录书签）、按知识砖精选考前汇编与本地 PDF 上传登记。",
   "default_enabled": false,
   "entry": "plugin.py",
   "builtin": true,
@@ -73,6 +73,16 @@
       "method": "GET",
       "path": "/api/exam",
       "handler": "get_exam"
+    },
+    {
+      "method": "GET",
+      "path": "/api/review_modes",
+      "handler": "get_review_modes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/coding_board",
+      "handler": "get_coding_board"
     },
     {
       "method": "GET",
@@ -160,6 +170,26 @@
     {
       "id": "exam.grade",
       "handler": "action_exam_grade"
+    },
+    {
+      "id": "review.mode",
+      "handler": "action_review_mode"
+    },
+    {
+      "id": "independent.checklist",
+      "handler": "action_independent_checklist"
+    },
+    {
+      "id": "independent.resource",
+      "handler": "action_independent_resource"
+    },
+    {
+      "id": "coding.mark",
+      "handler": "action_coding_mark"
+    },
+    {
+      "id": "coding.rootcause",
+      "handler": "action_coding_rootcause"
     }
   ],
   "import_hooks": [

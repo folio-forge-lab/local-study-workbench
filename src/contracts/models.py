@@ -233,6 +233,9 @@ class CourseBinding:
     category: str = ""
     # 软归档：默认 False；归档后从活跃课程/统计隐藏，磁盘资料与历史完整保留。
     archived: bool = False
+    # 复习视图模式：written / memorization / coding / independent / none；
+    # 空串表示按数据兜底（有考试 -> written，无考试 -> none）。
+    review_mode: str = ""
     sources: list[UpstreamSource] = field(default_factory=list)
     textbook: dict[str, Any] = field(default_factory=dict)
     exam: dict[str, Any] = field(default_factory=dict)
@@ -249,6 +252,7 @@ class CourseBinding:
             semester=_text(src.get("semester")).strip(),
             category=_text(src.get("category") or src.get("space_type")).strip(),
             archived=_bool(src.get("archived"), False),
+            review_mode=_text(src.get("review_mode")).strip().lower(),
             sources=[UpstreamSource.from_dict(item) for item in _list(src.get("sources"))
                      if isinstance(item, Mapping)],
             textbook=_dict(src.get("textbook")),
@@ -285,6 +289,7 @@ class CourseBinding:
             "semester": self.semester,
             "category": self.category,
             "archived": self.archived,
+            "review_mode": self.review_mode,
             "sources": [source.to_dict() for source in self.sources],
             "textbook": dict(self.textbook),
             "exam": dict(self.exam),

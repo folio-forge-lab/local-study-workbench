@@ -6,9 +6,10 @@ import base64
 import binascii
 from typing import Any
 
+from src.common import review_modes as review_mode_rules
 from src.common.workspace import Workspace
 from src.web.ocr import resolve_vision_hook
-from . import compendiums, notes, views
+from . import compendiums, notes, review_state, views
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
 from .exam import create_paper, grade_answer, reveal_hint
@@ -58,6 +59,20 @@ def get_board(workspace: Workspace, payload: dict[str, Any] | None = None,
 def get_exam(workspace: Workspace, payload: dict[str, Any] | None = None,
              query: dict[str, Any] | None = None) -> dict[str, Any]:
     return views.exam_view(workspace)
+
+
+def get_review_modes(workspace: Workspace,
+                     payload: dict[str, Any] | None = None,
+                     query: dict[str, Any] | None = None) -> dict[str, Any]:
+    return views.review_modes_view(workspace)
+
+
+def get_coding_board(workspace: Workspace,
+                     payload: dict[str, Any] | None = None,
+                     query: dict[str, Any] | None = None) -> dict[str, Any]:
+    course = _query_value(query, "course").strip()
+    binding = _require_course(workspace, {"course": course})
+    return views.coding_board_view(workspace, binding)
 
 
 def get_workshop(workspace: Workspace, payload: dict[str, Any] | None = None,
@@ -213,31 +228,130 @@ def action_exam_paper(workspace: Workspace,
                       args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
+    mode = str(args.get("mode") or "").strip()
+    if not mode:
+        resolved_mode, _source = review_mode_rules.resolve_binding_mode(
+            workspace, binding)
+        mode = "oj" if resolved_mode == "coding" else "written"
+    weak = bool(args.get("weak"))
+    prefer_ids = [str(item) for item in args.get("prefer_ids") or []
+                  if str(item).strip()]
+    if weak and mode == "oj" and not prefer_ids:
+        state = review_state.coding_view(workspace, binding.course_slug)
+        wrong_book = views._read_json(
+            workspace.course_dir(binding.course_slug)
+            / "bank" / "wrong_book.json", {})
+        wrong_items = wrong_book.get("items") if isinstance(
+            wrong_book, dict) else []
+        prefer_ids = review_state.weak_problem_ids(
+            {"coding": state}, wrong_items if isinstance(wrong_items, list)
+            else [])
     return create_paper(
         workspace.course_dir(binding.course_slug), binding.course_slug,
         chapters=list(args.get("chapters") or []),
         tags=list(args.get("tags") or []),
         limit=int(args["limit"]) if args.get("limit") else None,
-        mode=str(args.get("mode") or "written"),
+        mode=mode,
         duration_min=int(args["duration"]) if args.get("duration") else None,
-        seed=args.get("seed"))
+        seed=args.get("seed"), weak=weak,
+        prefer_ids=prefer_ids or None)
 
 
 def action_exam_hint(workspace: Workspace,
                      args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
-    return reveal_hint(workspace.course_dir(binding.course_slug),
-                       str(args.get("question_id") or ""),
-                       int(args.get("level") or 1))
+    question_id = str(args.get("question_id") or "")
+    level = int(args.get("level") or 1)
+    result = reveal_hint(workspace.course_dir(binding.course_slug),
+                         question_id, level)
+    if question_id.strip().startswith("oj-"):
+        review_state.record_hint(
+            workspace, binding.course_slug, question_id, level)
+    return result
 
 
 def action_exam_grade(workspace: Workspace,
                       args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
-    return grade_answer(
+    question_id = str(args.get("question_id") or "")
+    result_name = str(args.get("result") or "wrong")
+    result = grade_answer(
         workspace.course_dir(binding.course_slug), binding.course_slug,
-        str(args.get("question_id") or ""),
-        result=str(args.get("result") or "wrong"),
+        question_id, result=result_name,
         note=str(args.get("note") or "web"))
+    if question_id.strip().startswith("oj-"):
+        result["coding_state"] = review_state.record_exam_grade(
+            workspace, binding.course_slug, question_id, result_name)
+    return result
+
+
+def action_review_mode(workspace: Workspace,
+                       args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    raw_mode = args.get("review_mode")
+    if raw_mode is None:
+        raw_mode = args.get("mode")
+    raw_text = str(raw_mode or "").strip()
+    normalized = review_mode_rules.normalize_review_mode(raw_text)
+    if raw_text and not normalized:
+        raise ValueError(
+            f"不支持的复习模式：{raw_text!r}（可选 "
+            f"{' / '.join(review_mode_rules.REVIEW_MODES)}）")
+    review_mode_rules.save_workspace_override(
+        workspace, binding.course_slug, normalized)
+    resolved, source = review_mode_rules.resolve_binding_mode(
+        workspace, binding)
+    return {
+        "ok": True,
+        "course": binding.course_slug,
+        "review_mode": resolved,
+        "review_mode_label": review_mode_rules.review_mode_label(resolved),
+        "review_mode_source": source,
+        "override": normalized,
+    }
+
+
+def action_independent_checklist(
+        workspace: Workspace, args: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return review_state.update_checklist(
+        workspace, binding.course_slug, args)
+
+
+def action_independent_resource(
+        workspace: Workspace, args: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return review_state.update_resources(
+        workspace, binding.course_slug, args)
+
+
+def action_coding_mark(workspace: Workspace,
+                       args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return review_state.mark_problem(
+        workspace, binding.course_slug,
+        str(args.get("problem_id") or ""), str(args.get("state") or ""))
+
+
+def action_coding_rootcause(
+        workspace: Workspace, args: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    tags = args.get("tags")
+    if isinstance(tags, str):
+        tags = [tags]
+    return review_state.set_root_cause(
+        workspace, binding.course_slug,
+        str(args.get("target_type") or ""),
+        str(args.get("target_id") or ""),
+        verdict=str(args.get("verdict") or ""),
+        tags=list(tags or []))

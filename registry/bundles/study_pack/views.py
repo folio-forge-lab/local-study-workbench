@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from src.common import review_modes as review_mode_rules
 from src.common.workspace import Workspace
 from src.contracts.models import ContractError, load_question_bank
+from . import coding as coding_mod, compendiums, review_state
 from .bricks import (
     daily_sprint,
     load_library,
@@ -68,9 +70,15 @@ def sprint_view(workspace: Workspace, *, now: datetime | None = None,
     wanted = str(course or "").strip()
     page_limit = max(1, min(int(limit or 18), 100)) if paged else 0
     start = max(0, int(offset or 0))
+    resolved = review_mode_rules.resolve_all(workspace)
     courses = []
     for binding, course_dir in _course_rows(workspace):
         if paged and binding.course_slug != wanted:
+            continue
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_tracked_mode(mode):
             continue
         sprint = daily_sprint(
             course_dir,
@@ -102,6 +110,9 @@ def sprint_view(workspace: Workspace, *, now: datetime | None = None,
         entry = {
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
+            "review_mode": mode,
+            "review_mode_label": review_mode_rules.review_mode_label(mode),
+            "review_mode_source": str(mode_info.get("source") or ""),
             "counts": sprint.get("mastery_counts") or {},
             "items": items,
             "warning": sprint.get("warning", ""),
@@ -121,9 +132,15 @@ def sprint_view(workspace: Workspace, *, now: datetime | None = None,
 def recall_view(workspace: Workspace, *, now: datetime | None = None
                 ) -> dict[str, Any]:
     now = now or datetime.now()
+    resolved = review_mode_rules.resolve_all(workspace)
     due: list[dict[str, Any]] = []
     upcoming: list[dict[str, Any]] = []
     for binding, course_dir in _course_rows(workspace):
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_tracked_mode(mode):
+            continue
         try:
             library = load_library(course_dir)
         except BricksError:
@@ -137,6 +154,7 @@ def recall_view(workspace: Workspace, *, now: datetime | None = None
             row = {
                 "course": binding.course_slug,
                 "course_name": binding.display_name or binding.course_slug,
+                "review_mode": mode,
                 "brick_id": brick_id,
                 "title": brick.get("title"),
                 "kind": brick.get("kind"),
@@ -163,12 +181,21 @@ def recall_view(workspace: Workspace, *, now: datetime | None = None
 
 
 def board_view(workspace: Workspace) -> dict[str, Any]:
+    resolved = review_mode_rules.resolve_all(workspace)
     courses = []
     bricks: list[dict[str, Any]] = []
     heatmap: list[dict[str, Any]] = []
     for binding, course_dir in _course_rows(workspace):
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_tracked_mode(mode):
+            continue
         courses.append({"slug": binding.course_slug,
-                        "name": binding.display_name or binding.course_slug})
+                        "name": binding.display_name or binding.course_slug,
+                        "review_mode": mode,
+                        "review_mode_label":
+                            review_mode_rules.review_mode_label(mode)})
         try:
             library = load_library(course_dir)
         except BricksError:
@@ -343,11 +370,17 @@ def workshop_view(workspace: Workspace) -> dict[str, Any]:
 
 
 def exam_view(workspace: Workspace) -> dict[str, Any]:
+    resolved = review_mode_rules.resolve_all(workspace)
     courses = []
     for binding, course_dir in _course_rows(workspace):
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_tracked_mode(mode):
+            continue
         try:
             stats = exam_stats(course_dir)
-        except ContractError:
+        except (ContractError, RuntimeError):
             stats = {"questions": 0, "wrong_questions": 0, "bricks": 0,
                      "mastery_counts": {"red": 0, "yellow": 0, "green": 0,
                                         "unrated": 0}}
@@ -365,6 +398,23 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
                 } for question in bank.questions[:100]]
             except ContractError:
                 questions = []
+        oj_questions: list[dict[str, Any]] = []
+        oj_hint_total = 0
+        if mode == "coding":
+            oj_problems, oj_meta = coding_mod.load_oj_problems(course_dir)
+            oj_hint_total = int(oj_meta.get("hint_count") or 0) or sum(
+                int(row.get("hint_count") or 0) for row in oj_problems)
+            oj_questions = [{
+                "question_id": row["question_id"],
+                "title": row["title"],
+                "chapter": row["bucket"],
+                "tags": ["oj", row["bucket"]],
+                "difficulty": int(row.get("tier") or 1),
+            } for row in oj_problems[:100]]
+            stats = dict(stats)
+            stats["questions"] = int(stats.get("questions") or 0) + len(
+                oj_questions)
+            questions = (questions + oj_questions)[:100]
         recent = []
         exams_dir = course_dir / "bank" / "exams"
         if exams_dir.is_dir():
@@ -381,7 +431,11 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
         courses.append({
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
+            "review_mode": mode,
+            "review_mode_label": review_mode_rules.review_mode_label(mode),
             **stats,
+            "oj_questions": len(oj_questions),
+            "oj_hint_count": oj_hint_total if mode == "coding" else 0,
             "questions_list": questions,
             "recent_exams": recent,
         })
@@ -403,6 +457,7 @@ def spaces_extension(workspace: Workspace, rows: list[dict[str, Any]],
                      ) -> list[dict[str, Any]]:
     """向宿主的空间视图追加学习相关产物（速查表 / 合订本 / 砖块数）。"""
     by_slug = {binding.course_slug: binding for binding in workspace.courses}
+    resolved = review_mode_rules.resolve_all(workspace)
     for row in rows or []:
         if not isinstance(row, dict):
             continue
@@ -410,6 +465,12 @@ def spaces_extension(workspace: Workspace, rows: list[dict[str, Any]],
         binding = by_slug.get(slug)
         if binding is None:
             continue
+        mode_info = resolved.get(slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        row["review_mode"] = mode
+        row["review_mode_label"] = review_mode_rules.review_mode_label(mode)
+        row["review_mode_source"] = str(mode_info.get("source") or "")
         paths = workspace.paths(slug)
         index_payload = _read_json(paths["bricks_index"], {})
         brick_counts: dict[str, int] = {}
@@ -429,15 +490,29 @@ def spaces_extension(workspace: Workspace, rows: list[dict[str, Any]],
 
 
 def overview_extension(workspace: Workspace) -> dict[str, Any]:
-    """向宿主「概览」追加旧版课程/砖块统计（保持桥接契约）。"""
+    """向宿主「概览」追加旧版课程/砖块统计（保持桥接契约）。
+
+    只在追踪模式（written / memorization / coding）上累计分母；
+    none 与 independent 不计入总掌握度与砖块总数。
+    """
+    resolved = review_mode_rules.resolve_all(workspace)
     courses = []
     totals = {"bricks": 0, "red": 0, "yellow": 0, "green": 0, "unrated": 0}
+    skipped: list[str] = []
     for binding, course_dir in _course_rows(workspace):
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_tracked_mode(mode):
+            skipped.append(binding.course_slug)
+            continue
         stats = mastery_stats(course_dir)
         counts = stats.get("counts") or {}
         courses.append({
             "slug": binding.course_slug,
             "name": binding.display_name or binding.course_slug,
+            "review_mode": mode,
+            "review_mode_label": review_mode_rules.review_mode_label(mode),
             "bricks": int(stats.get("total") or 0),
             "counts": counts,
         })
@@ -445,7 +520,9 @@ def overview_extension(workspace: Workspace) -> dict[str, Any]:
         for key in ("red", "yellow", "green", "unrated"):
             totals[key] += int(counts.get(key) or 0)
     return {"courses": courses, "totals": totals,
-            "study": {"bricks": totals["bricks"]}}
+            "study": {"bricks": totals["bricks"],
+                      "tracked_courses": len(courses),
+                      "excluded_courses": len(skipped)}}
 
 
 def widget_due_recall(workspace: Workspace) -> dict[str, Any]:
@@ -479,8 +556,14 @@ def widget_due_recall(workspace: Workspace) -> dict[str, Any]:
 
 def widget_exam_countdown(workspace: Workspace) -> dict[str, Any]:
     now = datetime.now()
+    resolved = review_mode_rules.resolve_all(workspace)
     rows = []
     for binding in workspace.courses:
+        mode_info = resolved.get(binding.course_slug) or {}
+        mode = str(mode_info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        if not review_mode_rules.is_countdown_visible(mode):
+            continue
         date_text = str((binding.exam or {}).get("date") or "").strip()
         if not date_text:
             continue
@@ -491,6 +574,7 @@ def widget_exam_countdown(workspace: Workspace) -> dict[str, Any]:
         days_left = (exam_dt.date() - now.date()).days
         rows.append({
             "title": binding.display_name or binding.course_slug,
+            "review_mode": mode,
             "meta": f"{date_text[:10]} · " + (
                 "今天" if days_left == 0 else
                 f"还有 {days_left} 天" if days_left > 0 else f"已过 {-days_left} 天"),
@@ -510,3 +594,82 @@ def widget_exam_countdown(workspace: Workspace) -> dict[str, Any]:
         "hidden": not rows,
         "_upcoming": len(upcoming),
     }
+
+
+def _exam_countdown_row(binding: Any, now: datetime) -> dict[str, Any]:
+    exam = binding.exam if isinstance(binding.exam, dict) else {}
+    date_text = str(exam.get("date") or "").strip()
+    days_left = None
+    if date_text:
+        try:
+            exam_date = datetime.fromisoformat(date_text[:10]).date()
+            days_left = (exam_date - now.date()).days
+        except ValueError:
+            days_left = None
+    return {
+        "exam_date": date_text[:10],
+        "exam_kind": str(exam.get("kind") or ""),
+        "days_left": days_left,
+    }
+
+
+def review_modes_view(workspace: Workspace, *,
+                      now: datetime | None = None) -> dict[str, Any]:
+    """复习模式总览：模式枚举、各空间解析结果与独立备考卡片。"""
+    now = now or datetime.now()
+    resolved = review_mode_rules.resolve_all(workspace)
+    modes = [{"value": mode,
+              "label": review_mode_rules.review_mode_label(mode)}
+             for mode in review_mode_rules.REVIEW_MODES]
+    courses: list[dict[str, Any]] = []
+    independent: list[dict[str, Any]] = []
+    for binding in workspace.courses:
+        slug = binding.course_slug
+        info = resolved.get(slug) or {}
+        mode = str(info.get("review_mode")
+                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
+        exam_info = _exam_countdown_row(binding, now)
+        row = {
+            "slug": slug,
+            "name": binding.display_name or slug,
+            "review_mode": mode,
+            "review_mode_label": review_mode_rules.review_mode_label(mode),
+            "review_mode_source": str(info.get("source") or ""),
+            "exam": dict(binding.exam or {}),
+            **exam_info,
+        }
+        courses.append(row)
+        if mode == "independent":
+            payload = review_state.independent_view(workspace, slug)
+            try:
+                entries = compendiums.list_entries(workspace, slug)
+            except Exception:  # noqa: BLE001 - 索引异常不阻断独立卡片
+                entries = []
+            material_rows = [{
+                "id": str(entry.get("id") or ""),
+                "title": str(entry.get("title") or ""),
+                "kind": str(entry.get("kind") or ""),
+                "kind_label": str(entry.get("kind_label") or ""),
+                "pdf_url": str(entry.get("pdf_url") or ""),
+                "page_count": int(entry.get("page_count") or 0),
+            } for entry in entries[:30]]
+            independent.append({
+                "slug": slug,
+                "name": binding.display_name or slug,
+                **exam_info,
+                "independent": payload,
+                "compendiums": material_rows,
+            })
+    return {
+        "ok": True,
+        "modes": modes,
+        "labels": dict(review_mode_rules.REVIEW_MODE_LABELS),
+        "courses": courses,
+        "independent": independent,
+        "generated_at": _stamp(now),
+    }
+
+
+def coding_board_view(workspace: Workspace, binding: Any, *,
+                      now: datetime | None = None) -> dict[str, Any]:
+    return coding_mod.coding_board(workspace, binding, now=now)

@@ -217,6 +217,7 @@
       "prefix": "CALC",
       "semester": "2026-fall",
       "category": "study",
+      "review_mode": "written",
       "sources": [
         {
           "source_id": "calc-lecture",
@@ -255,9 +256,23 @@
 | `semester` | str | — | 阶段标识，如 `2026-fall` |
 | `category` | str | — | 空间分类：`life` / `project` / `work` / `study`；空串为通用 |
 | `archived` | bool | — | 可选软归档标记，默认 `false`；为 `true` 时从活跃课程列表与默认统计隐藏，磁盘资料与历史完整保留，可由助手 `course_restore` 恢复 |
+| `review_mode` | str | — | 可选复习模式：`written` / `memorization` / `coding` / `independent` / `none`；空串按数据兜底（有考试日期/类型 → `written`，否则 `none`），未知值同样回退兜底 |
 | `sources` | list | ✔（≥1 个启用） | 上游讲义源列表 |
 | `textbook` | obj | — | `{title, page_offset}`；`page_offset` 为整数 |
 | `exam` | obj | — | `{date, kind}` |
+
+复习模式解析优先级（高 → 低）：工作区级手工覆盖
+`<workspace>/state/review_mode_overrides.json`（`{"courses": {"<slug 或别名>": "<mode>"}}`，
+`POST /api/action` 的 `review.mode` 写入）→ `courses.json.review_mode` →
+`course_meta.json.review_mode` → 仓库本地初始映射
+`<repo>/state/review_mode_overrides.json`（gitignore，可按 slug / 展示名 / 前缀 /
+上游目录名匹配，不新增空间条目）→ 数据兜底。`none` 与 `independent` 从复习栏
+（冲刺 / Recall / 看板 / 模拟考）、考试倒计时（仅 `none`）与掌握度 / 砖块分母
+（`none` + `independent`）中过滤，但合订本阅读器与全文检索保持可见；
+`independent` 仅保留轻量考前卡片（倒计时 + 可编辑清单 + 资料直达）。
+机试模式复用 `knowledge_map/kp_sources.json` 中 `by_kp_id[*]` 下
+（条目 `source == "oj"`）的 OJ 旁挂题目列表与三级提示 / `algorithm_bucket`，
+不复制原始资料。
 
 上游源字段：
 
@@ -314,6 +329,7 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `created_at` / `updated_at` | str | ISO 8601，init-course 写入 |
+| `review_mode` | str | 可选；`courses.json` 未显式指定时的第二优先级模式来源 |
 
 加载时 `created_at` / `updated_at` 视为扩展字段（绑定模型不消费）。
 
@@ -799,6 +815,49 @@ plugin_data/study_pack/compendiums.json             # 索引（唯一事实来�
 - 装订 / 智能汇编分别写入可点击的 PDF 目录书签（分册标题 / 讲次标题）；
 - 读取统一经 `/api/file?root=compendiums`，宿主校验根目录白名单与路径越界；
 - 删除仅允许 `uploaded` / `bound` / `generated`，`synced` 由同步流程维护。
+
+### 3.12 `plugin_data/study_pack/review_state.json`
+
+Study Pack 1.1.2 起，复习模式扩展状态独立存放（原子写 + 文件锁，不修改
+既有 `bricks` / `mastery.json` / `wrong_book.json`）：
+
+```json
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-17T09:00:00+08:00",
+  "courses": {
+    "<course_slug>": {
+      "independent": {
+        "checklist": [{"id": "c-1a2b3c4d", "text": "自填备考事项",
+                       "done": false, "created_at": "…", "done_at": ""}],
+        "resources": [{"id": "r-1a2b3c4d", "label": "资料名",
+                       "url": "https://example.edu/guide", "created_at": "…"}]
+      },
+      "coding": {
+        "problems": {"<problem_id>": "independent_ac | hint_ac | redo"},
+        "hint_levels": {"oj-<problem_id>": 1},
+        "root_causes": {
+          "wrong:oj-<problem_id>": {"verdict": "WA | TLE | RE",
+                                     "tags": ["边界特判"], "updated_at": "…"},
+          "brick:<brick_id>": {"verdict": "", "tags": ["数组越界"]}
+        }
+      }
+    }
+  }
+}
+```
+
+- `independent` 清单支持 `add` / `toggle` / `update` / `remove` / `clear_done`，
+  资料入口支持 `add` / `remove`（动作 `independent.checklist` /
+  `independent.resource`）；不预置固定题型，空清单 / 空入口合法；
+- `coding` 题型状态支持手动标记（动作 `coding.mark`）与模考结果联动：
+  答错 → `redo`；答对且抽过提示 → `hint_ac`；答对且未看提示 →
+  `independent_ac`。错题 / 红砖根因标签通过 `coding.rootcause` 写入
+  （`verdict`: `WA` / `TLE` / `RE`；`tags`: `边界特判`、`多测未清零`、
+  `数组越界`、`复杂度超时`、`题意漏读`）；
+- `coding` 看板与 OJ 模考复用 `knowledge_map/kp_sources.json` 的
+  `by_kp_id[*]` 下 OJ 旁挂题目列表（条目 `source == "oj"`，`hints` 恰好 3 级）
+  作为题目池；本地题库仍保留供笔试 / 检索与兜底。
 
 ---
 
@@ -1696,7 +1755,9 @@ HTTP API（宿主）：
 | GET | `/api/sprint` | study_pack | 各空间每日冲刺清单；`?course=&offset=&limit=` 时按批分页返回单科队列（含正文摘要） |
 | GET | `/api/recall` | study_pack | 到期 / 未来 7 天复习砖块 |
 | GET | `/api/board` | study_pack | 砖块列表与逐讲热力图 |
-| GET | `/api/exam` | study_pack | 题库统计与最近试卷 |
+| GET | `/api/exam` | study_pack | 题库统计与最近试卷（机试空间附加 OJ 题量与提示数） |
+| GET | `/api/review_modes` | study_pack | 五档模式枚举、各空间解析结果与独立考前卡片 |
+| GET | `/api/coding_board?course=` | study_pack | 机试靶向看板：T1–T4 分档、题型矩阵、错题 / 红砖根因、模板速查与 pitfall 砖 |
 | GET | `/api/workshop` | study_pack | 速查表产物、讲次与合订本清单（旧版兼容） |
 | GET | `/api/cheatsheet?course=` | study_pack | 速查表 Markdown |
 | GET | `/api/notes` | study_pack | 课程目录、置顶、统一讲次与产物 |
@@ -1757,8 +1818,9 @@ HTTP API（宿主）：
 控制台动作：宿主提供 `ddl.add`、`ddl.update`、`ddl.complete`、
 `material.status`、`watchers.run`、`notifier.flush`、`sessions.refresh`；
 `bricks.build`、`bricks.review`、`compendium.build`、`exam.paper`、
-`exam.hint`、`exam.grade` 由启用中的 Study Pack 插件注册。插件未启用时
-调用这些动作返回 `plugin_disabled` 错误。
+`exam.hint`、`exam.grade`、`review.mode`、`independent.checklist`、
+`independent.resource`、`coding.mark`、`coding.rootcause` 由启用中的
+Study Pack 插件注册。插件未启用时调用这些动作返回 `plugin_disabled` 错误。
 
 聊天历史 `state/web_chat_history.json`：
 
@@ -1958,6 +2020,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 - `plugin_data/study_pack/pins.json`：`{courses: {<slug>: {starred,
   pinned_lectures[]}}, artifacts: {<slug>: {compendium, cheatsheet}}}`；
+- `plugin_data/study_pack/review_state.json`：独立备考清单 / 机试题型状态 /
+  提示级别 / 根因标签（结构见 §3.12）；状态文件损坏时按空表降级；
 - `bank/notes_fts.sqlite`：按课程惰性构建的笔记 FTS5 索引（讲次标题 +
   知识砖正文 + 讲义 Markdown），来源文件变化时原子重建；
 - 统一讲次条目不区分「资料区 / 笔记区」，Markdown、compiled PDF 与知识砖
@@ -2335,6 +2399,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-17 | 1.34 | 五档 `review_mode`（`written` / `memorization` / `coding` / `independent` / `none`）：`CourseBinding` 新增可选 `review_mode` 字段，缺省按是否有考试数据兜底（有→`written`，无→`none`）；新增 `src/common/review_modes.py` 统一解析（工作区覆盖 > `courses.json` > `course_meta.json` > 本地初始映射 > 兜底，支持别名 / 展示名 / 前缀 / 上游目录匹配且不新增空间）；`none` 从冲刺 / Recall / 看板 / 模拟考 / 考试倒计时 / 掌握度分母过滤，`independent` 不计入分母且仅保留考前卡片；合订本与全文检索对所有空间保留；新增 `GET /api/review_modes`、`GET /api/coding_board?course=` 与动作 `review.mode` / `independent.checklist` / `independent.resource` / `coding.mark` / `coding.rootcause`；机试题型矩阵 / 根因标签 / 模板速查 / pitfall 砖复用现有 OJ 提示、合订本与砖块数据，模考判分联动状态；`study_pack` 1.1.2 |
 | 2026-12-17 | 1.33 | AI 助手结构化写权限与长期记忆：新增确认式写工具 `timetable_add` / `timetable_update` / `timetable_delete`（支持 id 或唯一标题、`stop_from_week` 截断保留历史周、精确字段 diff 预览、写入前滚动备份 `state/backups/assistant_timetable_*.json`、广播 `timetable.updated`）；`CourseBinding` 与 `courses.json` 新增可选 `archived` 软归档字段（默认 `false`，磁盘笔记/视频不物理删除），新增 `course_archive` / `course_restore`（写入前备份 `courses.json`，默认隐藏并支持 `/api/spaces?include_archived=1`、`/api/overview?include_archived=1` 查询）；新增受限长期记忆 `state/assistant_memory.json`（`memory_list` 只读，`memory_add` / `memory_delete` 走 confirm，限 20 条 / 2000 字 / 单条 300 字，注入 `_system_prompt` 且不得覆盖安全边界）；新增 `undo_last` 恢复最近一次助手修改的 `timetable.json` / `courses.json` 快照并在恢复课表后重新广播 `timetable.updated` |
 | 2026-12-17 | 1.32 | AI 助手能力边界与课表同步：`AGENT_SYSTEM` 明确无课程/空间/课表/学期/配置写工具、无长期记忆与统计排除功能，禁止声称「已记下 / 已排除 / 告诉我我再处理」或虚构设置页删课入口，并区分「停课截断未来周次」与「彻底删除课程」；`ddl_list` 支持可选 `course` 过滤并标注总数与「仅展示前 15 条」截断提示，`_summarize` 精简 `ddl_list` 字段；新增只读 `timetable` 工具（`week` 可选，基于 `timetable.view_payload` 精简返回当前周/指定周课表与全学期清单）；`/api/timetable/save`、`/api/timetable/delete` 成功后广播宿主事件 `timetable.updated`，`calendar_sync.on_host_event` 监听并自动重建 `.ics` / 推送 Gist；`calendar_sync` 1.2.4 |
 | 2026-12-17 | 1.31 | 周日历全天行与时间轴动态布局：周视图顶部「全天 / 截止」行不再渲染已完成待办（保留下方小时时间轴中的已完成块与移动端日程、月视图原样），该行取消固定 `min-height` 按未完成项紧凑收缩、整周为空时不渲染该行；周视图改为外层 flex 列（表头 `sticky`、全天行随内容伸缩、时间轴主体 `flex:1; min-height:0; overflow-y:auto` 单滚动容器），桌面端按视口剩余空间动态设定周容器高度并在 0 / 1 / 多条全天项时重算小时像素高度，列宽与表头/时间轴共用同一滚动宽度保持对齐；`calendar_sync` 1.2.3（含 1.2.2 待办地点透出叠加） |
