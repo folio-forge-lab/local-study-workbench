@@ -7,11 +7,15 @@
   const F = window.FolioForge;
   if(!F) return;
   const PLUGIN_ID = "calendar_sync";
-  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css?v=1.2.2";
+  const CSS_HREF = "/plugin-assets/calendar_sync/web/calendar.css?v=1.2.3";
   const DAY_START = 8;
   const DAY_END = 22;
-  const HOUR_PX = 42;
-  const TOTAL_PX = (DAY_END - DAY_START) * HOUR_PX;
+  const HOURS = DAY_END - DAY_START;
+  const BASE_HOUR_PX = 42;
+  const GRID_BOTTOM_PAD = 10;
+  const DESKTOP_WEEK_MQ = "(min-width: 961px)";
+  let HOUR_PX = BASE_HOUR_PX;
+  let TOTAL_PX = HOURS * HOUR_PX;
   /* 课程色板与全天 DDL（珊瑚 / 琥珀）和考试（深红 / 紫罗兰）彻底区隔。 */
   const PALETTE = [
     {bg:"#e8f0fe", bd:"#a8c7fa", ink:"#174ea6"},
@@ -87,6 +91,35 @@
     if(ddl.start_at) return ddlRangeLabel(ddl);
     return ddl.time ? "截止 " + ddl.time : "";
   }
+  function ddlPlace(ddl){
+    return String((ddl && (ddl.place || ddl.location)) || "").trim();
+  }
+  function ddlMetaText(ddl){
+    return [ddlWhenText(ddl), ddlPlace(ddl)].filter(Boolean).join(" · ");
+  }
+  function ddlSubtitle(ddl, fallback){
+    return [ddl.course || fallback || "通用 / 未归属", ddlPlace(ddl),
+      ddlRangeLabel(ddl)].filter(Boolean).join(" · ");
+  }
+  function ddlAllDayVisible(ddl){
+    return !ddlBlockBounds(ddl) && !ddl.done;
+  }
+  function alldayItems(day){
+    const ddls = (day.ddls || []).filter(ddlAllDayVisible);
+    const exams = day.exams || [];
+    return {ddls: ddls, exams: exams,
+      empty: !ddls.length && !exams.length};
+  }
+  function weekHourScale(scrollHeight, fixedHeight){
+    const space = Number(scrollHeight) - Number(fixedHeight);
+    if(!isFinite(space) || space <= 0) return BASE_HOUR_PX;
+    return Math.max(BASE_HOUR_PX,
+      Math.floor((space / HOURS) * 100) / 100);
+  }
+  function applyHourScale(px){
+    HOUR_PX = Math.max(BASE_HOUR_PX, Number(px) || BASE_HOUR_PX);
+    TOTAL_PX = HOURS * HOUR_PX;
+  }
   function ddlBlockBounds(ddl){
     const start = minutesOf(ddl.day_start);
     const end = minutesOf(ddl.day_end);
@@ -102,13 +135,13 @@
   function ddlBlockHtml(ddl){
     const bounds = ddlBlockBounds(ddl);
     if(!bounds) return "";
-    const title = ddl.title + " · " + ddlWhenText(ddl) +
-      (ddl.course ? " · " + ddl.course : "");
+    const title = [ddl.title, ddlMetaText(ddl), ddl.course]
+      .filter(Boolean).join(" · ");
     return `<button type="button" class="cal-ddl-block ${ddl.done ? "is-done" : "is-pending"}"
       title="${esc(title)}" data-ddl-id="${esc(ddl.id)}"
       style="top:${bounds.top}px;height:${bounds.bottom - bounds.top}px">
       <span class="cal-ddl-block-title">${esc(ddl.title)}</span>
-      <span class="cal-ddl-block-meta">${esc(ddlWhenText(ddl))}${ddl.done ? " ✓" : ""}</span>
+      <span class="cal-ddl-block-meta">${esc(ddlMetaText(ddl))}${ddl.done ? " ✓" : ""}</span>
     </button>`;
   }
   function shiftMonth(value, delta){
@@ -170,6 +203,7 @@
     </div>`;
     bindToolbar();
     if(MODE === "week"){
+      applyWeekLayout();
       bindWeek();
       startNowTimer();
     }else{
@@ -280,23 +314,23 @@
         ${day.teaching_week ? `<span class="cal-wk">W${esc(day.teaching_week)}</span>` : ""}
       </div>`).join("")}
     </div>`;
-    const allDay = `<div class="cal-allday">
+    const alldayCells = days.map(day => ({day: day, items: alldayItems(day)}));
+    const hasAllday = alldayCells.some(cell => !cell.items.empty);
+    const allDay = hasAllday ? `<div class="cal-allday">
       <div class="cal-allday-label">全天<br>截止</div>
-      ${days.map(day => `<div class="cal-allday-cell ${day.is_today ? "is-today" : ""}">
-        ${(day.ddls || []).filter(ddl => !ddlBlockBounds(ddl)).map(ddlCapsuleHtml).join("")}
-        ${(day.exams || []).map(examBadgeHtml).join("")}
-        ${(!(day.ddls || []).filter(ddl => !ddlBlockBounds(ddl)).length
-          && !(day.exams || []).length)
-          ? `<span class="cal-allday-empty">—</span>` : ""}
+      ${alldayCells.map(cell => `<div class="cal-allday-cell ${cell.day.is_today ? "is-today" : ""}">
+        ${cell.items.ddls.map(ddlCapsuleHtml).join("")}
+        ${cell.items.exams.map(examBadgeHtml).join("")}
+        ${cell.items.empty ? `<span class="cal-allday-empty">—</span>` : ""}
       </div>`).join("")}
-    </div>`;
+    </div>` : "";
     const grid = `<div class="cal-week-grid">
-      <div class="cal-time-col" style="height:${TOTAL_PX}px">
+      <div class="cal-time-col" style="height:${TOTAL_PX + GRID_BOTTOM_PAD}px">
         ${hours.map(hour => `<div class="cal-hour-label"
           style="top:${(hour - DAY_START) * HOUR_PX}px">${pad2(hour)}:00</div>`).join("")}
       </div>
       ${days.map(day => `<div class="cal-day-col ${day.is_today ? "is-today" : ""}"
-        data-day="${esc(day.date)}" style="height:${TOTAL_PX}px">
+        data-day="${esc(day.date)}" style="height:${TOTAL_PX + GRID_BOTTOM_PAD}px">
         ${hours.map(hour => `<div class="cal-hour-line"
           style="top:${(hour - DAY_START) * HOUR_PX}px"></div>`).join("")}
         ${(day.courses || []).map(courseBlockHtml).join("")}
@@ -304,7 +338,76 @@
         ${day.is_today ? `<div class="cal-now-line" data-cal-now></div>` : ""}
       </div>`).join("")}
     </div>`;
-    return `<div class="cal-week">${head}${allDay}${grid}${agendaHtml(days)}</div>`;
+    return `<div class="cal-week">
+      <div class="cal-week-scroll" data-cal-scroll>
+        ${head}
+        ${allDay}
+        ${grid}
+      </div>
+      ${agendaHtml(days)}
+    </div>`;
+  }
+
+  function weekLayoutTargets(weekEl){
+    const rect = weekEl.getBoundingClientRect();
+    const topDoc = rect.top + window.scrollY;
+    const main = weekEl.closest("main");
+    const pad = main ? (parseFloat(getComputedStyle(main).paddingBottom) || 0) : 0;
+    const available = Math.max(280, Math.floor(window.innerHeight - topDoc - pad));
+    const borderY = Math.max(0, weekEl.offsetHeight - weekEl.clientHeight);
+    const scrollHeight = Math.max(0, available - borderY);
+    const head = weekEl.querySelector(".cal-week-head");
+    const allDay = weekEl.querySelector(".cal-allday");
+    const fixedHeight = (head ? head.getBoundingClientRect().height : 0) +
+      (allDay && getComputedStyle(allDay).display !== "none"
+        ? allDay.getBoundingClientRect().height : 0);
+    return {available: available,
+      hourPx: weekHourScale(
+        Math.max(0, scrollHeight - GRID_BOTTOM_PAD - 1), fixedHeight)};
+  }
+
+  function applyWeekLayout(){
+    if(!ROOT || MODE !== "week" || !GRID) return false;
+    const weekEl = ROOT.querySelector(".cal-week");
+    if(!weekEl || !weekEl.getClientRects().length) return false;
+    if(!window.matchMedia(DESKTOP_WEEK_MQ).matches){
+      weekEl.style.height = "";
+      if(Math.abs(HOUR_PX - BASE_HOUR_PX) > 0.01){
+        applyHourScale(BASE_HOUR_PX);
+        const holder = document.createElement("div");
+        holder.innerHTML = weekHtml();
+        const next = holder.firstElementChild;
+        if(next){ weekEl.replaceWith(next); return true; }
+      }
+      return false;
+    }
+    const target = weekLayoutTargets(weekEl);
+    weekEl.style.height = target.available + "px";
+    if(Math.abs(target.hourPx - HOUR_PX) > 0.01){
+      applyHourScale(target.hourPx);
+      const holder = document.createElement("div");
+      holder.innerHTML = weekHtml();
+      const next = holder.firstElementChild;
+      if(next){
+        next.style.height = target.available + "px";
+        weekEl.replaceWith(next);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  let LAYOUT_RAF = null;
+  function scheduleWeekLayout(){
+    if(LAYOUT_RAF) cancelAnimationFrame(LAYOUT_RAF);
+    LAYOUT_RAF = requestAnimationFrame(() => {
+      LAYOUT_RAF = null;
+      if(!ROOT || MODE !== "week" || !GRID) return;
+      if(applyWeekLayout()){
+        bindWeek();
+        updateNowLine();
+      }
+    });
   }
 
   function agendaCourseHtml(course){
@@ -338,7 +441,7 @@
           ${courses.map(agendaCourseHtml).join("")}
           ${ddls.map(ddl=>`<button type="button" class="cal-mobile-ddl ${ddl.done?"is-done":""}"
             data-ddl-id="${esc(ddl.id)}"><b>${esc(ddl.title)}</b>
-            <span>${esc(ddlWhenText(ddl))}${ddl.done ? " · 已完成" : ""}</span></button>`).join("")}
+            <span>${esc(ddlMetaText(ddl))}${ddl.done ? " · 已完成" : ""}</span></button>`).join("")}
           ${exams.map(exam=>`<div class="cal-mobile-exam">▣ ${esc(exam.name)}</div>`).join("")}
           ${(!courses.length && !ddls.length && !exams.length) ? `<div class="cal-mobile-empty">今日无课 · 无截止</div>` : ""}
         </div>
@@ -380,8 +483,10 @@
   function ddlCapsuleHtml(ddl){
     const label = ddl.start_at ? ddlRangeLabel(ddl)
       : (ddl.time ? ddl.time + " " : "") + ddl.title + (ddl.done ? " ✓" : "");
+    const tip = [ddl.title, ddlRangeLabel(ddl), ddlPlace(ddl)]
+      .filter(Boolean).join(" · ");
     return `<button type="button" class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
-      data-ddl-id="${esc(ddl.id)}" title="${esc(ddl.title)} · ${esc(ddlRangeLabel(ddl))}">
+      data-ddl-id="${esc(ddl.id)}" title="${esc(tip)}">
       <span class="cal-ddl-dot"></span>${esc(label)}
     </button>`;
   }
@@ -490,7 +595,7 @@
         <span class="cal-ddl ${ddl.done ? "is-done" : "is-pending"}"
           data-ddl-id="${esc(ddl.id)}"><span class="cal-ddl-dot"></span>
           ${esc(ddl.title)}</span>
-        <span class="meta grow">${esc(ddl.course || "通用")} · ${esc(ddlRangeLabel(ddl))}</span>
+        <span class="meta grow">${esc(ddlSubtitle(ddl, "通用"))}</span>
         <button class="btn ghost small" data-detail-ddl="${esc(ddl.id)}">详情</button>
       </div>`);
     });
@@ -619,7 +724,7 @@
       <div class="cal-pop-hd"><b>${esc(ddl.title)}</b>
         ${ddl.done ? F.badge("green", "已完成") : F.badge("amber", "待办")}
         ${ddl.repeat ? F.badge("violet", "周期") : ""}</div>
-      <div class="cal-pop-meta">${esc(ddl.course || "通用 / 未归属")} · ${esc(ddlRangeLabel(ddl))}</div>
+      <div class="cal-pop-meta">${esc(ddlSubtitle(ddl))}</div>
       ${ddl.note ? `<div class="cal-pop-note">${esc(ddl.note)}</div>` : ""}
       <div class="cal-pop-field">
         <label>开始时间（可选）</label>
@@ -743,7 +848,10 @@
     if(event.key === "Escape") closePopover();
   });
   window.addEventListener("scroll", () => closePopover(), true);
-  window.addEventListener("resize", () => closePopover());
+  window.addEventListener("resize", () => {
+    closePopover();
+    scheduleWeekLayout();
+  });
   document.addEventListener("folioforge:ddl-changed", event => {
     const source = event && event.detail ? event.detail.source : "";
     if(source === PLUGIN_ID) return;

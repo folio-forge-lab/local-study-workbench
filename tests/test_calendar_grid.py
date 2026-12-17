@@ -171,6 +171,32 @@ class CalendarGridTests(unittest.TestCase):
         self.assertEqual(days["2026-09-14"]["ddl_count"], 1)
         self.assertEqual(days["2026-09-30"]["exam_count"], 1)
 
+    def test_ddl_place_passed_and_normalized(self) -> None:
+        add_ddl(self.wb / "ddls.json", course="intro-cs", title="样例待办",
+                start_at="2026-09-23 16:00", due="2026-09-23 17:00",
+                place="示例楼 101", source_label="gateway",
+                semester="2026-fall")
+        items = load_json(self.wb / "ddls.json")
+        items.extend([
+            {"id": 901, "course": "intro-cs", "title": "空白地点",
+             "due": "2026-09-23 19:00", "status": "pending",
+             "place": "   ", "semester": "2026-fall"},
+            {"id": 902, "course": "intro-cs", "title": "空地点",
+             "due": "2026-09-23 20:00", "status": "pending",
+             "place": None, "semester": "2026-fall"},
+        ])
+        save_json(self.wb / "ddls.json", items)
+        wednesday = self.grid(view="week", week=3)["week"]["days"][2]
+        rows = {row["title"]: row for row in wednesday["ddls"]}
+        self.assertEqual(rows["样例待办"]["place"], "示例楼 101")
+        self.assertEqual(rows["样例待办"]["location"], "示例楼 101")
+        self.assertEqual(rows["样例待办"]["day_start"], "16:00")
+        self.assertEqual(rows["样例待办"]["day_end"], "17:00")
+        self.assertEqual(rows["空白地点"]["place"], "")
+        self.assertEqual(rows["空白地点"]["location"], "")
+        self.assertEqual(rows["空地点"]["place"], "")
+        self.assertEqual(rows["空地点"]["location"], "")
+
     def test_get_grid_query_shapes(self) -> None:
         workspace = Workspace.open(self.wb)
         week = plugin.get_grid(workspace, None,
@@ -254,8 +280,321 @@ class CalendarPageWiringTests(unittest.TestCase):
         for token in ("显示非本周课程", "第 ${week.number} 教学周",
                       "registerCalendarView", "data-ddl-complete",
                       "data-quick-add", "/api/plugins/calendar_sync/grid?",
-                      "cal-now-line"):
+                      "cal-now-line", "ddlPlace", "ddlMetaText",
+                      "ddlSubtitle(ddl)", "cal-week-scroll", "alldayItems",
+                      "weekHourScale", "applyWeekLayout"):
             self.assertIn(token, calendar, token)
+        css = (BUNDLE / "web" / "calendar.css").read_text(encoding="utf-8")
+        block_meta = re.search(r"\.cal-ddl-block-meta\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(block_meta)
+        for decl in ("white-space:nowrap", "overflow:hidden",
+                     "text-overflow:ellipsis"):
+            self.assertIn(decl, block_meta.group(1))
+        scroll_rule = re.search(r"\.cal-week-scroll\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(scroll_rule)
+        for decl in ("flex:1 1 auto", "min-height:0", "overflow-y:auto"):
+            self.assertIn(decl, scroll_rule.group(1))
+        head_rule = re.search(r"\.cal-week-head\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(head_rule)
+        self.assertIn("position:sticky", head_rule.group(1))
+
+
+DDL_RENDER_CASES = [
+    {"ddl": {"id": 55, "title": "样例活动", "course": "示例空间",
+             "start_at": "2026-12-18 16:00", "due": "2026-12-18 17:00",
+             "day_start": "16:00", "day_end": "17:00",
+             "place": "示例楼 101", "done": False}},
+    {"ddl": {"id": 56, "title": "无地点待办", "course": "示例空间",
+             "start_at": "2026-12-18 16:00", "due": "2026-12-18 17:00",
+             "day_start": "16:00", "day_end": "17:00", "done": False}},
+    {"ddl": {"id": 57, "title": "空白地点", "course": "示例空间",
+             "start_at": "2026-12-18 16:00", "due": "2026-12-18 17:00",
+             "day_start": "16:00", "day_end": "17:00",
+             "place": "   ", "done": False}},
+    {"ddl": {"id": 58, "title": "兼容 location", "course": "示例空间",
+             "start_at": "2026-12-18 16:00", "due": "2026-12-18 17:00",
+             "day_start": "16:00", "day_end": "17:00",
+             "location": "示例楼 101", "done": False}},
+]
+
+CALENDAR_JS_HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,
+  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function grab(sig){
+  const start = src.indexOf(sig);
+  if(start < 0) throw new Error('missing ' + sig);
+  const end = src.indexOf('\n  }', start);
+  if(end < 0) throw new Error('unterminated ' + sig);
+  return src.slice(start, end + 4);
+}
+const DAY_START = 8, DAY_END = 22, HOUR_PX = 42;
+eval(grab('function pad2(value){'));
+eval(grab('function minutesOf(value){'));
+eval(grab('function fmtClock(value){'));
+eval(grab('function fmtMoment(value){'));
+eval(grab('function ddlRangeLabel(ddl){'));
+eval(grab('function ddlWhenText(ddl){'));
+eval(grab('function ddlPlace(ddl){'));
+eval(grab('function ddlMetaText(ddl){'));
+eval(grab('function ddlSubtitle(ddl, fallback){'));
+eval(grab('function ddlBlockBounds(ddl){'));
+eval(grab('function ddlBlockHtml(ddl){'));
+const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const meta = html => {
+  const m = String(html).match(/cal-ddl-block-meta">([^<]*)</);
+  return m ? m[1] : '';
+};
+process.stdout.write(JSON.stringify(cases.map(c => {
+  const html = ddlBlockHtml(c.ddl);
+  return {html: html, meta: meta(html), subtitle: ddlSubtitle(c.ddl)};
+})));
+"""
+
+
+@unittest.skipUnless(NODE, "node 未安装，跳过真实 JS 渲染用例")
+class CalendarDdlRenderingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        cases = tmp / "cases.json"
+        cases.write_text(json.dumps(DDL_RENDER_CASES, ensure_ascii=False),
+                         encoding="utf-8")
+        harness = tmp / "harness.js"
+        harness.write_text(CALENDAR_JS_HARNESS, encoding="utf-8")
+        result = subprocess.run(
+            [NODE, str(harness),
+             str(BUNDLE / "web" / "calendar.js"), str(cases)],
+            capture_output=True, text=True, timeout=60, encoding="utf-8")
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr)
+        cls.rendered = json.loads(result.stdout)
+
+    def test_block_meta_and_popover_subtitle(self) -> None:
+        ticket = self.rendered[0]
+        self.assertEqual(ticket["meta"], "16:00–17:00 · 示例楼 101")
+        self.assertIn(
+            'title="样例活动 · 16:00–17:00 · 示例楼 101 · 示例空间"',
+            ticket["html"])
+        self.assertEqual(
+            ticket["subtitle"],
+            "示例空间 · 示例楼 101 · 开始 2026-12-18 16:00 ~ 截止 2026-12-18 17:00")
+
+    def test_no_place_has_no_dangling_separator(self) -> None:
+        plain = self.rendered[1]
+        self.assertEqual(plain["meta"], "16:00–17:00")
+        self.assertNotIn("·", plain["meta"])
+        self.assertEqual(
+            plain["subtitle"],
+            "示例空间 · 开始 2026-12-18 16:00 ~ 截止 2026-12-18 17:00")
+        blank = self.rendered[2]
+        self.assertEqual(blank["meta"], "16:00–17:00")
+        self.assertEqual(blank["subtitle"], plain["subtitle"])
+
+    def test_location_alias_is_honored(self) -> None:
+        alias = self.rendered[3]
+        self.assertEqual(alias["meta"], "16:00–17:00 · 示例楼 101")
+        self.assertEqual(
+            alias["subtitle"],
+            "示例空间 · 示例楼 101 · 开始 2026-12-18 16:00 ~ 截止 2026-12-18 17:00")
+
+
+WEEK_LAYOUT_HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const closeAt = src.lastIndexOf('})();');
+const patched = src.slice(0, closeAt) + `
+  window.__CAL_TEST__ = {
+    setGrid: function(g){ GRID = g; },
+    weekHtml: weekHtml,
+    alldayItems: alldayItems,
+    weekHourScale: weekHourScale,
+    applyHourScale: applyHourScale,
+    hourPx: function(){ return HOUR_PX; },
+    totalPx: function(){ return TOTAL_PX; }
+  };
+` + src.slice(closeAt);
+const windowStub = {
+  FolioForge: {
+    esc: s => String(s == null ? "" : s).replace(/[&<>"']/g,
+      c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])),
+    registerCalendarView: function(){}
+  },
+  addEventListener: function(){},
+  matchMedia: function(){ return {matches: false}; },
+  scrollY: 0,
+  innerHeight: 800
+};
+global.window = windowStub;
+global.document = {addEventListener: function(){}};
+eval(patched);
+const T = windowStub.__CAL_TEST__;
+
+function makeDay(date, label){
+  return {date: date, weekday_label: label, teaching_week: 1,
+    is_today: false, courses: [], ddls: [], exams: []};
+}
+function ddl(id, title, opts){
+  const base = {id: id, title: title, course: "示例空间",
+    due: "2026-01-05 10:00", start_at: "", date: "2026-01-05",
+    time: "10:00", start_date: "", start_time: "", day_start: "",
+    day_end: "", status: "pending", done: false, repeat: "", note: "",
+    place: ""};
+  return Object.assign(base, opts || {});
+}
+function makeWeek(days){
+  return {ok: true, week: {number: 1, days: days}};
+}
+function inspect(days){
+  T.setGrid(makeWeek(days));
+  const html = T.weekHtml();
+  const allStart = html.indexOf('<div class="cal-allday">');
+  const gridStart = html.indexOf('<div class="cal-week-grid">');
+  const agendaStart = html.indexOf('<div class="cal-mobile-agenda">');
+  const allday = allStart >= 0 && gridStart > allStart
+    ? html.slice(allStart, gridStart) : "";
+  const agenda = agendaStart >= 0 ? html.slice(agendaStart) : "";
+  const gridHtml = gridStart >= 0
+    ? html.slice(gridStart, agendaStart >= 0 ? agendaStart : html.length) : "";
+  return {
+    hasAllday: allStart >= 0,
+    allday: allday,
+    alldayCells: (allday.match(/cal-allday-cell/g) || []).length,
+    alldayEmpty: (allday.match(/cal-allday-empty/g) || []).length,
+    alldayPending: (allday.match(/class="cal-ddl /g) || []).length,
+    agendaDone: (agenda.match(/已完成/g) || []).length,
+    gridDoneBlocks: (gridHtml.match(/cal-ddl-block is-done/g) || []).length,
+    gridDoneTitle: gridHtml.indexOf("Done Block") >= 0
+  };
+}
+
+const days = ["一","二","三","四","五","六","日"].map((label, idx) =>
+  makeDay("2026-01-0" + (5 + idx), label));
+const doneOnlyDays = days.map(d => Object.assign({}, d, {
+  ddls: [], exams: [], courses: []
+}));
+doneOnlyDays[0].ddls = [ddl(101, "Done AllDay",
+  {done: true, status: "completed"})];
+doneOnlyDays[2].ddls = [ddl(102, "Done Block",
+  {done: true, status: "completed", day_start: "15:00",
+   day_end: "15:40", start_at: "2026-01-07 15:00",
+   due: "2026-01-07 15:40"})];
+
+const onePendingDays = days.map(d => Object.assign({}, d, {
+  ddls: [], exams: [], courses: []
+}));
+onePendingDays[0].ddls = [
+  ddl(201, "Pending One", {}),
+  ddl(202, "Done One", {done: true, status: "completed"})
+];
+
+const manyPendingDays = days.map(d => Object.assign({}, d, {
+  ddls: [], exams: [], courses: []
+}));
+manyPendingDays[0].ddls = [
+  ddl(301, "Pending A", {}), ddl(302, "Pending B", {}),
+  ddl(303, "Pending C", {})
+];
+manyPendingDays[1].ddls = [
+  ddl(304, "Pending D", {}), ddl(305, "Pending E", {}),
+  ddl(306, "Done Hidden", {done: true, status: "completed"})
+];
+
+const scaleCases = [
+  {name: "zero", scroll: 740, fixed: 40},
+  {name: "one", scroll: 740, fixed: 70},
+  {name: "many", scroll: 740, fixed: 260},
+  {name: "tiny", scroll: 200, fixed: 60}
+];
+const scales = scaleCases.map(c => {
+  const px = T.weekHourScale(c.scroll, c.fixed);
+  return {name: c.name, px: px, total: Math.round(px * 14 * 100) / 100,
+    space: c.scroll - c.fixed};
+});
+T.applyHourScale(55);
+const expanded = {px: T.hourPx(), total: T.totalPx()};
+T.applyHourScale(5);
+const clamped = {px: T.hourPx(), total: T.totalPx()};
+
+const filterProbe = T.alldayItems({ddls: [
+  ddl(1, "A", {done: true, status: "completed"}),
+  ddl(2, "B", {}),
+  ddl(3, "C", {day_start: "09:00", day_end: "10:00"})
+], exams: []});
+const emptyProbe = T.alldayItems({ddls: [
+  ddl(4, "D", {done: true, status: "completed"})
+], exams: []});
+
+process.stdout.write(JSON.stringify({
+  doneOnly: inspect(doneOnlyDays),
+  onePending: inspect(onePendingDays),
+  manyPending: inspect(manyPendingDays),
+  scales: scales,
+  expanded: expanded,
+  clamped: clamped,
+  filterTitles: filterProbe.ddls.map(d => d.title),
+  filterEmpty: filterProbe.empty,
+  emptyProbe: emptyProbe.empty
+}));
+"""
+
+
+@unittest.skipUnless(NODE, "node 未安装，跳过真实 JS 渲染用例")
+class CalendarWeekAlldayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        harness = tmp / "week_harness.js"
+        harness.write_text(WEEK_LAYOUT_HARNESS, encoding="utf-8")
+        result = subprocess.run(
+            [NODE, str(harness), str(BUNDLE / "web" / "calendar.js")],
+            capture_output=True, text=True, timeout=60, encoding="utf-8")
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr)
+        cls.out = json.loads(result.stdout)
+
+    def test_completed_allday_hidden_and_mobile_grid_intact(self) -> None:
+        done = self.out["doneOnly"]
+        self.assertFalse(done["hasAllday"])
+        self.assertEqual(done["allday"], "")
+        self.assertGreaterEqual(done["agendaDone"], 1)
+        self.assertEqual(done["gridDoneBlocks"], 1)
+        self.assertTrue(done["gridDoneTitle"])
+
+    def test_pending_allday_one_and_many_keep_row(self) -> None:
+        one = self.out["onePending"]
+        self.assertTrue(one["hasAllday"])
+        self.assertEqual(one["alldayCells"], 7)
+        self.assertEqual(one["alldayPending"], 1)
+        self.assertEqual(one["alldayEmpty"], 6)
+        self.assertIn("Pending One", one["allday"])
+        self.assertNotIn("Done One", one["allday"])
+        many = self.out["manyPending"]
+        self.assertTrue(many["hasAllday"])
+        self.assertEqual(many["alldayPending"], 5)
+        self.assertEqual(many["alldayEmpty"], 5)
+        self.assertNotIn("Done Hidden", many["allday"])
+
+    def test_filter_only_hides_completed_all_day_ddls(self) -> None:
+        self.assertEqual(self.out["filterTitles"], ["B"])
+        self.assertFalse(self.out["filterEmpty"])
+        self.assertTrue(self.out["emptyProbe"])
+
+    def test_hour_scale_adapts_to_remaining_space(self) -> None:
+        scales = {row["name"]: row for row in self.out["scales"]}
+        self.assertEqual(scales["zero"]["px"], 50)
+        self.assertLess(scales["one"]["px"], scales["zero"]["px"])
+        self.assertGreater(scales["one"]["px"], 42)
+        self.assertEqual(scales["many"]["px"], 42)
+        self.assertEqual(scales["tiny"]["px"], 42)
+        self.assertLessEqual(scales["zero"]["total"], scales["zero"]["space"])
+        self.assertLessEqual(scales["one"]["total"], scales["one"]["space"])
+        self.assertGreater(scales["many"]["total"], scales["many"]["space"])
+        self.assertEqual(self.out["expanded"], {"px": 55, "total": 770})
+        self.assertEqual(self.out["clamped"], {"px": 42, "total": 588})
 
 
 @unittest.skipUnless(NODE, "node 未安装，跳过真实 JS 语法用例")

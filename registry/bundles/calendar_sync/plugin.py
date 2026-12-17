@@ -558,10 +558,13 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
             span_end = (due if due > start_dt
                         else start_dt + timedelta(minutes=30))
             day_end = span_end.strftime("%H:%M")
+        place = str(item.place or "").strip()
         rows.append({
             "id": int(item.id),
             "title": title,
             "course": str(item.course or ""),
+            "place": place,
+            "location": place,
             "due": str(item.due),
             "start_at": start_raw,
             "date": due.date().isoformat(),

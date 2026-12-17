@@ -80,7 +80,7 @@ class CalendarSyncTests(unittest.TestCase):
         styles = (BUNDLE / "web" / "calendar.css").read_text(encoding="utf-8")
         self.assertIn("cal-mobile-agenda", source)
         self.assertIn("agendaHtml", source)
-        self.assertIn("?v=1.2.2", source)
+        self.assertIn("?v=1.2.3", source)
         self.assertIn("@media(max-width:767px)", styles)
         self.assertIn(".cal-mobile-agenda", styles)
         self.assertIn(".cal-mobile-course", styles)

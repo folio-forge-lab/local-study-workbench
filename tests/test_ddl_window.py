@@ -345,7 +345,7 @@ class FrontendWindowTests(unittest.TestCase):
             encoding="utf-8")
         for marker in ("cal-ddl-block", "ddlBlockHtml", "ddlBlockBounds",
                        "data-ddl-start", "开始时间（可选）",
-                       "结束 / 截止时间", "v=1.2.2"):
+                       "结束 / 截止时间", "v=1.2.3"):
             self.assertIn(marker, calendar_js, marker)
         calendar_css = (BUNDLE / "web" / "calendar.css").read_text(
             encoding="utf-8")
