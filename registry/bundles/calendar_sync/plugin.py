@@ -580,7 +580,8 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
             "status": str(item.status or "pending"),
             "done": str(item.status or "") == "completed",
             "repeat": str(item.repeat or ""),
-            "note": str(item.note or "")[:300],
+            # 备注原样透传到日历弹窗；上限放宽，避免「【课堂考情】」受控区块被 300 字截断。
+            "note": str(item.note or "")[:4000],
         })
     rows.sort(key=lambda row: (row["date"], row["time"], row["id"]))
     return rows

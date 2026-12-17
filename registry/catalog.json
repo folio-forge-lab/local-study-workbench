@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-15",
+  "updated_at": "2026-12-17",
   "plugins": [
     {
       "id": "study_pack",
@@ -38,7 +38,7 @@
     {
       "id": "calendar_sync",
       "name": "日历同步（Calendar Sync）",
-      "version": "1.2.4",
+      "version": "1.2.5",
       "host_api": "1.6",
       "category": "productivity",
       "description": "把课表、待办与考试日程生成日历订阅：支持订阅链接与单次下载，课程与待办变更后自动同步，并内置可视化的周 / 月日历视图。",
