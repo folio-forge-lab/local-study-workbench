@@ -254,6 +254,7 @@
 | `prefix` | str | — | 默认笔记前缀；缺省为 slug 大写 |
 | `semester` | str | — | 阶段标识，如 `2026-fall` |
 | `category` | str | — | 空间分类：`life` / `project` / `work` / `study`；空串为通用 |
+| `archived` | bool | — | 可选软归档标记，默认 `false`；为 `true` 时从活跃课程列表与默认统计隐藏，磁盘资料与历史完整保留，可由助手 `course_restore` 恢复 |
 | `sources` | list | ✔（≥1 个启用） | 上游讲义源列表 |
 | `textbook` | obj | — | `{title, page_offset}`；`page_offset` 为整数 |
 | `exam` | obj | — | `{date, kind}` |
@@ -2334,6 +2335,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-17 | 1.33 | AI 助手结构化写权限与长期记忆：新增确认式写工具 `timetable_add` / `timetable_update` / `timetable_delete`（支持 id 或唯一标题、`stop_from_week` 截断保留历史周、精确字段 diff 预览、写入前滚动备份 `state/backups/assistant_timetable_*.json`、广播 `timetable.updated`）；`CourseBinding` 与 `courses.json` 新增可选 `archived` 软归档字段（默认 `false`，磁盘笔记/视频不物理删除），新增 `course_archive` / `course_restore`（写入前备份 `courses.json`，默认隐藏并支持 `/api/spaces?include_archived=1`、`/api/overview?include_archived=1` 查询）；新增受限长期记忆 `state/assistant_memory.json`（`memory_list` 只读，`memory_add` / `memory_delete` 走 confirm，限 20 条 / 2000 字 / 单条 300 字，注入 `_system_prompt` 且不得覆盖安全边界）；新增 `undo_last` 恢复最近一次助手修改的 `timetable.json` / `courses.json` 快照并在恢复课表后重新广播 `timetable.updated` |
 | 2026-12-17 | 1.32 | AI 助手能力边界与课表同步：`AGENT_SYSTEM` 明确无课程/空间/课表/学期/配置写工具、无长期记忆与统计排除功能，禁止声称「已记下 / 已排除 / 告诉我我再处理」或虚构设置页删课入口，并区分「停课截断未来周次」与「彻底删除课程」；`ddl_list` 支持可选 `course` 过滤并标注总数与「仅展示前 15 条」截断提示，`_summarize` 精简 `ddl_list` 字段；新增只读 `timetable` 工具（`week` 可选，基于 `timetable.view_payload` 精简返回当前周/指定周课表与全学期清单）；`/api/timetable/save`、`/api/timetable/delete` 成功后广播宿主事件 `timetable.updated`，`calendar_sync.on_host_event` 监听并自动重建 `.ics` / 推送 Gist；`calendar_sync` 1.2.4 |
 | 2026-12-17 | 1.31 | 周日历全天行与时间轴动态布局：周视图顶部「全天 / 截止」行不再渲染已完成待办（保留下方小时时间轴中的已完成块与移动端日程、月视图原样），该行取消固定 `min-height` 按未完成项紧凑收缩、整周为空时不渲染该行；周视图改为外层 flex 列（表头 `sticky`、全天行随内容伸缩、时间轴主体 `flex:1; min-height:0; overflow-y:auto` 单滚动容器），桌面端按视口剩余空间动态设定周容器高度并在 0 / 1 / 多条全天项时重算小时像素高度，列宽与表头/时间轴共用同一滚动宽度保持对齐；`calendar_sync` 1.2.3（含 1.2.2 待办地点透出叠加） |
 | 2026-12-17 | 1.30 | 日历视图待办地点透出：`GET /api/plugins/calendar_sync/grid` 的待办行补齐 `place`（并同步 `location` 别名，空值 / null / 空白字符串归一为空串）；周日历待办时段块显示 `时间 · 地点`（无地点不追加分隔符），沿用 `.cal-ddl-block-meta` 单行省略并在 `title` 悬停提示完整信息，移动端日程与月视图详情同步显示地点；点击浮层副标题为 `空间 · 地点 · 起止`（无地点保持原样）；`calendar_sync`（随 1.2.3 一并发布） |

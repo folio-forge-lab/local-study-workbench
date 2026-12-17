@@ -231,6 +231,8 @@ class CourseBinding:
     semester: str = ""
     # 通用“空间/项目”分类标签：life / project / work / study；空串表示通用。
     category: str = ""
+    # 软归档：默认 False；归档后从活跃课程/统计隐藏，磁盘资料与历史完整保留。
+    archived: bool = False
     sources: list[UpstreamSource] = field(default_factory=list)
     textbook: dict[str, Any] = field(default_factory=dict)
     exam: dict[str, Any] = field(default_factory=dict)
@@ -246,6 +248,7 @@ class CourseBinding:
             prefix=_text(src.get("prefix")).strip(),
             semester=_text(src.get("semester")).strip(),
             category=_text(src.get("category") or src.get("space_type")).strip(),
+            archived=_bool(src.get("archived"), False),
             sources=[UpstreamSource.from_dict(item) for item in _list(src.get("sources"))
                      if isinstance(item, Mapping)],
             textbook=_dict(src.get("textbook")),
@@ -281,6 +284,7 @@ class CourseBinding:
             "prefix": self.prefix,
             "semester": self.semester,
             "category": self.category,
+            "archived": self.archived,
             "sources": [source.to_dict() for source in self.sources],
             "textbook": dict(self.textbook),
             "exam": dict(self.exam),

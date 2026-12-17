@@ -122,10 +122,12 @@ class Workspace:
     semester_id: str = ""
     active_semester: str = ""
     layout_mode: str = "legacy"
+    include_archived: bool = False
 
     @classmethod
     def open(cls, data_dir: str | Path | None = None,
-             semester: str | None = None) -> "Workspace":
+             semester: str | None = None,
+             include_archived: bool = False) -> "Workspace":
         root = resolve_data_dir(data_dir)
         workspace = _read_json_tolerant(root / "workspace.json") if \
             (root / "workspace.json").is_file() else {}
@@ -139,7 +141,8 @@ class Workspace:
             if str(semester or "").strip() else active
         view = [binding for binding in all_courses
                 if (semester_registry.normalize_id_safe(binding.semester) or
-                    active) == requested]
+                    active) == requested
+                and (include_archived or not binding.archived)]
         layout_mode = "legacy"
         semesters_file = semester_registry.registry_path(root).is_file()
         if semesters_file or _has_semester_buckets(root):
@@ -147,7 +150,8 @@ class Workspace:
         return cls(root=root, workspace=workspace,
                    courses=view, all_courses=list(all_courses),
                    semesters=registry, semester_id=requested,
-                   active_semester=active, layout_mode=layout_mode)
+                   active_semester=active, layout_mode=layout_mode,
+                   include_archived=bool(include_archived))
 
     # ------------------------------------------------------------ 学期 ----
     def semester_entry(self, semester_id: str | None = None
@@ -177,12 +181,16 @@ class Workspace:
             getattr(binding, "semester", "") if binding else "")
         return semester or self.active_semester
 
-    def courses_for(self, semester_id: str | None = None
+    def courses_for(self, semester_id: str | None = None,
+                    include_archived: bool | None = None
                     ) -> list[CourseBinding]:
         wanted = semester_registry.resolve_id(
             self.semesters, semester_id or self.semester_id)
+        show_archived = self.include_archived if include_archived is None \
+            else bool(include_archived)
         return [binding for binding in self.all_courses
-                if self.semester_of(binding) == wanted]
+                if self.semester_of(binding) == wanted
+                and (show_archived or not binding.archived)]
 
     def set_active_semester(self, semester_id: str) -> dict[str, Any]:
         registry = dict(self.semesters)
@@ -340,18 +348,31 @@ class Workspace:
         raw["courses"] = entries
         raw["updated_at"] = now_iso()
         atomic_write_json(courses_path, raw)
-        for collection in (self.all_courses, self.courses):
-            if collection is self.courses and \
-                    self.semester_of(binding) != self.semester_id:
-                continue
-            for index, existing in enumerate(collection):
-                if existing.course_slug == binding.course_slug and \
-                        semester_registry.normalize_id_safe(
-                            existing.semester) == wanted_semester:
-                    collection[index] = binding
-                    break
+        for index, existing in enumerate(self.all_courses):
+            if existing.course_slug == binding.course_slug and \
+                    semester_registry.normalize_id_safe(
+                        existing.semester) == wanted_semester:
+                self.all_courses[index] = binding
+                break
+        else:
+            self.all_courses.append(binding)
+        same_semester = self.semester_of(binding) == self.semester_id
+        visible = same_semester and (self.include_archived or
+                                     not binding.archived)
+        found = None
+        for index, existing in enumerate(self.courses):
+            if existing.course_slug == binding.course_slug and \
+                    semester_registry.normalize_id_safe(
+                        existing.semester) == wanted_semester:
+                found = index
+                break
+        if visible:
+            if found is None:
+                self.courses.append(binding)
             else:
-                collection.append(binding)
+                self.courses[found] = binding
+        elif found is not None:
+            self.courses.pop(found)
 
 
 def resolve_source_root(source: UpstreamSource, workspace_root: Path) -> Path:

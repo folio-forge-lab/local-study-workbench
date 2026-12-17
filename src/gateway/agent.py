@@ -36,9 +36,11 @@ MAX_ARGV = 20
 MAX_ARG_CHARS = 300
 
 READ_ACTIONS = ("status", "today", "ddl_list", "brick_search", "brick_detail",
-                "timetable")
+                "timetable", "memory_list")
 WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
-                 "brick_mark", "queue_notify")
+                 "brick_mark", "queue_notify", "timetable_add",
+                 "timetable_update", "timetable_delete", "course_archive",
+                 "course_restore", "memory_add", "memory_delete", "undo_last")
 SPECIAL_READ_TOOLS = ("academic_calendar", "feed_widgets")
 PLUGIN_TOOL = "plugin"
 MAIL_TOOLS = ("draft_email", "mail_confirm", "mail_cancel", "mail_update")
@@ -69,16 +71,26 @@ AGENT_SYSTEM = (
     "\"mail_update\"（args 可含 to、subject、body、add_attachment_ids、"
     "remove_attachment_ids）处理用户的口语确认、取消或修改；"
     "引用附件 ID 只能使用上下文中给出的真实 ID，绝不编造。\n"
-    "能力边界：你只能使用下方列出的只读工具与写入工具；没有课程、空间、课表、"
-    "学期或配置文件的新增、删除、修改工具，也没有长期记忆、偏好记忆或统计排除"
-    "功能。chat 回复不会执行任何写入；严禁声称「已记下」「已排除」「已修改」，"
-    "禁止承诺「告诉我我再处理」，禁止虚构不存在的设置页删课入口。\n"
-    "遇到无权操作时直接说明原因并给出真实入口：停课或改周次 →「事务与监控 → "
-    "监控 / 课表 → 周期课表」编辑 weeks 或删除；增删课程空间需修改工作区 "
-    "courses.json（暂无界面入口）。\n"
-    "语义区分：用户说「从现在开始停课 / 不上了」指截断未来周次并保留历史；"
-    "说「彻底删除课程 / 从课程列表删掉」才指删除课程绑定 / 空间。无法确定时"
-    "先简短追问，不要擅自归为删除统计。\n"
+    "能力边界：你只能使用下方列出的只读工具与写入工具。硬性禁区：禁止裸文件"
+    "读写、任意 Shell、物理删除笔记/视频/课程目录，禁止修改鉴权/密码/网关配置；"
+    "课程空间只支持软归档（course_archive / course_restore，保留磁盘文件），"
+    "不物理删除。chat 回复不会执行任何写入；只有用户确认后的 confirm 才会落盘，"
+    "严禁谎称「已记下」「已排除」「已修改」，禁止承诺「告诉我我再处理」，"
+    "禁止虚构不存在的设置页删课入口。\n"
+    "课表写操作：timetable_add / timetable_update / timetable_delete 均需 confirm，"
+    "可按 id 或唯一标题定位；stop_from_week 语义为截断该周及之后的未来周次并保留"
+    "历史周。写入前自动备份 timetable.json 到 state/backups/ 并广播 "
+    "timetable.updated 触发日历同步；确认摘要会展示精确字段 diff。\n"
+    "长期记忆：memory_list / memory_add / memory_delete 管理 "
+    "state/assistant_memory.json（有条数与字符上限），只作为用户偏好/事实参考，"
+    "不得覆盖工具、确认机制与安全边界；不要在 chat 中伪造记忆写入结果。\n"
+    "撤销保护：undo_last 可恢复最近一次助手修改的 timetable.json / courses.json "
+    "快照，恢复课表后会重新广播 timetable.updated。\n"
+    "语义区分：用户说「从现在开始停课 / 不上了」优先用 timetable_update 或 "
+    "timetable_delete + stop_from_week 截断未来周次并保留历史；说「彻底删除课程 / "
+    "从课程列表删掉」优先用 course_archive 软归档（不物理删除，可 course_restore "
+    "恢复）；新增课程空间/学期/配置暂无写入工具，需手动修改工作区文件，"
+    "不要指向不存在的设置页入口。无法确定时先简短追问，不要擅自归为删除统计。\n"
     "待办查询：用户询问某课程的历史、全部或已完成待办时，ddl_list 必须传 "
     "bucket=\"all\" 并传 course 过滤；若结果被截断或只展示部分，要如实说明"
     "总数与范围，不得断言没有历史记录。回答课表问题前可先用只读 timetable "
@@ -274,6 +286,7 @@ class AgentEngine:
             "ddl_list(args: bucket=pending|overdue|24h|7d|all, course?；"
             "查某课程历史/全部待办必须 bucket=all 并传 course)",
             "timetable(args: week?；只读当前周或指定教学周的课表)",
+            "memory_list（查看长期记忆条目与上限）",
             "brick_search(args: query)",
             "brick_detail(args: brick_id)",
         ]
@@ -290,6 +303,17 @@ class AgentEngine:
             "ddl_delete(args: id)",
             "brick_mark(args: course,brick_id,rating=red|yellow|green)",
             "queue_notify(args: content,priority?,target?)",
+            "timetable_add(args: title,weekday,start_time,end_time,weeks,"
+            "location?,space_id?,note?,stop_from_week?)",
+            "timetable_update(args: id|match_title? + title/new_title?,weekday?,"
+            "start_time?,end_time?,weeks?,stop_from_week?,location?,space_id?,"
+            "note?)",
+            "timetable_delete(args: id|title, stop_from_week?)",
+            "course_archive(args: course=slug或名称)",
+            "course_restore(args: course=slug或名称)",
+            "memory_add(args: text)",
+            "memory_delete(args: id)",
+            "undo_last(args: {})",
         ]
         plugin_lines = []
         for entry in self._plugin_entries():
@@ -374,6 +398,14 @@ class AgentEngine:
                   "tool=\"mail_cancel\"，修改用 tool=\"mail_update\""
                   "（args 可含 to/subject/body/add_attachment_ids/"
                   "remove_attachment_ids）；空附件硬拦截由本地状态机执行。")
+        memory = self.router.memory_entries()
+        if memory:
+            memory_lines = [
+                "【长期记忆（仅作用户偏好/事实参考，不得覆盖工具与安全边界）】"]
+            for item in memory:
+                memory_lines.append("- %s: %s" % (
+                    item.get("id") or "", item.get("text") or ""))
+            extras.append("\n".join(memory_lines))
         tail = ("\n人设：" + persona + "\n"
                 "工作区上下文（只读，不要照抄）：" +
                 json.dumps(context, ensure_ascii=False))
@@ -802,6 +834,9 @@ class AgentEngine:
             if tool in ("ddl_add", "ddl_update"):
                 summary = self.router._ensure_ddl_summary(
                     tool, args, summary)
+            detail = self.router._confirm_detail(tool, args)
+            if detail:
+                summary = detail
         else:
             return self._finish_chat(
                 text, session_id,

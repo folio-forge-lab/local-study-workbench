@@ -52,6 +52,15 @@ class CourseBindingTests(unittest.TestCase):
         })
         self.assertEqual(len(calculus.enabled_sources()), 2)
         self.assertEqual(calculus.textbook["page_offset"], 12)
+        self.assertFalse(calculus.archived)
+        self.assertIn("archived", calculus.to_dict())
+        archived = CourseBinding.from_dict({
+            "course_slug": "demo", "archived": True,
+            "sources": [{"source_id": "s1", "kind": "lecture",
+                         "layout": "flat_dir", "root": "x"}],
+        })
+        self.assertTrue(archived.archived)
+        self.assertTrue(archived.to_dict()["archived"])
 
     def test_binding_rejects_unknown_layout(self) -> None:
         binding = CourseBinding.from_dict({

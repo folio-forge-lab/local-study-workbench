@@ -780,7 +780,13 @@ class WebHandler(BaseHTTPRequestHandler):
             workspace = self._workspace(semester)
             if path == "/api/spaces":
                 slug = (query.get("space") or query.get("course") or [""])[0]
-                self._json(data.spaces_view(workspace, self._registry(), slug))
+                include_archived = str(
+                    (query.get("include_archived") or [""])[0]
+                ).strip().lower() in ("1", "true", "yes")
+                read_ws = Workspace.open(
+                    self.server.data_dir, semester=semester,
+                    include_archived=True) if include_archived else workspace
+                self._json(data.spaces_view(read_ws, self._registry(), slug))
             elif path == "/api/materials":
                 course = (query.get("course") or [""])[0]
                 self._json(data.materials_view(workspace, course))
@@ -793,7 +799,13 @@ class WebHandler(BaseHTTPRequestHandler):
                     (query.get("source") or [""])[0])
                 self._serve_file(resolved["path"], resolved["suffix"])
             elif path == "/api/overview":
-                self._json(data.overview(workspace, self._registry()))
+                include_archived = str(
+                    (query.get("include_archived") or [""])[0]
+                ).strip().lower() in ("1", "true", "yes")
+                read_ws = Workspace.open(
+                    self.server.data_dir, semester=semester,
+                    include_archived=True) if include_archived else workspace
+                self._json(data.overview(read_ws, self._registry()))
             elif path == "/api/today":
                 self._json({
                     "ok": True,
