@@ -29,10 +29,12 @@ from src.common.llm import (  # noqa: E402
     save_llm_config,
     test_llm as probe_llm,
 )
+from src.common import timetable as tt  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.gateway.agent import AgentSessionStore  # noqa: E402
 from src.gateway.router import CommandRouter  # noqa: E402
 from src.gateway.server import create_server  # noqa: E402
+from src.planner.ddl import add_ddl, complete_ddl  # noqa: E402
 from src.plugins import PluginRegistry  # noqa: E402
 from src.web import data as web_data  # noqa: E402
 from src.web.server import create_web_server  # noqa: E402
@@ -324,6 +326,112 @@ class AgentRoutingTests(unittest.TestCase):
         queue = load_json(self.wb / "notify_queue.json")
         self.assertTrue(any("自动执行通知" in str(item.get("content"))
                             for item in queue.get("items") or []))
+
+    def test_prompt_capability_boundaries(self):
+        router, llm = self._router([
+            {"mode": "chat", "reply": "好的"}])
+        router.handle({"text": "从现在开始某门课就没有了", "session": "s1"})
+        system = llm.calls[-1]["system"]
+        for phrase in (
+                "没有课程、空间、课表、学期或配置文件的新增、删除、修改工具",
+                "没有长期记忆、偏好记忆或统计排除功能",
+                "严禁声称「已记下」「已排除」「已修改」",
+                "禁止承诺「告诉我我再处理」",
+                "设置页删课入口",
+                "停课或改周次 →「事务与监控 → 监控 / 课表 → 周期课表」",
+                "增删课程空间需修改工作区 courses.json（暂无界面入口）",
+                "「从现在开始停课 / 不上了」指截断未来周次并保留历史",
+                "「彻底删除课程 / 从课程列表删掉」才指删除课程绑定 / 空间",
+                "ddl_list 必须传 bucket=\"all\" 并传 course 过滤",
+                "timetable(args: week?；只读当前周或指定教学周的课表)"):
+            self.assertIn(phrase, system, phrase)
+
+    def test_ddl_list_course_filter_and_truncation(self):
+        router, _llm = self._router([])
+        for index in range(17):
+            add_ddl(self.wb / "ddls.json", course="示例课程",
+                    title=f"示例待办 {index + 1:02d}",
+                    due=f"2026-12-{10 + index % 10:02d} 23:59",
+                    semester="2026-fall")
+        items = load_json(self.wb / "ddls.json")
+        done_ids = [item["id"] for item in items
+                    if item.get("course") == "示例课程"][:2]
+        for ddl_id in done_ids:
+            complete_ddl(self.wb / "ddls.json", ddl_id, by="manual")
+        ok, message, result, error = router._execute(
+            "ddl_list", {"bucket": "all", "course": "示例课程"})
+        self.assertTrue(ok, error)
+        self.assertEqual(result["course"], "示例课程")
+        self.assertEqual(result["total"], 17)
+        self.assertEqual(result["shown"], 15)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["items"]), 17)
+        self.assertTrue(any(item["status"] == "completed"
+                            for item in result["items"]))
+        self.assertIn("共 17 条", message)
+        self.assertIn("仅展示前 15 条", message)
+        self.assertIn("课程=示例课程", message)
+        router2, llm2 = self._router([
+            {"mode": "tool", "tool": "ddl_list",
+             "args": {"bucket": "all", "course": "示例课程"}},
+            {"mode": "chat", "reply": "已查到该课程历史待办。"}])
+        response = router2.handle({"text": "这门课还有哪些历史待办",
+                                   "session": "s1"})
+        self.assertEqual(response["result"]["tool"], "ddl_list")
+        summary_input = llm2.calls[-1]["messages"][-1]["content"]
+        self.assertIn('"total": 17', summary_input)
+        self.assertIn('"truncated": true', summary_input)
+        self.assertIn("示例待办 01", summary_input)
+
+    def test_timetable_read_tool_current_and_history(self):
+        save_json(self.wb / "semesters.json", {
+            "schema_version": "1.0",
+            "active": "2026-fall",
+            "semesters": [{
+                "id": "2026-fall", "display_name": "示例学期",
+                "start_date": "2026-09-07", "aliases": [],
+                "status": "active",
+            }],
+        })
+        tt.upsert_entry(self.wb, "2026-fall", {
+            "title": "示例课程甲", "weekday": 5,
+            "start_time": "18:40", "end_time": "20:30",
+            "location": "示例楼 101", "weeks": [11, 12, 13, 14]})
+        tt.upsert_entry(self.wb, "2026-fall", {
+            "title": "示例课程乙", "weekday": 2,
+            "start_time": "08:00", "end_time": "09:50",
+            "location": "", "weeks": [11, 12, 13, 14, 15, 16]})
+        clock = datetime(2026, 12, 17, 12, 0)
+        llm = FakeLLM([
+            {"mode": "tool", "tool": "timetable", "args": {"week": 12}},
+            {"mode": "chat", "reply": "第 12 周有两门课。"},
+        ])
+        router = CommandRouter(Workspace.open(self.wb), llm=llm,
+                               now_provider=lambda: clock)
+        ok, message, result, _error = router._execute("timetable", {})
+        self.assertTrue(ok)
+        self.assertEqual(result["week"], 15)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([row["title"] for row in result["entries"]],
+                         ["示例课程乙"])
+        self.assertTrue(any("示例课程甲" in row
+                            and "第 11-14 周" in row
+                            for row in result["all_entries"]))
+        self.assertIn("第 15 教学周课表：1 门固定课程", message)
+        self.assertNotIn("示例课程甲", message)
+        ok, message, result, _error = router._execute(
+            "timetable", {"week": 12})
+        self.assertTrue(ok)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual({row["title"] for row in result["entries"]},
+                         {"示例课程甲", "示例课程乙"})
+        self.assertIn("第 12 教学周课表：2 门固定课程", message)
+        response = router.handle(
+            {"text": "第12周课表里还有什么课", "session": "tt"})
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["result"]["tool"], "timetable")
+        summary_input = llm.calls[-1]["messages"][-1]["content"]
+        self.assertIn("示例课程甲", summary_input)
 
     def test_reset_clears_context(self):
         router, llm = self._router([

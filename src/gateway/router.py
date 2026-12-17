@@ -22,6 +22,7 @@ from ..bricks import (
 from ..bricks.library import BricksError
 from ..bricks.mastery import normalize_rating
 from ..common import semesters as semester_registry
+from ..common import timetable as timetable_mod
 from ..common.atomic import atomic_write_json
 from ..common.llm import load_llm_config
 from ..common.locking import FileLock
@@ -56,8 +57,9 @@ CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了", "不�
 STRICT_CANCEL_WORDS = {"取消", "放弃", "cancel"}
 WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify", "plugin_command"}
-READ_ACTIONS = {"status", "today", "brick_search", "brick_detail",
-                "ddl_list", "mock_paper", "mock_hint", "help"}
+READ_ACTIONS = {"status", "today", "timetable", "brick_search",
+                "brick_detail", "ddl_list", "mock_paper", "mock_hint",
+                "help"}
 ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
 STUDY_ACTIONS = {"brick_search", "brick_detail", "brick_mark",
                  "mock_paper", "mock_hint"}
@@ -519,6 +521,8 @@ class CommandRouter:
                 return self._status()
             if action == "today":
                 return self._today()
+            if action == "timetable":
+                return self._timetable(args)
             if action in STUDY_ACTIONS and not self.study_enabled:
                 return False, PLUGIN_DISABLED_MESSAGE, {
                     "code": "plugin_disabled"}, {
@@ -931,14 +935,108 @@ class CommandRouter:
     def _ddl_list(self, args: dict[str, Any]
                   ) -> tuple[bool, str, dict[str, Any], None]:
         bucket = str(args.get("bucket") or "pending").lower()
+        course = str(args.get("course") or "").strip()
         items = list_ddls(self.workspace.root / "ddls.json", bucket=bucket,
                           now=self.now_provider())
-        lines = [f"DDL（{bucket}）：{len(items)} 条"]
-        for item in items[:15]:
+        if course:
+            needles = {course.casefold()}
+            try:
+                binding = self.workspace.binding_any(course)
+            except Exception:  # noqa: BLE001 - 课程别名解析失败不影响过滤
+                binding = None
+            if binding is not None:
+                for alias in (binding.course_slug, binding.display_name):
+                    text = str(alias or "").strip()
+                    if text:
+                        needles.add(text.casefold())
+
+            def matches(item: dict[str, Any]) -> bool:
+                value = str(item.get("course") or "").strip().casefold()
+                return bool(value) and any(
+                    value == needle or needle in value or value in needle
+                    for needle in needles)
+
+            items = [item for item in items if matches(item)]
+        total = len(items)
+        shown = items[:15]
+        suffix = f" · 课程={course}" if course else ""
+        lines = [f"DDL（{bucket}{suffix}）：共 {total} 条"]
+        for item in shown:
             lines.append(f"- #{item['id']} [{item['status']}] "
                          f"{item['title']} · "
                          f"{CommandRouter._ddl_window_phrase(item) or item['due']}")
-        return True, "\n".join(lines), {"bucket": bucket, "items": items}, None
+        if total > len(shown):
+            lines.append(
+                f"（仅展示前 {len(shown)} 条，共 {total} 条；"
+                "可加 course 过滤或使用 /ddl list all 查看全部）")
+        return True, "\n".join(lines), {
+            "bucket": bucket, "course": course, "total": total,
+            "shown": len(shown), "truncated": total > len(shown),
+            "items": items}, None
+
+    def _timetable(self, args: dict[str, Any]
+                   ) -> tuple[bool, str, dict[str, Any], None]:
+        workspace = self.workspace
+        semester_id = workspace.semester_id
+        raw_week = args.get("week")
+        if raw_week in (None, ""):
+            try:
+                week = workspace.teaching_week(semester_id)
+            except Exception:  # noqa: BLE001 - 无开学日期时返回全部
+                week = None
+        else:
+            try:
+                week = int(raw_week)
+            except (TypeError, ValueError):
+                return False, "week 必须是正整数教学周。", {
+                    "code": "bad_argv"}, None
+            if not 1 <= week <= timetable_mod.MAX_WEEK:
+                return False, ("教学周需在 1-%d 之间。"
+                               % timetable_mod.MAX_WEEK), {
+                    "code": "bad_argv"}, None
+        payload = timetable_mod.view_payload(
+            workspace.root, semester_id,
+            workspace.semester_start_date(semester_id),
+            now=self.now_provider())
+        entries = payload.get("entries") or []
+        rows = [{
+            "title": entry.get("title") or "",
+            "weekday": entry.get("weekday"),
+            "weekday_label": entry.get("weekday_label") or "",
+            "start_time": entry.get("start_time") or "",
+            "end_time": entry.get("end_time") or "",
+            "location": entry.get("location") or "",
+            "space_id": entry.get("space_id") or "",
+            "weeks": list(entry.get("weeks") or []),
+            "weeks_text": entry.get("weeks_text") or "",
+        } for entry in entries]
+        if week is None:
+            current_rows = rows
+            header = (f"课表（{semester_id or '当前学期'}）：共 {len(rows)} 门固定课程"
+                      "（未配置开学日期，无法换算教学周）")
+        else:
+            current_rows = [row for row in rows
+                            if int(week) in row["weeks"]]
+            header = f"第 {week} 教学周课表：{len(current_rows)} 门固定课程"
+        lines = [header]
+        for row in current_rows[:30]:
+            place = f" @{row['location']}" if row["location"] else ""
+            lines.append(f"- {row['weekday_label']} {row['start_time']}-"
+                         f"{row['end_time']} {row['title']}{place} "
+                         f"（第 {row['weeks_text']} 周）")
+        if week is not None and not current_rows:
+            lines.append("- 本周无固定课程")
+        all_entries = []
+        for row in rows:
+            place = f" @{row['location']}" if row["location"] else ""
+            all_entries.append(
+                f"{row['weekday_label']} {row['start_time']}-"
+                f"{row['end_time']} {row['title']}{place}"
+                f"（第 {row['weeks_text']} 周）")
+        return True, "\n".join(lines), {
+            "semester": semester_id, "week": week,
+            "total": len(current_rows), "entries": current_rows,
+            "all_entries": all_entries}, None
 
     @staticmethod
     def _ddl_window_phrase(item: dict[str, Any]) -> str:

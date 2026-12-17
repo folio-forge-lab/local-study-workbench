@@ -35,7 +35,8 @@ MAX_TOOL_RESULT_CHARS = 3600
 MAX_ARGV = 20
 MAX_ARG_CHARS = 300
 
-READ_ACTIONS = ("status", "today", "ddl_list", "brick_search", "brick_detail")
+READ_ACTIONS = ("status", "today", "ddl_list", "brick_search", "brick_detail",
+                "timetable")
 WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify")
 SPECIAL_READ_TOOLS = ("academic_calendar", "feed_widgets")
@@ -68,6 +69,20 @@ AGENT_SYSTEM = (
     "\"mail_update\"（args 可含 to、subject、body、add_attachment_ids、"
     "remove_attachment_ids）处理用户的口语确认、取消或修改；"
     "引用附件 ID 只能使用上下文中给出的真实 ID，绝不编造。\n"
+    "能力边界：你只能使用下方列出的只读工具与写入工具；没有课程、空间、课表、"
+    "学期或配置文件的新增、删除、修改工具，也没有长期记忆、偏好记忆或统计排除"
+    "功能。chat 回复不会执行任何写入；严禁声称「已记下」「已排除」「已修改」，"
+    "禁止承诺「告诉我我再处理」，禁止虚构不存在的设置页删课入口。\n"
+    "遇到无权操作时直接说明原因并给出真实入口：停课或改周次 →「事务与监控 → "
+    "监控 / 课表 → 周期课表」编辑 weeks 或删除；增删课程空间需修改工作区 "
+    "courses.json（暂无界面入口）。\n"
+    "语义区分：用户说「从现在开始停课 / 不上了」指截断未来周次并保留历史；"
+    "说「彻底删除课程 / 从课程列表删掉」才指删除课程绑定 / 空间。无法确定时"
+    "先简短追问，不要擅自归为删除统计。\n"
+    "待办查询：用户询问某课程的历史、全部或已完成待办时，ddl_list 必须传 "
+    "bucket=\"all\" 并传 course 过滤；若结果被截断或只展示部分，要如实说明"
+    "总数与范围，不得断言没有历史记录。回答课表问题前可先用只读 timetable "
+    "工具核实当前周或指定周的课表实况。\n"
     "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
 )
 
@@ -256,7 +271,9 @@ class AgentEngine:
     def _tool_catalog(self) -> tuple[str, str, str]:
         read_tools = [
             "status", "today",
-            "ddl_list(args: bucket=pending|overdue|24h|7d|all)",
+            "ddl_list(args: bucket=pending|overdue|24h|7d|all, course?；"
+            "查某课程历史/全部待办必须 bucket=all 并传 course)",
+            "timetable(args: week?；只读当前周或指定教学周的课表)",
             "brick_search(args: query)",
             "brick_detail(args: brick_id)",
         ]
@@ -720,12 +737,32 @@ class AgentEngine:
 
     def _summarize(self, text: str, tool: str, ok: bool,
                    message: str, result: dict[str, Any]) -> str:
+        result_payload: dict[str, Any] = result
+        if tool == "ddl_list" and isinstance(result, dict):
+            compact_items = []
+            for item in result.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                compact_items.append({
+                    key: item[key] for key in (
+                        "id", "course", "title", "start_at", "due", "status",
+                        "repeat", "place")
+                    if item.get(key) not in (None, "")
+                })
+            result_payload = {
+                "bucket": result.get("bucket"),
+                "course": result.get("course"),
+                "total": result.get("total", len(compact_items)),
+                "shown": result.get("shown", len(compact_items)),
+                "truncated": bool(result.get("truncated")),
+                "items": compact_items,
+            }
         payload = {
             "用户原话": text,
             "工具": tool,
             "ok": ok,
             "message": message[:1200],
-            "result": result,
+            "result": result_payload,
         }
         raw_result = json.dumps(payload, ensure_ascii=False)
         if len(raw_result) > MAX_TOOL_RESULT_CHARS:

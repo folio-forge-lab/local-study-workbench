@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -255,6 +256,61 @@ class CalendarSyncTests(unittest.TestCase):
                     break
             time.sleep(0.05)
         self.assertIn("事件驱动新增待办", text)
+
+    def test_timetable_updated_event_and_web_api_trigger_sync(self) -> None:
+        os.environ[plugin.EVENT_DEBOUNCE_ENV] = "0.02"
+        self.addCleanup(os.environ.pop, plugin.EVENT_DEBOUNCE_ENV, None)
+        self.assertIn("timetable.updated", plugin.SYNC_EVENTS)
+        self._prepare_semester_timetable()
+        state_dir = self.wb / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        save_json(state_dir / "plugins.json", {
+            "schema_version": "1.0",
+            "plugins": {"calendar_sync": {"enabled": True,
+                                           "source": "user"}},
+        })
+        server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://{LOOPBACK}:{server.server_address[1]}"
+
+        def post(path: str, payload: dict) -> dict:
+            request = urllib.request.Request(
+                base + path, data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        target = Path(plugin.ics_path(self.wb))
+        if target.exists():
+            target.unlink()
+        saved = post("/api/timetable/save", {"entry": {
+            "title": "示例课表课程", "weekday": 4,
+            "start_time": "10:10", "end_time": "12:00",
+            "location": "示例楼 202", "weeks": [11, 12, 13, 14]}})
+        self.assertTrue(saved["ok"])
+        entry_id = saved["entry"]["id"]
+        deadline = time.time() + 5.0
+        text = ""
+        while time.time() < deadline:
+            if target.is_file():
+                text = target.read_text(encoding="utf-8")
+                if "示例课表课程" in text:
+                    break
+            time.sleep(0.05)
+        self.assertIn("示例课表课程", text)
+        self.assertIn("COUNT=4", text)
+        deleted = post("/api/timetable/delete", {"id": entry_id})
+        self.assertTrue(deleted["deleted"])
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            text = target.read_text(encoding="utf-8") if target.is_file() else ""
+            if "示例课表课程" not in text:
+                break
+            time.sleep(0.05)
+        self.assertNotIn("示例课表课程", text)
 
     def test_registry_event_broadcast_and_settings_surface(self) -> None:
         os.environ[plugin.EVENT_DEBOUNCE_ENV] = "0.02"

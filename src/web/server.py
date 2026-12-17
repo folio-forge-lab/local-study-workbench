@@ -1298,6 +1298,12 @@ class WebHandler(BaseHTTPRequestHandler):
                     workspace.root, workspace.semester_id,
                     workspace.semester_start_date(workspace.semester_id))
                 view["entry"] = entry
+                try:
+                    registry.notify_event("timetable.updated", {
+                        "action": "save", "id": entry.get("id"),
+                        "title": entry.get("title")})
+                except Exception:  # noqa: BLE001 - 通知失败不影响课表写入
+                    pass
                 self._json(view)
                 return
             if path == "/api/timetable/delete":
@@ -1307,6 +1313,13 @@ class WebHandler(BaseHTTPRequestHandler):
                     workspace.root, workspace.semester_id,
                     workspace.semester_start_date(workspace.semester_id))
                 view["deleted"] = deleted
+                if deleted:
+                    try:
+                        registry.notify_event("timetable.updated", {
+                            "action": "delete",
+                            "id": str(payload.get("id") or "")})
+                    except Exception:  # noqa: BLE001 - 通知失败不影响课表写入
+                        pass
                 self._json(view)
                 return
             if path == "/api/timetable/import":

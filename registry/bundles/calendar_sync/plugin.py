@@ -9,9 +9,9 @@
    只读订阅源，局域网 / 组网设备可用，无需任何外部云服务；
 3. **单次 .ics 下载**：``/api/plugins/calendar_sync/calendar.ics``。
 
-事件驱动：宿主在 DDL 新增 / 修改 / 完成 / 删除后广播
-``ddl.added`` 等事件；插件带防抖地重建本地 ``.ics``，并在已启用 Gist
-目标时自动推送。凭证只写入 ``<工作区>/plugin_data/calendar_sync/``
+事件驱动：宿主在 DDL 新增 / 修改 / 完成 / 删除或周期课表保存 / 删除后广播
+``ddl.added`` / ``timetable.updated`` 等事件；插件带防抖地重建本地 ``.ics``，
+并在已启用 Gist 目标时自动推送。凭证只写入 ``<工作区>/plugin_data/calendar_sync/``
 或环境变量，绝不进入公开仓库。
 """
 from __future__ import annotations
@@ -56,6 +56,8 @@ GIST_ID_RE = re.compile(r"^[A-Za-z0-9]{6,64}$")
 FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\.ics$")
 TZID_RE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}$")
 DDL_EVENTS = {"ddl.added", "ddl.updated", "ddl.completed", "ddl.deleted"}
+TIMETABLE_EVENTS = {"timetable.updated"}
+SYNC_EVENTS = DDL_EVENTS | TIMETABLE_EVENTS
 
 Poster = Callable[[str, dict, dict, int], tuple[int, str]]
 
@@ -1074,7 +1076,7 @@ def schedule_sync(root: str | Path, *, reason: str = "event",
 
 def on_host_event(context: dict, event: str,
                   payload: dict[str, Any] | None = None) -> None:
-    if str(event or "") not in DDL_EVENTS:
+    if str(event or "") not in SYNC_EVENTS:
         return
     root = str(context.get("workspace_root") or "").strip()
     if not root:

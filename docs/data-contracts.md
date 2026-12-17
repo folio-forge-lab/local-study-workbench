@@ -1930,7 +1930,7 @@ on_load(ctx)            # 模块首次导入（进程内一次）
 on_enable(ctx)          # 启用时（服务启动或热切换）
 on_disable(ctx)         # 停用；禁止清删任何数据
 
-on_host_event(ctx, event, payload)       # 宿主事件广播（DDL 增删改完成）
+on_host_event(ctx, event, payload)       # 宿主事件广播（DDL 增删改 / 课表变更）
 extend_spaces(workspace, rows) -> rows   # 向 /api/spaces 追加学习产物
 overview_extension(workspace) -> dict    # 向 /api/overview 追加统计字段
 ```
@@ -1950,7 +1950,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 `gateway(workspace, argv) -> {ok, message, result}`。
 
 `on_host_event` 的 `event` 目前包括 `ddl.added` / `ddl.updated` /
-`ddl.completed` / `ddl.deleted`；监听方应自行防抖，异常不得影响写入请求。
+`ddl.completed` / `ddl.deleted` / `timetable.updated`（周期课表保存 / 删除后由
+`/api/timetable/save`、`/api/timetable/delete` 广播）；监听方应自行防抖，异常不得影响写入请求。
 
 ### 7.3 笔记栏目与置顶（study_pack）
 
@@ -2333,6 +2334,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-17 | 1.32 | AI 助手能力边界与课表同步：`AGENT_SYSTEM` 明确无课程/空间/课表/学期/配置写工具、无长期记忆与统计排除功能，禁止声称「已记下 / 已排除 / 告诉我我再处理」或虚构设置页删课入口，并区分「停课截断未来周次」与「彻底删除课程」；`ddl_list` 支持可选 `course` 过滤并标注总数与「仅展示前 15 条」截断提示，`_summarize` 精简 `ddl_list` 字段；新增只读 `timetable` 工具（`week` 可选，基于 `timetable.view_payload` 精简返回当前周/指定周课表与全学期清单）；`/api/timetable/save`、`/api/timetable/delete` 成功后广播宿主事件 `timetable.updated`，`calendar_sync.on_host_event` 监听并自动重建 `.ics` / 推送 Gist；`calendar_sync` 1.2.4 |
 | 2026-12-17 | 1.31 | 周日历全天行与时间轴动态布局：周视图顶部「全天 / 截止」行不再渲染已完成待办（保留下方小时时间轴中的已完成块与移动端日程、月视图原样），该行取消固定 `min-height` 按未完成项紧凑收缩、整周为空时不渲染该行；周视图改为外层 flex 列（表头 `sticky`、全天行随内容伸缩、时间轴主体 `flex:1; min-height:0; overflow-y:auto` 单滚动容器），桌面端按视口剩余空间动态设定周容器高度并在 0 / 1 / 多条全天项时重算小时像素高度，列宽与表头/时间轴共用同一滚动宽度保持对齐；`calendar_sync` 1.2.3（含 1.2.2 待办地点透出叠加） |
 | 2026-12-17 | 1.30 | 日历视图待办地点透出：`GET /api/plugins/calendar_sync/grid` 的待办行补齐 `place`（并同步 `location` 别名，空值 / null / 空白字符串归一为空串）；周日历待办时段块显示 `时间 · 地点`（无地点不追加分隔符），沿用 `.cal-ddl-block-meta` 单行省略并在 `title` 悬停提示完整信息，移动端日程与月视图详情同步显示地点；点击浮层副标题为 `空间 · 地点 · 起止`（无地点保持原样）；`calendar_sync`（随 1.2.3 一并发布） |
 | 2026-12-16 | 1.29 | 网页 AI 助手乐观更新：发送时立即渲染用户气泡（含已选附件缩略图/文件名预览）、清空输入框与附件区，并在下方插入「正在思考主人的问题喵......」呼吸动画占位气泡；发送按钮在请求期间锁定防重复提交但不阻塞页面其他操作；成功后按服务端历史与 `MailDraftCard` / 确认组件覆盖且不产生重复气泡，失败或超时替换为错误提示并解锁；应用壳缓存升级 `folioforge-shell-v13` |
