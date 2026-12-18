@@ -260,7 +260,8 @@ def import_questions(*, data_dir: str | Path | None = None, course: str,
     skipped: list[str] = []
 
     for parsed_item, file_name in parsed:
-        hints = (list(parsed_item.hints)[:3] + ["", "", ""])[:3]
+        raw_hints = list(parsed_item.hints)[:3]
+        hints = (raw_hints + ["", "", ""])[:3] if raw_hints else []
         title = parsed_item.title.strip()
         if not title:
             first_line = parsed_item.stem_md.strip().splitlines()

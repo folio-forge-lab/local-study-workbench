@@ -311,6 +311,34 @@ class ImportHookTests(unittest.TestCase):
         self.assertEqual(len(bank["questions"]), 1)
         self.assertEqual(bank["questions"][0]["title"], "演示题改名")
 
+    def test_question_hints_drop_none_placeholders(self) -> None:
+        wb = self.tmp / "wb-hints"
+        wb.mkdir()
+        registry = PluginRegistry(wb)
+        registry.toggle("study_pack")
+        workspace = Workspace.open(wb)
+        questions = [
+            {"question_id": "q-empty", "title": "全占位", "stem_md": "题干",
+             "hints": ["None", "none", " ", None]},
+            {"question_id": "q-fields", "title": "hint 字段全空",
+             "stem_md": "题干", "hint1": None, "hint2": "none",
+             "hint3": "  "},
+            {"question_id": "q-mixed", "title": "混合", "stem_md": "题干",
+             "hints": [None, "先画图", "none", ""]},
+            {"question_id": "q-normal", "title": "正常", "stem_md": "题干",
+             "hints": ["第一层", "第二层", "第三层"]},
+        ]
+        result = import_bundle(workspace, self._bundle(questions=questions))
+        self.assertTrue(result["ok"])
+        bank = load_json(wb / "courses" / "hook-space" / "bank"
+                         / "question_bank.json")
+        by_id = {item["question_id"]: item for item in bank["questions"]}
+        self.assertEqual(by_id["q-empty"]["hints"], [])
+        self.assertEqual(by_id["q-fields"]["hints"], [])
+        self.assertEqual(by_id["q-mixed"]["hints"], ["先画图", "", ""])
+        self.assertEqual(by_id["q-normal"]["hints"],
+                         ["第一层", "第二层", "第三层"])
+
     def test_disabled_plugin_falls_back_to_legacy_archive(self) -> None:
         wb = self.tmp / "wb-disabled"
         wb.mkdir()

@@ -1167,7 +1167,7 @@ class QuestionItem:
             raise ContractError("question_id 不能为空。")
         if not self.stem_md.strip():
             raise ContractError(f"题目 {self.question_id} 的题干为空。")
-        if len(self.hints) != 3:
+        if self.hints and len(self.hints) != 3:
             raise ContractError(f"题目 {self.question_id} 必须恰好包含 3 级渐进 hints。")
         if not 1 <= self.difficulty <= 5:
             raise ContractError(

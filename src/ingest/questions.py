@@ -81,11 +81,19 @@ def _tags(value) -> list[str]:
 
 
 def _hints3(value) -> list[str]:
-    if isinstance(value, (list, tuple)):
-        hints = [str(item) for item in value][:3]
-    else:
-        hints = []
-    return (hints + ["", "", ""])[:3]
+    if not isinstance(value, (list, tuple)):
+        return []
+    hints: list[str] = []
+    for item in value:
+        if item is None:
+            continue
+        text = str(item).strip()
+        if not text or text.casefold() == "none":
+            continue
+        hints.append(text)
+        if len(hints) == 3:
+            break
+    return hints
 
 
 def _split_blocks(text: str) -> list[tuple[str | None, list[str]]]:
@@ -218,9 +226,10 @@ def parse_json_questions(text: str, source_name: str = "") -> list[ParsedQuestio
         answer = item.get("answer_md") or item.get("answer") or item.get("solution") or ""
         hints_raw = item.get("hints")
         if isinstance(hints_raw, list):
-            hints = _hints3(hints_raw)
+            raw_hints = hints_raw
         else:
-            hints = _hints3([item.get("hint1"), item.get("hint2"), item.get("hint3")])
+            raw_hints = [item.get("hint1"), item.get("hint2"), item.get("hint3")]
+        hints = _hints3(raw_hints)
         questions.append(ParsedQuestion(
             title=str(item.get("title") or "").strip(),
             chapter=str(item.get("chapter") or "").strip(),

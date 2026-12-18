@@ -29,7 +29,8 @@ from src.contracts import (  # noqa: E402
     load_mastery,
     load_question_bank,
 )
-from src.ingest import IngestError, import_questions, init_course  # noqa: E402
+from src.ingest import (  # noqa: E402
+    IngestError, import_questions, init_course, parse_json_questions)
 from src.ingest.fts import search  # noqa: E402
 
 
@@ -436,6 +437,62 @@ class QuestionImportTests(unittest.TestCase):
         with self.assertRaises(WorkspaceError):
             import_questions(data_dir=self.data_dir, course="no-such-course",
                              inputs=[source])
+
+    def test_import_json_empty_hints_store_empty_list(self) -> None:
+        json_source = self.temp / "empty_hints.json"
+        payload = {"questions": [
+            {"question_id": "empty-1", "title": "全空占位",
+             "stem_md": "题干", "hints": ["None", " none ", "", None]},
+            {"question_id": "empty-2", "title": "hint 字段全空",
+             "stem_md": "题干", "hint1": None, "hint2": "  ", "hint3": "None"},
+            {"question_id": "mixed-1", "title": "混合",
+             "stem_md": "题干", "hints": [None, "先画图", "none", ""]},
+        ]}
+        json_source.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        result = import_questions(
+            data_dir=self.data_dir, course="calculus-1", inputs=[json_source])
+        self.assertEqual(result["imported"], 3)
+        raw = json.loads(self.bank_path.read_text(encoding="utf-8"))
+        by_id = {item["question_id"]: item for item in raw["questions"]}
+        self.assertEqual(by_id["empty-1"]["hints"], [])
+        self.assertEqual(by_id["empty-2"]["hints"], [])
+        self.assertEqual(by_id["mixed-1"]["hints"], ["先画图", "", ""])
+
+
+class QuestionHintCleaningTests(unittest.TestCase):
+    def test_all_empty_hints_return_empty_list(self) -> None:
+        payload = {"questions": [
+            {"title": "全占位", "stem_md": "题干",
+             "hints": ["None", " none ", "", None]},
+            {"title": "无 hints 字段", "stem_md": "题干"},
+            {"title": "hint1..3 全空", "stem_md": "题干",
+             "hint1": None, "hint2": "  ", "hint3": "None"},
+        ]}
+        parsed = parse_json_questions(json.dumps(payload, ensure_ascii=False))
+        self.assertEqual([item.hints for item in parsed], [[], [], []])
+
+    def test_mixed_none_keeps_real_hints(self) -> None:
+        payload = {"questions": [
+            {"title": "混合", "stem_md": "题干",
+             "hints": [None, "第一步", "none", " ", "第二步"]},
+            {"title": "hint 字段混合", "stem_md": "题干",
+             "hint1": "None", "hint2": "真实提示", "hint3": ""},
+        ]}
+        parsed = parse_json_questions(json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(parsed[0].hints, ["第一步", "第二步"])
+        self.assertEqual(parsed[1].hints, ["真实提示"])
+
+    def test_normal_three_hints_preserved(self) -> None:
+        payload = {"questions": [
+            {"title": "正常", "stem_md": "题干",
+             "hints": ["第一层", "第二层", "第三层"]},
+            {"title": "正常 hint 字段", "stem_md": "题干",
+             "hint1": "一", "hint2": "二", "hint3": "三"},
+        ]}
+        parsed = parse_json_questions(json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(parsed[0].hints, ["第一层", "第二层", "第三层"])
+        self.assertEqual(parsed[1].hints, ["一", "二", "三"])
 
 
 class CliTests(unittest.TestCase):

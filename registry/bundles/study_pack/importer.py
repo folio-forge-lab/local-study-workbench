@@ -115,13 +115,30 @@ def _str_list(value: Any) -> list[str]:
     return out
 
 
+def _clean_hints(values: Any) -> list[str]:
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[str] = []
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text.casefold() == "none":
+            continue
+        out.append(text)
+        if len(out) == 3:
+            break
+    return out
+
+
 def _coerce_question(item: Mapping[str, Any], stamp: str) -> QuestionItem:
     hints_raw = item.get("hints")
     if isinstance(hints_raw, (list, tuple)):
-        hints = [str(value) for value in hints_raw][:3]
+        raw_hints = hints_raw
     else:
-        hints = [str(item.get(f"hint{index}") or "") for index in (1, 2, 3)]
-    hints = (hints + ["", "", ""])[:3]
+        raw_hints = [item.get(f"hint{index}") for index in (1, 2, 3)]
+    cleaned = _clean_hints(raw_hints)
+    hints = (cleaned + ["", "", ""])[:3] if cleaned else []
     try:
         difficulty = int(item.get("difficulty") or 1)
     except (TypeError, ValueError):
