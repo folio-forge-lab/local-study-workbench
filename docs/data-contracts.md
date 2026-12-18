@@ -272,7 +272,8 @@
 `independent` 仅保留轻量考前卡片（倒计时 + 可编辑清单 + 资料直达）。
 机试模式复用 `knowledge_map/kp_sources.json` 中 `by_kp_id[*]` 下
 （条目 `source == "oj"`）的 OJ 旁挂题目列表与三级提示 / `algorithm_bucket`，
-不复制原始资料。
+并优先合并同目录下可选的 `knowledge_map/oj_pool.json` 完整 OJ 题池导出
+（按 `problem_id` 去重；文件缺失时平滑回退到旁挂列表），不复制原始资料。
 
 上游源字段：
 
@@ -605,6 +606,59 @@
   `textbook` / `lecture` / `recitation` 引用；
 - `coverage_summary` 是派生统计：`total_kps` 与各来源覆盖数。
 
+#### 3.6.1 `knowledge_map/oj_pool.json`（可选：完整 OJ 题池导出）
+
+Study Pack 1.1.3 起，机试看板 / OJ 模考可合并读取同目录下可选的完整题池
+导出（例如由外部私有桥接从原始 OJ 缓存导出）；文件不存在或损坏时忽略，
+自动回退到 `kp_sources.json` 的 OJ 旁挂题目列表。写入方只导出原始 OJ 数据，
+不写入公开仓库、不修改 `review_state.json`：
+
+```json
+{
+  "schema_version": "1.0",
+  "course_slug": "intro-cs",
+  "course_id": "<opaque id>",
+  "source": "oj_pool",
+  "generated_at": "2026-12-18T10:00:00+08:00",
+  "problem_count": 2,
+  "hint_count": 6,
+  "summary": { "source": "local_oj_cache" },
+  "oj_pool": [
+    {
+      "problem_id": "p-example-1",
+      "source": "oj",
+      "unit": "阶段练习",
+      "problem_no": 1,
+      "title": "网格模拟签到",
+      "url": "https://example.edu/oj/p-example-1",
+      "latex": "题干 ……",
+      "statement_truncated": false,
+      "reference_hint": "参考思路",
+      "local_solved": false,
+      "hints": [
+        {"step": 1, "hint": "提示一"},
+        {"step": 2, "hint": "提示二"},
+        {"step": 3, "hint": "提示三"}
+      ],
+      "hint_count": 3,
+      "algorithm_bucket": "模拟"
+    }
+  ]
+}
+```
+
+- `oj_pool[]` 与 `kp_sources.json` 旁挂条目共用同一套通用 OJ 条目识别逻辑
+  （`source == "oj"`、`problem_id`、`algorithm_bucket`、三条 `hints`），
+  按 `problem_id` 去重合并：已有 `problem_id` 的打卡进度 / 提示等级 / 根因
+  标签保持不变，提示更全或分类更具体的一侧补全缺省字段；
+- T1–T4 分档由 `algorithm_bucket` 映射：T1 签到模拟（模拟 / 数组矩阵 /
+  通用）、T2 枚举与字符串（字符串 / 枚举 / 排序 / 位运算 / 高精度 /
+  栈队列 / 数论数学）、T3 搜索与递归（递归 / 图搜索 / 链表结构体）、
+  T4 贪心与基础 DP（贪心 / 动态规划）；
+- `problem_count` / `hint_count` 与 `summary` 仅作诊断参考，实际题量 /
+  提示数按合并后的去重结果计算并回填到 `GET /api/coding_board` 与
+  `GET /api/exam` 的 `oj` 统计中。
+
 ### 3.7 `bank/question_bank.json`
 
 ```json
@@ -857,7 +911,9 @@ Study Pack 1.1.2 起，复习模式扩展状态独立存放（原子写 + 文件
   `数组越界`、`复杂度超时`、`题意漏读`）；
 - `coding` 看板与 OJ 模考复用 `knowledge_map/kp_sources.json` 的
   `by_kp_id[*]` 下 OJ 旁挂题目列表（条目 `source == "oj"`，`hints` 恰好 3 级）
-  作为题目池；本地题库仍保留供笔试 / 检索与兜底。
+  以及可选的 `knowledge_map/oj_pool.json` 完整题池导出（按 `problem_id`
+  去重合并，导出缺失时回退旁挂列表）作为题目池；本地题库仍保留供笔试 /
+  检索与兜底。
 
 ---
 
@@ -2399,6 +2455,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-18 | 1.35 | 机试看板 / OJ 模考合并可选完整题池导出 `knowledge_map/oj_pool.json`（与 `kp_sources.json` 旁挂列表按 `problem_id` 去重，保留原 29 题 ID 与打卡进度，缺失时平滑回退）；`algorithm_bucket` 的 T1–T4 映射补齐 `链表/结构体`（T3）与 `数论/数学`（T2）；`oj.source` 新增 `pool_export` 诊断字段并回填合并后的题目 / 提示总数；`study_pack` 1.1.3 |
 | 2026-12-17 | 1.34 | 五档 `review_mode`（`written` / `memorization` / `coding` / `independent` / `none`）：`CourseBinding` 新增可选 `review_mode` 字段，缺省按是否有考试数据兜底（有→`written`，无→`none`）；新增 `src/common/review_modes.py` 统一解析（工作区覆盖 > `courses.json` > `course_meta.json` > 本地初始映射 > 兜底，支持别名 / 展示名 / 前缀 / 上游目录匹配且不新增空间）；`none` 从冲刺 / Recall / 看板 / 模拟考 / 考试倒计时 / 掌握度分母过滤，`independent` 不计入分母且仅保留考前卡片；合订本与全文检索对所有空间保留；新增 `GET /api/review_modes`、`GET /api/coding_board?course=` 与动作 `review.mode` / `independent.checklist` / `independent.resource` / `coding.mark` / `coding.rootcause`；机试题型矩阵 / 根因标签 / 模板速查 / pitfall 砖复用现有 OJ 提示、合订本与砖块数据，模考判分联动状态；`study_pack` 1.1.2 |
 | 2026-12-17 | 1.33 | AI 助手结构化写权限与长期记忆：新增确认式写工具 `timetable_add` / `timetable_update` / `timetable_delete`（支持 id 或唯一标题、`stop_from_week` 截断保留历史周、精确字段 diff 预览、写入前滚动备份 `state/backups/assistant_timetable_*.json`、广播 `timetable.updated`）；`CourseBinding` 与 `courses.json` 新增可选 `archived` 软归档字段（默认 `false`，磁盘笔记/视频不物理删除），新增 `course_archive` / `course_restore`（写入前备份 `courses.json`，默认隐藏并支持 `/api/spaces?include_archived=1`、`/api/overview?include_archived=1` 查询）；新增受限长期记忆 `state/assistant_memory.json`（`memory_list` 只读，`memory_add` / `memory_delete` 走 confirm，限 20 条 / 2000 字 / 单条 300 字，注入 `_system_prompt` 且不得覆盖安全边界）；新增 `undo_last` 恢复最近一次助手修改的 `timetable.json` / `courses.json` 快照并在恢复课表后重新广播 `timetable.updated` |
 | 2026-12-17 | 1.32 | AI 助手能力边界与课表同步：`AGENT_SYSTEM` 明确无课程/空间/课表/学期/配置写工具、无长期记忆与统计排除功能，禁止声称「已记下 / 已排除 / 告诉我我再处理」或虚构设置页删课入口，并区分「停课截断未来周次」与「彻底删除课程」；`ddl_list` 支持可选 `course` 过滤并标注总数与「仅展示前 15 条」截断提示，`_summarize` 精简 `ddl_list` 字段；新增只读 `timetable` 工具（`week` 可选，基于 `timetable.view_payload` 精简返回当前周/指定周课表与全学期清单）；`/api/timetable/save`、`/api/timetable/delete` 成功后广播宿主事件 `timetable.updated`，`calendar_sync.on_host_event` 监听并自动重建 `.ics` / 推送 Gist；`calendar_sync` 1.2.4 |

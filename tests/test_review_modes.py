@@ -593,6 +593,82 @@ class ReviewModeFixtureTests(unittest.TestCase):
         self.assertEqual(brick_after["root_cause"]["verdict"], "RE")
         self.assertEqual(brick_after["root_cause"]["tags"], ["数组越界"])
 
+    def test_coding_board_merges_workspace_oj_pool_export(self) -> None:
+        mark = routes.action_coding_mark(self.workspace, {
+            "course": "intro-cs", "problem_id": "p-sim-1",
+            "state": "independent_ac"})
+        self.assertEqual(mark["state"], "independent_ac")
+        state_file = (self.wb / "plugin_data" / "study_pack"
+                      / "review_state.json")
+        existing_state = json.loads(state_file.read_text(encoding="utf-8"))
+        export_path = (self.wb / "courses" / "intro-cs" / "knowledge_map"
+                       / "oj_pool.json")
+
+        def _pool_row(problem_id: str, title: str, bucket: str,
+                      no: int) -> dict:
+            return {
+                "problem_id": problem_id,
+                "source": "oj",
+                "problem_no": no,
+                "title": title,
+                "latex": f"题干：{title}",
+                "unit": "unit-pool",
+                "hints": [
+                    {"step": 1, "hint": f"{title} 池提示一"},
+                    {"step": 2, "hint": f"{title} 池提示二"},
+                    {"step": 3, "hint": f"{title} 池提示三"},
+                ],
+                "hint_count": 3,
+                "algorithm_bucket": bucket,
+                "local_solved": problem_id == "p-sim-1",
+            }
+
+        rows = [
+            _pool_row("p-sim-1", "网格模拟签到（池内副本）", "模拟", 1),
+            _pool_row("p-list-3", "有序链表合并", "链表/结构体", 2),
+            _pool_row("p-num-2", "最大公约数", "数论/数学", 3),
+        ]
+        _write_json(export_path, {
+            "schema_version": "1.0",
+            "course_slug": "intro-cs",
+            "source": "oj_pool",
+            "problem_count": len(rows),
+            "hint_count": len(rows) * 3,
+            "oj_pool": rows,
+        })
+        board = routes.get_coding_board(
+            self.workspace, None, {"course": ["intro-cs"]})
+        self.assertEqual(board["oj"]["problem_count"], 7)
+        self.assertEqual(board["oj"]["unique_hint_count"], 21)
+        self.assertEqual(board["oj"]["source"]["hint_count"], 21)
+        self.assertEqual(
+            board["oj"]["source"]["pool_export"]["problem_count"], 3)
+        ids = [row["problem_id"] for row in board["oj"]["problems"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids.count("p-sim-1"), 1)
+        self.assertIn("p-list-3", ids)
+        self.assertIn("p-num-2", ids)
+        by_id = {row["problem_id"]: row for row in board["oj"]["problems"]}
+        self.assertEqual(by_id["p-list-3"]["tier"], 3)
+        self.assertEqual(by_id["p-list-3"]["bucket"], "链表/结构体")
+        self.assertEqual(by_id["p-num-2"]["tier"], 2)
+        self.assertEqual(by_id["p-sim-1"]["state"], "independent_ac")
+        self.assertTrue(by_id["p-sim-1"]["local_solved"])
+        self.assertEqual(state_file.read_text(encoding="utf-8"),
+                         json.dumps(existing_state, ensure_ascii=False,
+                                    indent=2) + "\n")
+
+        export_path.unlink()
+        fallback = routes.get_coding_board(
+            self.workspace, None, {"course": ["intro-cs"]})
+        self.assertEqual(fallback["oj"]["problem_count"], 5)
+        self.assertEqual(fallback["oj"]["unique_hint_count"], 15)
+        self.assertNotIn("pool_export", fallback["oj"]["source"])
+        self.assertEqual(
+            next(row for row in fallback["oj"]["problems"]
+                 if row["problem_id"] == "p-sim-1")["state"],
+            "independent_ac")
+
     def test_independent_checklist_resources_and_no_brick_denominator(self) -> None:
         view = views.review_modes_view(self.workspace, now=self.now)
         card = next(row for row in view["independent"]
@@ -743,7 +819,7 @@ class ReviewModeFixtureTests(unittest.TestCase):
         status, body, _headers = get("/api/plugins?probe=0")
         study = next(item for item in json.loads(body)["plugins"]
                      if item["id"] == "study_pack")
-        self.assertEqual(study["version"], "1.1.2")
+        self.assertEqual(study["version"], "1.1.3")
 
 
 class _EmptyRegistry:

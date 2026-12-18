@@ -1,11 +1,11 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-17",
+  "updated_at": "2026-12-18",
   "plugins": [
     {
       "id": "study_pack",
       "name": "学习与考试（Study Pack）",
-      "version": "1.1.2",
+      "version": "1.1.3",
       "host_api": "1.6",
       "category": "study",
       "description": "知识砖看板、间隔复习、模拟考试与考前速查表；笔记栏内置合订本与资料汇编专区：多份 PDF 一键装订（自动目录书签）、知识砖精选考前汇编与本地 PDF 上传登记。",

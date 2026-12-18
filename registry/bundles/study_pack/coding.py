@@ -4,7 +4,10 @@
 数据来源（只读复用，不搬移原始资料）：
 
 * ``knowledge_map/kp_sources.json`` 的 ``by_kp_id[*]`` 下 OJ 旁挂题目列表
-  （条目 ``source == "oj"``，含三级 hints / algorithm_bucket / url 等）；
+  （条目 ``source == "oj"``，含三级 hints / algorithm_bucket / url 等），
+  以及其可选的顶层 ``oj_pool``；
+* ``knowledge_map/oj_pool.json``（可选工作区导出，完整 OJ 题池；缺失时
+  平滑回退到仅读 ``kp_sources.json`` 旁挂逻辑，按 problem_id 去重合并）；
 * ``plugin_data/study_pack/compendiums.json`` 中的速查/合订本条目；
 * 现有 bricks 库与 mastery / wrong_book 数据。
 """
@@ -29,10 +32,11 @@ TIER_LABELS = {
 BUCKET_TO_TIER = {
     "模拟": 1, "数组/矩阵操作": 1, "通用": 1,
     "字符串处理": 2, "枚举/暴力": 2, "排序": 2, "位运算/进制": 2,
-    "高精度/大整数": 2, "栈/队列": 2,
-    "递归": 3, "图搜索/遍历": 3,
+    "高精度/大整数": 2, "栈/队列": 2, "数论/数学": 2,
+    "递归": 3, "图搜索/遍历": 3, "链表/结构体": 3,
     "贪心": 4, "动态规划": 4,
 }
+OJ_POOL_EXPORT_NAME = "oj_pool.json"
 CATEGORY_DEFS = (
     ("grid", "模拟/网格", ("模拟", "数组/矩阵操作")),
     ("search", "BFS/DFS", ("图搜索/遍历",)),
@@ -200,6 +204,48 @@ def _iter_raw_oj_rows(payload: dict[str, Any]):
         yield merged, [str(item) for item in kp_ids if str(item).strip()]
 
 
+def _merge_problem(merged: dict[str, dict[str, Any]],
+                   row: dict[str, Any],
+                   kp_ids: list[str] | None) -> None:
+    normalized = _normalize_problem(row, kp_ids=kp_ids)
+    if normalized is None:
+        return
+    pid = normalized["problem_id"]
+    existing = merged.get(pid)
+    if existing is None:
+        merged[pid] = normalized
+        return
+    existing["kp_ids"] = sorted(set(existing.get("kp_ids") or [])
+                                | set(normalized.get("kp_ids") or []))
+    existing["local_solved"] = bool(existing.get("local_solved")
+                                    or normalized.get("local_solved"))
+    if existing.get("bucket") in ("", "通用") and \
+            normalized.get("bucket") not in ("", "通用"):
+        existing.update({
+            "bucket": normalized["bucket"],
+            "tier": normalized["tier"],
+            "tier_label": normalized["tier_label"],
+            "category": normalized["category"],
+            "category_label": normalized["category_label"],
+        })
+    if normalized["hint_count"] > existing["hint_count"]:
+        existing["hints"] = normalized["hints"]
+        existing["hint_count"] = normalized["hint_count"]
+    for field in ("title", "url", "latex", "statement_truncated",
+                  "unit", "problem_no"):
+        if not existing.get(field) and normalized.get(field):
+            existing[field] = normalized[field]
+
+
+def _load_oj_pool_export(course_dir: Path) -> dict[str, Any]:
+    """可选的工作区完整 OJ 题池导出；缺失或损坏时静默回退。"""
+    path = course_dir / "knowledge_map" / OJ_POOL_EXPORT_NAME
+    if not path.is_file():
+        return {}
+    payload = _read_json(path, {})
+    return payload if isinstance(payload, dict) else {}
+
+
 def load_oj_problems(course_dir: str | Path
                      ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     course_dir = Path(course_dir)
@@ -213,42 +259,23 @@ def load_oj_problems(course_dir: str | Path
         meta.update(sources["oj_hints"])
     merged: dict[str, dict[str, Any]] = {}
     for row, kp_ids in _iter_raw_oj_rows(payload):
-        normalized = _normalize_problem(row, kp_ids=kp_ids)
-        if normalized is None:
-            continue
-        pid = normalized["problem_id"]
-        existing = merged.get(pid)
-        if existing is None:
-            merged[pid] = normalized
-            continue
-        existing["kp_ids"] = sorted(set(existing.get("kp_ids") or [])
-                                    | set(normalized.get("kp_ids") or []))
-        existing["local_solved"] = bool(existing.get("local_solved")
-                                        or normalized.get("local_solved"))
-        if existing.get("bucket") in ("", "通用") and \
-                normalized.get("bucket") not in ("", "通用"):
-            existing.update({
-                "bucket": normalized["bucket"],
-                "tier": normalized["tier"],
-                "tier_label": normalized["tier_label"],
-                "category": normalized["category"],
-                "category_label": normalized["category_label"],
-            })
-        if normalized["hint_count"] > existing["hint_count"]:
-            existing["hints"] = normalized["hints"]
-            existing["hint_count"] = normalized["hint_count"]
-        for field in ("title", "url", "latex", "statement_truncated",
-                      "unit", "problem_no"):
-            if not existing.get(field) and normalized.get(field):
-                existing[field] = normalized[field]
+        _merge_problem(merged, row, kp_ids)
+    export = _load_oj_pool_export(course_dir)
+    if export:
+        for row, kp_ids in _iter_raw_oj_rows(export):
+            _merge_problem(merged, row, kp_ids)
+        meta["pool_export"] = {
+            "source": str(export.get("source") or ""),
+            "problem_count": int(export.get("problem_count") or 0),
+            "hint_count": int(export.get("hint_count") or 0),
+        }
     problems = sorted(
         merged.values(),
         key=lambda row: (int(row["tier"]), CATEGORY_ORDER.index(row["category"]),
                          int(row.get("problem_no") or 0),
                          row["problem_id"]))
-    meta.setdefault("problems_linked", len(problems))
-    meta.setdefault("hint_count", sum(int(row["hint_count"])
-                                      for row in problems))
+    meta["problems_linked"] = len(problems)
+    meta["hint_count"] = sum(int(row["hint_count"]) for row in problems)
     return problems, meta
 
 
