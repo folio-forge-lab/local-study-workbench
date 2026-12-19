@@ -14,6 +14,7 @@ import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -217,13 +218,14 @@ class FeedStoreTests(unittest.TestCase):
         self.assertEqual(added_state["demo-001"]["ddl_id"], first["ddl_id"])
 
     def test_notify_ingest_creates_action_card_and_auto_ddl(self) -> None:
-        result = routes.post_notify(self.workspace, {
+        now = datetime(2026, 12, 15, 10, 0)
+        result = store.ingest_notification(self.workspace, {
             "channel": "course_site", "kind": "assignment", "tier": "action",
             "course": "示例课程A", "title": "第五章作业",
             "summary": "请于12月20日 23:59前提交", "deadline": "2026-12-20 23:59",
             "url": "https://example.com/assign/5",
             "published_at": "2026-12-15 10:00",
-        })
+        }, now=now)
         self.assertTrue(result["ok"])
         self.assertEqual(result["action"], "created")
         self.assertEqual(result["channels"], ["course_site"])
@@ -261,16 +263,17 @@ class FeedStoreTests(unittest.TestCase):
         self.assertEqual(row["channel_label"], "教学网")
 
     def test_cross_source_merge_counts_unread_once(self) -> None:
-        site = routes.post_notify(self.workspace, {
+        now = datetime(2026, 12, 15, 10, 0)
+        site = store.ingest_notification(self.workspace, {
             "channel": "course_site", "kind": "assignment", "tier": "action",
             "course": "示例课程A", "title": "第五章作业",
             "summary": "请于12月20日 23:59前提交",
             "deadline": "2026-12-20 23:59",
             "url": "https://example.com/assign/5",
             "published_at": "2026-12-15 10:00",
-        })
+        }, now=now)
         self.assertEqual(site["unread"], 9)
-        email = routes.post_notify(self.workspace, {
+        email = store.ingest_notification(self.workspace, {
             "channel": "email", "kind": "mail", "tier": "info",
             "course": "示例课程A",
             "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
@@ -278,7 +281,7 @@ class FeedStoreTests(unittest.TestCase):
             "email_summary": "邮件摘要：周五前提交作业",
             "email_body": "邮件原文：请提交 PDF 至教学网。",
             "published_at": "2026-12-15 10:05",
-        })
+        }, now=now)
         self.assertTrue(email["ok"])
         self.assertEqual(email["action"], "merged")
         self.assertEqual(email["item_id"], site["item_id"])
@@ -298,13 +301,13 @@ class FeedStoreTests(unittest.TestCase):
         ddls = [row for row in load_items(self.wb / "ddls.json")
                 if row.title == "第五章作业"]
         self.assertEqual(len(ddls), 1)
-        duplicate = routes.post_notify(self.workspace, {
+        duplicate = store.ingest_notification(self.workspace, {
             "channel": "email", "kind": "mail", "tier": "info",
             "course": "示例课程A",
             "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
             "summary": "邮件摘要：周五前提交作业",
             "published_at": "2026-12-15 10:05",
-        })
+        }, now=now)
         self.assertEqual(duplicate["action"], "duplicate")
         self.assertEqual(duplicate["unread"], 9)
         self.assertEqual(len([row for row in store.load_items(self.workspace)
@@ -339,24 +342,25 @@ class FeedStoreTests(unittest.TestCase):
                          {"info_feed": 0})
 
     def test_ingest_base_key_window_tier_upgrade_and_system_ignored(self) -> None:
-        info = routes.post_notify(self.workspace, {
+        now = datetime(2026, 12, 15, 10, 0)
+        info = store.ingest_notification(self.workspace, {
             "channel": "email", "kind": "mail", "tier": "info",
             "course": "示例课程B", "title": "期中论文",
             "summary": "常规邮件摘要",
             "published_at": "2026-12-15 09:00",
-        })
+        }, now=now)
         self.assertEqual(info["action"], "created")
         self.assertEqual(info["tier"], "info")
         self.assertEqual(info["ddl_id"], 0)
         self.assertEqual(info["unread"], 9)
-        upgraded = routes.post_notify(self.workspace, {
+        upgraded = store.ingest_notification(self.workspace, {
             "channel": "course_site", "kind": "assignment", "tier": "action",
             "course": "示例课程B", "title": "【新作业提醒】示例课程B 期中论文",
             "summary": "请于12月28日 23:59前提交",
             "deadline": "2026-12-28 23:59",
             "url": "https://example.com/assign/paper",
             "published_at": "2026-12-16 09:00",
-        })
+        }, now=now)
         self.assertEqual(upgraded["action"], "merged")
         self.assertEqual(upgraded["item_id"], info["item_id"])
         self.assertEqual(upgraded["channels"], ["course_site", "email"])
@@ -371,29 +375,29 @@ class FeedStoreTests(unittest.TestCase):
         self.assertEqual(cards[0]["url"],
                          "https://example.com/assign/paper")
         self.assertEqual(cards[0]["email_summary"], "常规邮件摘要")
-        duplicate = routes.post_notify(self.workspace, {
+        duplicate = store.ingest_notification(self.workspace, {
             "channel": "course_site", "kind": "assignment", "tier": "action",
             "course": "示例课程B", "title": "【新作业提醒】示例课程B 期中论文",
             "summary": "请于12月28日 23:59前提交",
             "deadline": "2026-12-28 23:59",
             "url": "https://example.com/assign/paper",
             "published_at": "2026-12-16 09:00",
-        })
+        }, now=now)
         self.assertEqual(duplicate["action"], "duplicate")
         ddls = [row for row in load_items(self.wb / "ddls.json")
                 if row.title == "期中论文"]
         self.assertEqual(len(ddls), 1)
-        far = routes.post_notify(self.workspace, {
+        far = store.ingest_notification(self.workspace, {
             "channel": "email", "kind": "mail", "tier": "info",
             "course": "示例课程B", "title": "期中论文",
             "summary": "十天后的新提醒", "published_at": "2026-12-26 09:00",
-        })
+        }, now=now)
         self.assertEqual(far["action"], "created")
         self.assertEqual(far["unread"], 10)
-        system = routes.post_notify(self.workspace, {
+        system = store.ingest_notification(self.workspace, {
             "channel": "course_site", "tier": "system",
             "title": "教学网登录态告警",
-        })
+        }, now=now)
         self.assertEqual(system["action"], "ignored")
         self.assertEqual(system["reason"], "system_ops")
         self.assertEqual(system["unread"], 10)
@@ -404,12 +408,13 @@ class FeedStoreTests(unittest.TestCase):
         existing = add_ddl(
             self.wb / "ddls.json", course="示例课程C", title="第六章作业",
             due="2026-12-22 23:59", source_label="manual")
-        result = routes.post_notify(self.workspace, {
+        now = datetime(2026, 12, 15, 10, 0)
+        result = store.ingest_notification(self.workspace, {
             "channel": "course_site", "kind": "assignment", "tier": "action",
             "course": "示例课程C", "title": "第六章作业",
             "deadline": "2026-12-22 23:59",
             "published_at": "2026-12-15 10:00",
-        })
+        }, now=now)
         self.assertEqual(result["action"], "created")
         self.assertEqual(result["ddl_id"], existing["id"])
         self.assertFalse(result["ddl_created"])
@@ -826,25 +831,28 @@ class FeedWebTests(unittest.TestCase):
         tab = next(item for item in plugins["nav_tabs"]
                    if item["id"] == "info_feed")
         self.assertEqual(tab["badge"], 8)
-        site = self._post("/api/info_feed/notify", {
-            "channel": "course_site", "kind": "assignment", "tier": "action",
-            "course": "示例课程A", "title": "第五章作业",
-            "summary": "请于12月20日 23:59前提交",
-            "deadline": "2026-12-20 23:59",
-            "url": "https://example.com/assign/5",
-            "published_at": "2026-12-15 10:00",
-        })
+        now = datetime(2026, 12, 15, 10, 0)
+        with mock.patch.object(store, "_now", return_value=now):
+            site = self._post("/api/info_feed/notify", {
+                "channel": "course_site", "kind": "assignment", "tier": "action",
+                "course": "示例课程A", "title": "第五章作业",
+                "summary": "请于12月20日 23:59前提交",
+                "deadline": "2026-12-20 23:59",
+                "url": "https://example.com/assign/5",
+                "published_at": "2026-12-15 10:00",
+            })
         self.assertTrue(site["ok"])
         self.assertEqual(site["action"], "created")
         self.assertEqual(site["channel_label"], "教学网")
         self.assertGreater(site["ddl_id"], 0)
-        email = self._post("/api/info_feed/notify", {
-            "channel": "email", "kind": "mail", "tier": "info",
-            "course": "示例课程A",
-            "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
-            "summary": "邮件摘要：周五前提交作业",
-            "published_at": "2026-12-15 10:05",
-        })
+        with mock.patch.object(store, "_now", return_value=now):
+            email = self._post("/api/info_feed/notify", {
+                "channel": "email", "kind": "mail", "tier": "info",
+                "course": "示例课程A",
+                "title": "【教学网通知】示例课程A 第五章作业 作业提交提醒",
+                "summary": "邮件摘要：周五前提交作业",
+                "published_at": "2026-12-15 10:05",
+            })
         self.assertEqual(email["action"], "merged")
         self.assertEqual(email["channel_label"], "教学网 · 邮件同步")
         self.assertEqual(email["item_id"], site["item_id"])
