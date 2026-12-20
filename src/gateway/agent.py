@@ -50,6 +50,34 @@ PDF_MAX_PAGES = 40
 PDF_PER_FILE_MAX_CHARS = 16000
 PDF_TOTAL_CHARS_BUDGET = 32000
 PDF_CONTEXT_TITLE = "【附件 PDF 文本节选（本地抽取，仅作上下文参考）】"
+PDF_FOLLOWUP_MAX_TURNS = 3
+PDF_STALE_CONTEXT_NOTE = (
+    "【此前上传的 PDF 附件已失效】\n"
+    "此前上传的 PDF 附件已不在附件目录中，无法继续引用其正文；如需继续请重新上传 PDF。")
+_PDF_CLEAR_COMMAND_RE = re.compile(
+    r"(?:清除|清空|忘掉|忘记|关闭|退出|取消|移除|删掉|删除|不用|不再需要)"
+    r".{0,8}(?:pdf|文档|附件|文件|上下文)", re.I)
+_PDF_UNRELATED_SWITCH_RE = re.compile(
+    r"^\s*(?:ddl|timetable|weather|mail|inbox|feed|today|status)"
+    r"(?=$|[\s:：,，。?？]|有哪些|是什么|呢)"
+    r"|(?:^|\s)/?(?:ddl|timetable|weather|mail|inbox|feed|today|status)(?=\s|$|[：:])"
+    r"|^(?:待办|课表|课程表|天气|邮件|收件箱|通知|资讯|日程)[\s:：]"
+    r"|(?:查|看看|看下|看一下|列出|列一下|显示|发|写|发送|收|整理)(?:一下)?\s*"
+    r"(?:我的|今天的?|明天的?|近期的?|最近的?)?\s*"
+    r"(?:ddl|待办|课表|课程表|日程|天气|邮件|收件箱|通知|资讯|成绩)"
+    r"|(?:今天|明天|近期|最近)(?:有|要|还有)?(?:什么|哪些)?"
+    r"(?:ddl|待办|课表|课程表|天气|日程|通知|邮件)"
+    r"|(?:发|写|发送|收|查)(?:一封|封|个)?\s*(?:邮件|email|mail)",
+    re.I)
+
+
+def _is_pdf_clear_command(text: Any) -> bool:
+    return bool(_PDF_CLEAR_COMMAND_RE.search(str(text or "")))
+
+
+def _is_pdf_unrelated_switch(text: Any) -> bool:
+    clean = str(text or "").strip()
+    return bool(clean and _PDF_UNRELATED_SWITCH_RE.search(clean))
 
 
 def _is_pdf_attachment(item: Any) -> bool:
@@ -211,32 +239,56 @@ class AgentSessionStore:
 
     def remember_pdf_attachments(self, session_id: str,
                                  attachment_ids: list[Any] | None, *,
+                                 followups: int | None = None,
                                  now: datetime | None = None) -> None:
-        """记住本会话最近一次上传的 PDF 附件 id（仅元数据，不含正文）。"""
+        """记住本会话最近一次上传的 PDF 附件 id（仅元数据，不含正文）。
+
+        ``followups`` 为允许自动沿用的剩余无附件追问轮数（默认
+        ``PDF_FOLLOWUP_MAX_TURNS``）；计入终态按整会话 TTL 过期，``/reset`` 清空。
+        """
         session_id = sanitize_session_id(session_id)
         stamp = _now_iso(now)
         ids = [str(item or "").strip() for item in (attachment_ids or [])]
         ids = [item for item in ids if item][:9]
+        try:
+            value = PDF_FOLLOWUP_MAX_TURNS if followups is None else int(followups)
+        except (TypeError, ValueError):
+            value = PDF_FOLLOWUP_MAX_TURNS
+        left = 0 if not ids else max(0, min(PDF_FOLLOWUP_MAX_TURNS, value))
         with self._lock():
             sessions = self._prune(self._read(), now)
             entry = sessions.get(session_id)
             entry = dict(entry) if isinstance(entry, dict) else {}
             entry["pdf_attachment_ids"] = ids
+            entry["pdf_followup_turns_left"] = left
             entry["updated_at"] = stamp
             sessions[session_id] = entry
             self._write(sessions)
 
     def pdf_attachment_ids(self, session_id: str, *,
                            now: datetime | None = None) -> list[str]:
+        return self.pdf_memory_state(session_id, now=now)["ids"]
+
+    def pdf_memory_state(self, session_id: str, *,
+                         now: datetime | None = None) -> dict[str, Any]:
+        """读取 PDF 粘性记忆：``{"ids": [...], "followups_left": n}``（过期即空）。"""
         session_id = sanitize_session_id(session_id)
         with self._lock():
             sessions = self._prune(self._read(), now)
             entry = sessions.get(session_id) if isinstance(
                 sessions.get(session_id), dict) else {}
         raw = entry.get("pdf_attachment_ids") if isinstance(entry, dict) else []
-        if not isinstance(raw, list):
-            return []
-        return [str(item).strip() for item in raw if str(item or "").strip()]
+        ids = ([str(item).strip() for item in raw if str(item or "").strip()]
+               if isinstance(raw, list) else [])
+        if not ids:
+            return {"ids": [], "followups_left": 0}
+        raw_left = entry.get("pdf_followup_turns_left", PDF_FOLLOWUP_MAX_TURNS)
+        try:
+            left = int(raw_left)
+        except (TypeError, ValueError):
+            left = PDF_FOLLOWUP_MAX_TURNS
+        return {"ids": ids,
+                "followups_left": max(0, min(PDF_FOLLOWUP_MAX_TURNS, left))}
 
     def append(self, session_id: str, user: str, assistant: str, *,
                mode: str = "", now: datetime | None = None) -> None:
@@ -486,27 +538,50 @@ class AgentEngine:
         return self.router.llm.complete_messages(messages, system=system)
 
     def _pdf_context_block(self, session_id: str,
-                           attachments: list[dict[str, Any]] | None
+                           attachments: list[dict[str, Any]] | None,
+                           text: str = ""
                            ) -> tuple[str, list[dict[str, Any]]]:
         """构造本轮注入的 PDF 文本节选块（仅用于当前 LLM 请求，不写入会话历史）。
 
-        多轮策略：本轮带 PDF 时抽取并记住这些 attachment_id；后续追问未带附件时，
-        沿用本会话最近一次 PDF 附件 id，从 extraction 缓存读取节选再注入一次
-        （每轮提示词里只出现一份、不会随历史累加）；上传了新的非 PDF 附件时不沿用。
+        多轮策略（v2 守卫）：
+        - 本轮带 PDF：抽取并记住这些 attachment_id，自动追问轮数重置；
+        - 本轮带新的非 PDF 附件：不沿用旧 PDF，并清空旧记忆；
+        - 无附件追问：命中清除文档指令 / 明显无关任务（DDL、课表、天气、邮件等）
+          时跳过注入并清空记忆；否则最多连续自动沿用 ``PDF_FOLLOWUP_MAX_TURNS`` 轮；
+        - 旧附件全部失效：清理记忆并返回简短失效提示（不抛异常）。
         """
         root = self.router.workspace.root
         current = [item for item in (attachments or []) if isinstance(item, dict)]
         pdfs = [item for item in current if _is_pdf_attachment(item)]
+        auto_followup = False
+        left = 0
+        valid_ids: list[str] = []
         if pdfs:
             self.store.remember_pdf_attachments(
                 session_id, [str(item.get("id") or "") for item in pdfs])
             target = pdfs
         elif current:
+            self.store.remember_pdf_attachments(session_id, [])
             target = []
         else:
-            remembered = self.store.pdf_attachment_ids(session_id)
-            target = [item for item in assistant_ops.resolve_attachment_ids(
-                root, remembered) if _is_pdf_attachment(item)] if remembered else []
+            state = self.store.pdf_memory_state(session_id)
+            remembered = state["ids"]
+            left = int(state["followups_left"])
+            if not remembered or left <= 0:
+                if remembered:
+                    self.store.remember_pdf_attachments(session_id, [])
+                return "", []
+            if _is_pdf_clear_command(text) or _is_pdf_unrelated_switch(text):
+                self.store.remember_pdf_attachments(session_id, [])
+                return "", []
+            resolved = [item for item in assistant_ops.resolve_attachment_ids(
+                root, remembered) if _is_pdf_attachment(item)]
+            if not resolved:
+                self.store.remember_pdf_attachments(session_id, [])
+                return PDF_STALE_CONTEXT_NOTE, []
+            valid_ids = [str(item.get("id") or "") for item in resolved]
+            target = resolved
+            auto_followup = True
         if not target:
             return "", []
         remaining = PDF_TOTAL_CHARS_BUDGET
@@ -545,7 +620,15 @@ class AgentEngine:
                     info.get("note") or assistant_ops.PDF_SCANNED_NOTE))
         if not sections:
             return "", []
-        return PDF_CONTEXT_TITLE + "\n" + "\n\n".join(sections), used
+        block = PDF_CONTEXT_TITLE + "\n" + "\n\n".join(sections)
+        if auto_followup:
+            new_left = max(0, left - 1)
+            if new_left > 0:
+                self.store.remember_pdf_attachments(
+                    session_id, valid_ids, followups=new_left)
+            else:
+                self.store.remember_pdf_attachments(session_id, [])
+        return block, used
 
     # ------------------------------------------------------------ 主入口 ----
     def respond(self, text: str, *, session_id: str = "default",
@@ -554,7 +637,7 @@ class AgentEngine:
                 mail_draft: dict[str, Any] | None = None) -> dict[str, Any]:
         session_id = sanitize_session_id(session_id)
         history = self.store.history(session_id)
-        pdf_block, _pdf_used = self._pdf_context_block(session_id, attachments)
+        pdf_block, _pdf_used = self._pdf_context_block(session_id, attachments, text)
         user_content = text
         if pdf_block:
             user_content = ((text.rstrip() + "\n\n" + pdf_block)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI 助手附件 PDF 直读（纯后端 v1）回归测试。
+"""AI 助手附件 PDF 直读（纯后端 v1+v2：粘性守卫 / pdf_meta / 芯片）回归测试。
 
 全程使用 tempfile 与合成 PDF 字节，不包含真实路径或个人信息。
 """
@@ -373,8 +373,204 @@ class AgentPdfInjectionTests(unittest.TestCase):
         placeholder = "att-abc123def4567890"
         store.remember_pdf_attachments("s9", [placeholder])
         self.assertEqual(store.pdf_attachment_ids("s9"), [placeholder])
+        self.assertEqual(store.pdf_memory_state("s9"),
+                         {"ids": [placeholder], "followups_left": 3})
         store.reset("s9")
         self.assertEqual(store.pdf_attachment_ids("s9"), [])
+
+    def test_followup_turn_limit_stops_injection_and_clears_memory(self) -> None:
+        pdf = self._upload_pdf("limit.pdf", ["LIMIT_MARKER_77"])
+        self.router.handle({"text": "读一下 PDF", "session": "s10",
+                            "attachment_ids": [pdf["id"]]})
+        self.assertEqual(self.router.agent.store.pdf_memory_state("s10"),
+                         {"ids": [pdf["id"]], "followups_left": 3})
+        for idx in range(3):
+            self.router.handle({"text": "追问 %d" % (idx + 1), "session": "s10"})
+            content = self.llm.calls[-1]["messages"][-1]["content"]
+            self.assertIn("LIMIT_MARKER_77", content)
+            self.assertEqual(content.count("LIMIT_MARKER_77"), 1)
+        # 连续 3 轮自动沿用后记忆清零；第 4 轮不再注入
+        self.assertEqual(self.router.agent.store.pdf_attachment_ids("s10"), [])
+        self.router.handle({"text": "第四次追问", "session": "s10"})
+        content = self.llm.calls[-1]["messages"][-1]["content"]
+        self.assertNotIn("LIMIT_MARKER_77", content)
+        self.assertEqual(self.llm.calls[-1]["attachments"], [])
+
+    def test_unrelated_topic_switch_and_clear_command_skip_injection(self) -> None:
+        pdf = self._upload_pdf("switch.pdf", ["SWITCH_MARKER_88"])
+        self.router.handle({"text": "看看这个 PDF", "session": "s11",
+                            "attachment_ids": [pdf["id"]]})
+        self.router.handle({"text": "帮我查一下今天的课表", "session": "s11"})
+        self.assertNotIn("SWITCH_MARKER_88",
+                         self.llm.calls[-1]["messages"][-1]["content"])
+        self.assertEqual(self.router.agent.store.pdf_attachment_ids("s11"), [])
+        # 切换后即便再问题目，也不再回到旧 PDF 上下文
+        self.router.handle({"text": "那第 3 题呢？", "session": "s11"})
+        self.assertNotIn("SWITCH_MARKER_88",
+                         self.llm.calls[-1]["messages"][-1]["content"])
+
+        pdf2 = self._upload_pdf("clear.pdf", ["CLEAR_MARKER_99"])
+        self.router.handle({"text": "看 PDF", "session": "s12",
+                            "attachment_ids": [pdf2["id"]]})
+        self.router.handle({"text": "忘掉这份 PDF", "session": "s12"})
+        self.assertNotIn("CLEAR_MARKER_99",
+                         self.llm.calls[-1]["messages"][-1]["content"])
+        self.assertEqual(self.router.agent.store.pdf_attachment_ids("s12"), [])
+
+        # 反例：问题本身在问 PDF 内容（含“课表”字样）不应误判为切换
+        pdf3 = self._upload_pdf("topic.pdf", ["TOPIC_MARKER_66"])
+        self.router.handle({"text": "看 PDF", "session": "s15",
+                            "attachment_ids": [pdf3["id"]]})
+        self.router.handle({"text": "看看这份 PDF 里的课表是哪门课", "session": "s15"})
+        self.assertIn("TOPIC_MARKER_66",
+                      self.llm.calls[-1]["messages"][-1]["content"])
+
+    def test_deleted_attachment_followup_degrades_gracefully(self) -> None:
+        pdf = self._upload_pdf("gone.pdf", ["GONE_MARKER_55"])
+        self.router.handle({"text": "读一下 PDF", "session": "s13",
+                            "attachment_ids": [pdf["id"]]})
+        meta = assistant_ops.resolve_attachment_ids(self.wb, [pdf["id"]])[0]
+        Path(meta["path"]).unlink()
+        resp = self.router.handle({"text": "那第 3 题呢？", "session": "s13"})
+        self.assertTrue(resp["ok"])
+        content = self.llm.calls[-1]["messages"][-1]["content"]
+        self.assertNotIn("GONE_MARKER_55", content)
+        self.assertIn("已失效", content)
+        self.assertEqual(self.router.agent.store.pdf_attachment_ids("s13"), [])
+        # 记忆清理后，下一轮不再重复失效提示
+        self.router.handle({"text": "普通问题", "session": "s13"})
+        self.assertNotIn("已失效", self.llm.calls[-1]["messages"][-1]["content"])
+
+    def test_consecutive_pdf_upload_overwrites_memory_and_resets_turns(self) -> None:
+        pdf_a = self._upload_pdf("a.pdf", ["OVERWRITE_MARKER_A"])
+        pdf_b = self._upload_pdf("b.pdf", ["OVERWRITE_MARKER_B"])
+        self.router.handle({"text": "看 A", "session": "s14",
+                            "attachment_ids": [pdf_a["id"]]})
+        self.router.handle({"text": "看 B", "session": "s14",
+                            "attachment_ids": [pdf_b["id"]]})
+        self.assertEqual(self.router.agent.store.pdf_memory_state("s14"),
+                         {"ids": [pdf_b["id"]], "followups_left": 3})
+        content = self.llm.calls[-1]["messages"][-1]["content"]
+        self.assertIn("OVERWRITE_MARKER_B", content)
+        self.assertNotIn("OVERWRITE_MARKER_A", content)
+
+
+def _multipart_payload(files):
+    """构造 multipart/form-data 请求体：files = [(name, bytes, mime), ...]。"""
+    boundary = "----wb-pdf-v2-test-boundary"
+    parts = []
+    for name, data, mime in files:
+        parts.append(("--%s\r\n" % boundary).encode("utf-8"))
+        parts.append(('Content-Disposition: form-data; name="file"; filename="%s"\r\n'
+                      % name).encode("utf-8"))
+        parts.append(("Content-Type: %s\r\n\r\n" % mime).encode("utf-8"))
+        parts.append(bytes(data))
+        parts.append(b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode("utf-8"))
+    return "multipart/form-data; boundary=%s" % boundary, b"".join(parts)
+
+
+class UploadPdfMetaTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="wb_pdf_meta_")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "wb"
+        self.root.mkdir(parents=True)
+
+    def test_upload_payload_returns_lightweight_pdf_meta(self) -> None:
+        ctype, body = _multipart_payload([
+            ("meta_ok.pdf", make_pdf_bytes(["META_MARKER"]), "application/pdf"),
+            ("meta_blank.pdf", make_pdf_bytes([""]), "application/pdf"),
+            ("meta_locked.pdf", make_pdf_bytes(["LOCKED"], password="pw"), "application/pdf"),
+            ("meta_bad.pdf", b"not a pdf", "application/pdf"),
+            ("shot.png", PNG_BYTES, "image/png"),
+        ])
+        result = assistant_ops.save_upload_payload(self.root, ctype, body)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 5)
+        by_name = {row["name"]: row for row in result["attachments"]}
+        ok_meta = by_name["meta_ok.pdf"]["pdf_meta"]
+        self.assertEqual(set(ok_meta), {"ok", "pages", "encrypted",
+                                        "has_text_sample", "truncated", "note"})
+        self.assertTrue(ok_meta["ok"])
+        self.assertEqual(ok_meta["pages"], 1)
+        self.assertFalse(ok_meta["encrypted"])
+        self.assertTrue(ok_meta["has_text_sample"])
+        self.assertFalse(ok_meta["truncated"])
+        # 响应元信息中绝不包含 PDF 正文
+        self.assertNotIn("META_MARKER", json.dumps(result, ensure_ascii=False))
+        blank_meta = by_name["meta_blank.pdf"]["pdf_meta"]
+        self.assertTrue(blank_meta["ok"])
+        self.assertFalse(blank_meta["has_text_sample"])
+        self.assertIn("扫描版", blank_meta["note"])
+        locked_meta = by_name["meta_locked.pdf"]["pdf_meta"]
+        self.assertFalse(locked_meta["ok"])
+        self.assertTrue(locked_meta["encrypted"])
+        self.assertIn("加密", locked_meta["note"])
+        bad_meta = by_name["meta_bad.pdf"]["pdf_meta"]
+        self.assertFalse(bad_meta["ok"])
+        self.assertIn("文件头", bad_meta["note"])
+        self.assertNotIn("pdf_meta", by_name["shot.png"])
+
+
+class FrontendPdfChipTests(unittest.TestCase):
+    def test_page_contains_pdf_chip_markers(self) -> None:
+        from src.web.page import PAGE
+        for marker in ("chat-att-pdf-badge", "chat-att-meta", "chat-att-pdf-hint",
+                       "chat-msg-att-pdf", "chat-msg-att-meta",
+                       "PDF · 已加密", "PDF · 无法读取", "无文本层",
+                       "PDF 可直接提问 · 追问最多 3 轮"):
+            self.assertIn(marker, PAGE, marker)
+        self.assertIn("pdf_meta", PAGE)
+
+    def test_chat_attachment_preview_item_pdf_labels_in_node(self) -> None:
+        import shutil
+        import subprocess
+        from src.web.page import PAGE
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('const CHAT_THINKING_TEXT =');
+const end = src.indexOf('function renderChatAttachments(){', start);
+if (start < 0 || end < 0) throw new Error('chat helper block missing');
+const api = new Function(src.slice(start, end) + '; return {chatAttachmentPreviewItem};')();
+process.stdout.write(JSON.stringify({
+  ok: api.chatAttachmentPreviewItem({name: 'lecture.pdf', mime: 'application/pdf',
+    pdf_meta: {ok: true, pages: 12, encrypted: false, has_text_sample: true, note: ''}}),
+  encrypted: api.chatAttachmentPreviewItem({name: 'locked.pdf', mime: 'application/pdf',
+    pdf_meta: {ok: false, pages: 0, encrypted: true, has_text_sample: false, note: 'PDF 已加密'}}),
+  blank: api.chatAttachmentPreviewItem({name: 'scan.pdf', mime: 'application/pdf',
+    pdf_meta: {ok: true, pages: 2, encrypted: false, has_text_sample: false, note: '可能为扫描版'}}),
+  bad: api.chatAttachmentPreviewItem({name: 'bad.pdf', mime: 'application/pdf',
+    pdf_meta: {ok: false, pages: 0, encrypted: false, has_text_sample: false, note: '文件头错误'}}),
+  image: api.chatAttachmentPreviewItem({name: 'hw.png', mime: 'image/png',
+    preview_url: '/api/assistant/attachments/att-1/preview'})
+}));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8", newline="\n")
+            harness_path = Path(tmp) / "pdf_chip.js"
+            harness_path.write_text(harness, encoding="utf-8", newline="\n")
+            cp = subprocess.run([node, str(harness_path), str(js_path)],
+                                capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json.loads(cp.stdout)
+        self.assertTrue(result["ok"]["isPdf"])
+        self.assertEqual(result["ok"]["pdfLabel"], "PDF · 12 页")
+        self.assertFalse(result["ok"]["isImage"])
+        self.assertEqual(result["encrypted"]["pdfLabel"], "PDF · 已加密")
+        self.assertIn("加密", result["encrypted"]["pdfHint"])
+        self.assertIn("无文本层", result["blank"]["pdfLabel"])
+        self.assertEqual(result["bad"]["pdfLabel"], "PDF · 无法读取")
+        self.assertTrue(result["image"]["isImage"])
+        self.assertFalse(result["image"]["isPdf"])
+        self.assertEqual(result["image"]["src"],
+                         "/api/assistant/attachments/att-1/preview")
 
 
 if __name__ == "__main__":

@@ -471,6 +471,9 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   justify-content:center;border-radius:6px;background:var(--soft);flex:none;font-size:16px}
 .chat-msg-att-name{font-size:11.5px;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;max-width:130px}
+.chat-msg-att-meta{font-size:10px;color:var(--muted);white-space:nowrap;flex:none}
+.chat-msg-att-icon.chat-msg-att-pdf{font-size:10px;font-weight:700;color:var(--red);
+  background:var(--red-bg);border:1px solid var(--red-line)}
 @keyframes chatBreathe{0%,100%{opacity:.55}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.bubble.chat-thinking{animation:none}}
 .llm-form{display:flex;flex-direction:column;gap:9px;margin-top:14px;padding:12px;
@@ -498,6 +501,12 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
   font-size:20px}
 .chat-att-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .chat-att-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-att-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:9px;line-height:1.25;color:var(--muted)}
+.chat-att-pdf-thumb .chat-att-pdf-badge{display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:700;letter-spacing:.02em;color:var(--red);background:var(--red-bg);
+  border:1px solid var(--red-line);border-radius:5px;padding:1px 5px;line-height:1.25}
+.chat-att-pdf-hint{font-size:10.5px;color:var(--muted);flex:none}
 .chat-att-remove{position:absolute;top:-5px;right:0;border:0;width:20px;height:20px;
   border-radius:50%;background:#111827;color:#fff;font-size:12px;line-height:1;
   cursor:pointer;padding:0}
@@ -6922,7 +6931,22 @@ function chatAttachmentPreviewItem(item){
   const mime = String((item && (item.mime || item.type)) || "");
   const isImage = /^image\//.test(mime) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
   const src = String((item && (item.preview_url || item.local_url)) || "");
-  return {name, isImage, src: isImage ? src : ""};
+  const isPdf = !isImage && (/pdf/i.test(mime) || /\.pdf$/i.test(name));
+  let pdfLabel = "";
+  let pdfHint = "";
+  if(isPdf){
+    const meta = (item && item.pdf_meta && typeof item.pdf_meta === "object") ? item.pdf_meta : null;
+    if(meta){
+      pdfHint = String(meta.note || "");
+      if(meta.encrypted){ pdfLabel = "PDF · 已加密"; }
+      else if(meta.ok === false){ pdfLabel = "PDF · 无法读取"; }
+      else if(Number(meta.pages) > 0){
+        pdfLabel = "PDF · " + Number(meta.pages) + " 页";
+        if(meta.has_text_sample === false){ pdfLabel += " · 无文本层"; }
+      }else{ pdfLabel = "PDF"; }
+    }else{ pdfLabel = "PDF"; }
+  }
+  return {name, isImage, src: isImage ? src : "", isPdf, pdfLabel, pdfHint};
 }
 function chatErrorBubbleText(err){
   let detail = "";
@@ -6938,12 +6962,17 @@ function renderChatAttachments(){
   if(!strip) return;
   if(!CHAT_ATTACHMENTS.length){ strip.hidden = true; strip.innerHTML = ""; return; }
   strip.hidden = false;
+  const previews = CHAT_ATTACHMENTS.map(item=>Object.assign({item}, {preview: chatAttachmentPreviewItem(item)}));
+  const pdfCount = previews.filter(entry=>entry.preview.isPdf).length;
   strip.innerHTML = `<span class="chat-att-count">已选 ${CHAT_ATTACHMENTS.length} 个附件</span>` +
-    CHAT_ATTACHMENTS.map(item=>`
-      <div class="chat-att-item" data-chat-att="${esc(item.id)}" title="${esc(item.name || "")}">
-        <div class="chat-att-thumb">${item.local_url && /^image\//.test(String(item.mime || item.type || ""))
-          ? `<img src="${esc(item.local_url)}" alt="${esc(item.name || "")}">` : "📎"}</div>
+    (pdfCount ? `<span class="chat-att-pdf-hint" title="发送后可直接追问 PDF 内容，最多连续 3 轮">PDF 可直接提问 · 追问最多 3 轮</span>` : "") +
+    previews.map(({item, preview})=>`
+      <div class="chat-att-item" data-chat-att="${esc(item.id)}" title="${esc(preview.pdfHint || item.name || "")}">
+        <div class="chat-att-thumb${preview.isPdf ? " chat-att-pdf-thumb" : ""}">${preview.isImage && item.local_url && /^image\//.test(String(item.mime || item.type || ""))
+          ? `<img src="${esc(item.local_url)}" alt="${esc(item.name || "")}">`
+          : (preview.isPdf ? `<span class="chat-att-pdf-badge">PDF</span>` : "📎")}</div>
         <span class="chat-att-name">${esc(item.name || "")}</span>
+        ${preview.isPdf ? `<span class="chat-att-meta">${esc(preview.pdfLabel)}</span>` : ""}
         <button type="button" class="chat-att-remove" data-chat-att-remove="${esc(item.id)}"
           title="移除" aria-label="移除附件">×</button>
       </div>`).join("");
@@ -7288,14 +7317,20 @@ function appendChatOptimisticUser(log, text, attachments){
         row.appendChild(img);
       }else{
         const icon = document.createElement("span");
-        icon.className = "chat-msg-att-icon";
-        icon.textContent = "📎";
+        icon.className = "chat-msg-att-icon" + (preview.isPdf ? " chat-msg-att-pdf" : "");
+        icon.textContent = preview.isPdf ? "PDF" : "📎";
         row.appendChild(icon);
       }
       const name = document.createElement("span");
       name.className = "chat-msg-att-name";
       name.textContent = preview.name;
       row.appendChild(name);
+      if(preview.isPdf && preview.pdfLabel){
+        const meta = document.createElement("span");
+        meta.className = "chat-msg-att-meta";
+        meta.textContent = preview.pdfLabel;
+        row.appendChild(meta);
+      }
       box.appendChild(row);
     });
     wrap.appendChild(box);

@@ -197,9 +197,15 @@ def save_upload_payload(root: str | Path, content_type: str,
         raise AssistantError("附件总大小需在 30MB 以内。")
     saved = []
     for item in files:
-        saved.append(save_attachment(
+        row = save_attachment(
             root, item["filename"], item["data"],
-            content_type=item["content_type"]))
+            content_type=item["content_type"])
+        pdf_meta = pdf_upload_meta(row.get("path"), root=root,
+                                   mime=str(row.get("mime") or ""))
+        if pdf_meta is not None:
+            row = dict(row)
+            row["pdf_meta"] = pdf_meta
+        saved.append(row)
     return {
         "ok": True,
         "attachment_ids": [row["id"] for row in saved],
@@ -436,6 +442,35 @@ def extract_pdf_text(path: str | Path, *, max_pages: int = PDF_MAX_PAGES_DEFAULT
     while len(_PDF_TEXT_CACHE) > PDF_CACHE_LIMIT:
         _PDF_TEXT_CACHE.popitem(last=False)
     return dict(result)
+
+
+def _is_pdf_attachment_name(name: Any, mime: Any = "") -> bool:
+    clean = str(mime or "").split(";", 1)[0].strip().lower()
+    return clean == PDF_MIME or str(name or "").strip().lower().endswith(".pdf")
+
+
+def pdf_upload_meta(path: str | Path, *, root: str | Path | None = None,
+                    mime: str = "") -> dict[str, Any] | None:
+    """上传响应附带的轻量 PDF 元信息（绝不含正文）；非 PDF 附件返回 None。
+
+    复用 ``extract_pdf_text`` 的校验与进程内缓存，因此上传后的首轮对话抽取
+    会直接命中缓存；响应只保留页数/加密/是否有文本层等轻量字段。
+    """
+    name = Path(str(path or "")).name
+    if not _is_pdf_attachment_name(name, mime):
+        return None
+    info = extract_pdf_text(path, max_pages=PDF_MAX_PAGES_DEFAULT,
+                            max_chars=PDF_MAX_CHARS_DEFAULT,
+                            root=root, mime=mime)
+    note = str(info.get("note") or "")
+    return {
+        "ok": bool(info.get("ok")),
+        "pages": int(info.get("pages") or 0),
+        "encrypted": bool(not info.get("ok") and "加密" in note),
+        "has_text_sample": bool(info.get("ok") and info.get("text")),
+        "truncated": bool(info.get("truncated")),
+        "note": note,
+    }
 
 
 # ------------------------------------------------------------ 邮件钩子 ----
