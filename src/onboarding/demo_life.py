@@ -237,7 +237,7 @@ def _ensure_space(workspace: Workspace, spec: dict[str, Any]) -> None:
                     "This PDF is generated locally for preview testing.",
                 ]))
         else:
-            target.write_text(text, encoding="utf-8")
+            target.write_text(text, encoding="utf-8", newline="\n")
 
 
 def load_life_demo(workspace: Workspace) -> dict[str, Any]:

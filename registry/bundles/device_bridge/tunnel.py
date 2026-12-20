@@ -205,7 +205,7 @@ class TunnelManager:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             temp = self.state_file.with_suffix(".json.tmp")
             temp.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
-                            encoding="utf-8")
+                            encoding="utf-8", newline="\n")
             os.replace(temp, self.state_file)
 
     def _recover(self) -> None:

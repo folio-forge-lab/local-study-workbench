@@ -91,18 +91,24 @@ class CatalogTests(unittest.TestCase):
             bundle = ROOT / entry["bundle_path"]
             self.assertTrue((bundle / "plugin.json").is_file(), bundle)
 
-    def test_official_device_bridge_plugin_uses_lf_and_matches_copy(self) -> None:
-        bundle = (ROOT / "registry" / "bundles" / "device_bridge"
-                  / "plugin.py")
-        bundle_bytes = bundle.read_bytes()
-        self.assertNotIn(b"\r\n", bundle_bytes,
-                         "官方插件包源不应包含 CRLF")
-        # 干净 CI 中 plugins/ 安装区可能不存在；仅存在时校验副本逐字节一致。
-        installed = ROOT / "plugins" / "device_bridge" / "plugin.py"
-        if installed.is_file():
-            self.assertEqual(
-                installed.read_bytes(), bundle_bytes,
-                "plugins 副本与官方包源不一致（疑似 CRLF 漂移）")
+    def test_official_device_bridge_plugins_use_lf_and_match_copies(self) -> None:
+        bundle_dir = ROOT / "registry" / "bundles" / "device_bridge"
+        installed_dir = ROOT / "plugins" / "device_bridge"
+        bundles = sorted(bundle_dir.glob("*.py"))
+        self.assertTrue(bundles)
+        for bundle in bundles:
+            bundle_bytes = bundle.read_bytes()
+            self.assertNotIn(
+                b"\r\n", bundle_bytes,
+                f"官方插件包源不应包含 CRLF：{bundle.relative_to(ROOT)}")
+            # 干净 CI 中 plugins/ 安装区可能不存在；仅存在时校验副本逐字节一致。
+            if installed_dir.is_dir():
+                installed = installed_dir / bundle.name
+                self.assertTrue(installed.is_file(), installed)
+                self.assertEqual(
+                    installed.read_bytes(), bundle_bytes,
+                    f"plugins 副本与官方包源不一致（疑似 CRLF 漂移）："
+                    f"{bundle.name}")
 
     def test_invalid_entries_are_rejected(self) -> None:
         bad_entries = [
