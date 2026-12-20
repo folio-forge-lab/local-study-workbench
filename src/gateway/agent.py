@@ -69,6 +69,9 @@ _PDF_UNRELATED_SWITCH_RE = re.compile(
     r"(?:ddl|待办|课表|课程表|天气|日程|通知|邮件)"
     r"|(?:发|写|发送|收|查)(?:一封|封|个)?\s*(?:邮件|email|mail)",
     re.I)
+_PDF_DOC_REFERENCE_RE = re.compile(
+    r"(?:pdf|文档|附件|这份|这篇|这段|这页|里面|上面|文中|上文|上述|该文件|本文件)",
+    re.I)
 
 
 def _is_pdf_clear_command(text: Any) -> bool:
@@ -77,7 +80,11 @@ def _is_pdf_clear_command(text: Any) -> bool:
 
 def _is_pdf_unrelated_switch(text: Any) -> bool:
     clean = str(text or "").strip()
-    return bool(clean and _PDF_UNRELATED_SWITCH_RE.search(clean))
+    if not clean or _PDF_DOC_REFERENCE_RE.search(clean):
+        # 问题本身在指代当前文档（如“把这份 PDF 里的 DDL 列成表”）时不算切换；
+        # 显式清除指令由 _is_pdf_clear_command 单独判定并优先执行。
+        return False
+    return bool(_PDF_UNRELATED_SWITCH_RE.search(clean))
 
 
 def _is_pdf_attachment(item: Any) -> bool:

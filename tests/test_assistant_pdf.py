@@ -425,6 +425,25 @@ class AgentPdfInjectionTests(unittest.TestCase):
         self.assertIn("TOPIC_MARKER_66",
                       self.llm.calls[-1]["messages"][-1]["content"])
 
+    def test_document_reference_questions_are_not_treated_as_switch(self) -> None:
+        keep = ["把这份 PDF 里的 DDL 列成表", "里面那封邮件截止时间是什么",
+                "文档里写了课表吗"]
+        switch = ["查一下今天的课表", "看看我有哪些 DDL", "今天天气怎么样"]
+        for text in keep:
+            self.assertFalse(agent_mod._is_pdf_unrelated_switch(text), text)
+        for text in switch:
+            self.assertTrue(agent_mod._is_pdf_unrelated_switch(text), text)
+        self.assertTrue(agent_mod._is_pdf_clear_command("忘掉这份 PDF"))
+        # 端到端：文档内提及 DDL 的追问仍注入 PDF 并消耗追问轮数
+        pdf = self._upload_pdf("docref.pdf", ["DOCREF_MARKER_31"])
+        self.router.handle({"text": "看 PDF", "session": "s16",
+                            "attachment_ids": [pdf["id"]]})
+        self.router.handle({"text": "把这份 PDF 里的 DDL 列成表", "session": "s16"})
+        self.assertIn("DOCREF_MARKER_31",
+                      self.llm.calls[-1]["messages"][-1]["content"])
+        self.assertEqual(
+            self.router.agent.store.pdf_memory_state("s16")["followups_left"], 2)
+
     def test_deleted_attachment_followup_degrades_gracefully(self) -> None:
         pdf = self._upload_pdf("gone.pdf", ["GONE_MARKER_55"])
         self.router.handle({"text": "读一下 PDF", "session": "s13",
