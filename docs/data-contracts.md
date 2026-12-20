@@ -137,9 +137,13 @@
    禁止写入、移动、删除、改权限；扫描失败只记 `warnings`，不改上游。
 2. 工作区只保存**索引与指针**（`sessions_index.json` 等），不复制上游大文件。
 3. 上游清单字段对齐（`session_manifest.json`，schema 1.0）：
-   `session.{session_id,title,lecture_date,section,domain,notes_prefix,media_kind}`、
+   `session.{session_id,title,lecture_date,section,domain,semester?,notes_prefix,media_kind}`、
    `artifacts.{notes_markdown,notes_tex,notes_pdf,...}.{path,sha256,size_bytes}`、
    `compile.status`、`generated_at`、`pipeline_version`。
+   `session.semester` 为可选字段（`local-study-core` `29660a3` 起透传）；导入包
+   `POST /api/v1/import/bundle` 按 `course.semester` →
+   `metadata.session_manifest.session.semester` → `session.semester` 顺序读取
+   （去除首尾空白），均为空时落入当前活跃学期；未登记学期会自动登记并返回 warning。
    `_compendium/compendium_manifest.json` 对齐
    `{schema_version,pipeline_version,prefix,generated_at,lectures[],outputs{},compile,warnings}`。
 
@@ -316,8 +320,9 @@
 
 - 课程条目的 `semester` 指向学期 id；迁移前的旧值写入
   `legacy_semester` 并登记为别名，读取路径按「新分桶 → 旧路径」兜底；
-- 历史学期在界面中只读；导入包优先读取
-  `metadata.session_manifest.session.semester`，缺失时落入当前活跃学期。
+- 历史学期在界面中只读；导入包按 `course.semester` →
+  `metadata.session_manifest.session.semester` → `session.semester` 顺序读取，
+  均缺失时落入当前活跃学期（未登记学期自动登记并返回 warning）。
 
 ---
 
@@ -2434,7 +2439,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v13`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v14`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
