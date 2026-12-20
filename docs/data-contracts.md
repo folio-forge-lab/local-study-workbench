@@ -1423,7 +1423,7 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `workspace.json.gateway.token` > `state/gateway_token.txt`；
   配置了 Token 时要求 `Authorization: Bearer <token>`（或 `X-Gateway-Token`），
   否则返回 401；
-- 指令请求体 JSON 上限 64KB；导入接口与插件 `api_handlers` 路由上限 128MB；
+- 指令请求体 JSON 上限 64KB；导入接口与插件 `api_handlers` 路由上限 128,625,322 字节；
   `GET /health` 无鉴权返回服务状态与可用接口（含 `commands` 路径）；
 - 插件的 `api_handlers`（GET / POST）在 8766 与 8765 同路径动态注册；
   POST 插件路由与其它网关 POST 共用 Bearer Token 校验；
@@ -1931,8 +1931,8 @@ Study Pack 插件注册。插件未启用时调用这些动作返回 `plugin_dis
 | `course.slug` | 是 | `^[a-z0-9][a-z0-9._-]{0,63}$`；不存在时自动注册 |
 | `course.display_name` / `domain` / `semester` | 否 | 课程元数据 |
 | `session` | 否 | `session_id` / `title` / `lecture_date` / `section` |
-| `notes.markdown` / `notes.tex` | 否 | 单文件 ≤ 5MB |
-| `notes.pdf_base64` / `pdf_name` | 否 | 必须 `%PDF-` 开头，≤ 80MB；文件名会清洗 |
+| `notes.markdown` / `notes.tex` | 否 | 单文本字段 ≤ 5,242,880 **字符**（`MAX_TEXT_CHARS = 5 * 1024 * 1024`）；纯 ASCII 下大于约 5 MiB 会先被长度上限拒绝，中文 UTF-8 通常不受 8 MiB 字节上限触发 |
+| `notes.pdf_base64` / `pdf_name` | 否 | 必须 `%PDF-` 开头，解码后 PDF ≤ 80 MiB（`83,886,080` 字节，`MAX_PDF_BYTES`）；文件名会清洗 |
 | `bricks` | 否 | 数组或含 `bricks` 的对象；每块至少 `brick_id` + `title` |
 | `questions` | 否 | 数组或含 `questions` 的对象；启用 Study Pack 后由导入钩子写入 `bank/question_bank.json` 并重建 FTS |
 | `metadata` | 否 | 原样写入 `metadata.json`，不参与索引 |
@@ -1959,7 +1959,14 @@ courses/<slug>/imports/<import_id>/
 - 知识砖只存档，不自动合并进 `bricks/` 与掌握度，避免污染复习状态；
 - 载荷键 `bricks` / `questions` 交给已启用插件声明的 `import_hooks` 处理；
   插件未启用时 `bricks` 仍按旧契约归档，`questions` 忽略并给出 warning；
-- 请求体上限 128MB；非法 Base64、非 PDF、非法 slug、缺砖块字段均返回 400；
+- **导入上限（与服务端常量精确对齐）**：
+  - 单文本字段上限 `5,242,880` **字符**（`MAX_TEXT_CHARS = 5 * 1024 * 1024`）；纯 ASCII
+    下大于约 5 MiB 会先被长度上限拒绝，中文 UTF-8 通常不受 8 MiB 字节上限触发；
+  - PDF 解码上限 `80 MiB`（`83,886,080` 字节，`MAX_PDF_BYTES`）；
+  - 整包 HTTP 请求体上限 `128,625,322` 字节（`MAX_IMPORT_BYTES = int(80 MiB * 4 / 3) + 16 MiB`，
+    含 base64 膨胀与 JSON 开销；理论极限 80 MiB PDF + 双 8 MiB 文本会超限，网关在读取正文前
+    直接返回 HTTP 400 `请求体为空或过大`）；
+- 非法 Base64、非 PDF、非法 slug、缺砖块字段均返回 400；
 - 响应：
 
 ```json

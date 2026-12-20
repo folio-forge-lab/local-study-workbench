@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import subprocess
 import sys
@@ -23,6 +24,11 @@ sys.path.insert(0, str(ROOT))
 from _demo_support import copy_demo, load_json  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import CommandRouter, create_server  # noqa: E402
+from src.gateway.imports import (  # noqa: E402
+    MAX_IMPORT_BYTES,
+    MAX_PDF_BYTES,
+    MAX_TEXT_CHARS,
+)
 from src.plugins.health import register_external_probes  # noqa: E402
 from src.web import data as web_data  # noqa: E402
 
@@ -463,6 +469,48 @@ class GatewayImportTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(request, timeout=30)
         self.assertEqual(ctx.exception.code, 401)
+
+    def test_import_text_char_limit_boundary_returns_400(self) -> None:
+        # 随机端口 localhost:0 + 临时工作区（setUp 已隔离，绝不触达 8765/8766）。
+        self.assertEqual(MAX_TEXT_CHARS, 5_242_880)
+        self.assertEqual(MAX_PDF_BYTES, 83_886_080)
+        self.assertEqual(MAX_IMPORT_BYTES, 128_625_322)
+        payload = self._bundle(
+            import_id="demo-too-long",
+            notes={"markdown": "A" * (MAX_TEXT_CHARS + 1)},
+        )
+        request = urllib.request.Request(
+            self.base + "/api/v1/import/bundle",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", **self.auth},
+            method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=60)
+        self.assertEqual(ctx.exception.code, 400)
+        error = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertFalse(error["ok"])
+        self.assertIn("notes.markdown 超过长度上限（5242880 字符）。",
+                      error["error"]["message"])
+
+    def test_import_content_length_over_limit_returns_400_without_body(self) -> None:
+        host, port = self.server.server_address[:2]
+        connection = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            connection.putrequest("POST", "/api/v1/import/bundle")
+            connection.putheader("Host", f"localhost:{port}")
+            connection.putheader("Authorization",
+                                 self.auth["Authorization"])
+            connection.putheader("Content-Type", "application/json")
+            connection.putheader("Content-Length", str(MAX_IMPORT_BYTES + 1))
+            connection.endheaders()
+            response = connection.getresponse()
+            raw = response.read().decode("utf-8")
+        finally:
+            connection.close()
+        self.assertEqual(response.status, 400)
+        error = json.loads(raw)
+        self.assertFalse(error["ok"])
+        self.assertEqual(error["error"], "请求体为空或过大")
 
 
 if __name__ == "__main__":
