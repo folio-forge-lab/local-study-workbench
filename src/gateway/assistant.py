@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shutil
+from collections import OrderedDict
 from datetime import datetime
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -249,6 +250,192 @@ def resolve_attachment_ids(root: str | Path,
         seen.add(ident)
         out.append(meta)
     return out
+
+
+# ------------------------------------------------------------ PDF 文本抽取 ----
+PDF_MIME = "application/pdf"
+PDF_MAX_PAGES_DEFAULT = 40
+PDF_MAX_CHARS_DEFAULT = 16000
+PDF_SCANNED_NOTE = "可能为扫描版或无文本层，已无法抽取正文，可改为上传截图或手动录入。"
+PDF_MISSING_BACKEND_NOTE = (
+    "未安装 pypdf 依赖，无法抽取 PDF 文本；可改为上传截图或手动录入。")
+PDF_CACHE_LIMIT = 16
+_PDF_TEXT_CACHE: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
+
+
+def _pdf_result(*, ok: bool, pages: int = 0, pages_read: int = 0,
+                chars: int = 0, text: str = "", truncated: bool = False,
+                note: str = "") -> dict[str, Any]:
+    return {
+        "ok": bool(ok),
+        "pages": max(0, int(pages or 0)),
+        "pages_read": max(0, int(pages_read or 0)),
+        "chars": max(0, int(chars or 0)),
+        "text": str(text or ""),
+        "truncated": bool(truncated),
+        "note": str(note or ""),
+    }
+
+
+def _has_symlink_component(path: Path, stop: Path | None = None) -> bool:
+    """路径自身或其上级（到 stop 为止）含符号链接 / Windows junction 即视为不安全。"""
+    current = path.absolute()
+    while True:
+        try:
+            if current.is_symlink():
+                return True
+            is_junction = getattr(current, "is_junction", None)
+            if callable(is_junction) and is_junction():
+                return True
+        except OSError:
+            return True
+        if stop is not None and current == stop:
+            return False
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
+def extract_pdf_text(path: str | Path, *, max_pages: int = PDF_MAX_PAGES_DEFAULT,
+                     max_chars: int = PDF_MAX_CHARS_DEFAULT,
+                     root: str | Path | None = None,
+                     mime: str = "") -> dict[str, Any]:
+    """只读抽取 PDF 文本节选（不落盘、不打印正文）。
+
+    返回 ``{ok, pages, pages_read, chars, text, truncated, note}``：
+    - ``root`` 给定时会校验解析后的真实路径必须位于 ``attachments_dir(root)``
+      之内（防止路径穿越），并拒绝符号链接 / junction；
+    - 延迟导入 ``pypdf``，缺失时返回可读说明而不是抛异常；
+    - 加密、损坏、非 PDF 文件头、扫描版无文本层均给出明确 note；
+    - 按「真实路径 + 大小 + mtime + 上限」做进程内轻量缓存，同一附件追问不重复解析。
+    """
+    if not str(path or "").strip():
+        return _pdf_result(ok=False, note="PDF 路径为空。")
+    try:
+        raw_path = Path(str(path))
+    except (TypeError, ValueError):
+        return _pdf_result(ok=False, note="PDF 路径无效。")
+    base: Path | None = None
+    if root is not None:
+        try:
+            base = attachments_dir(root).resolve()
+        except OSError:
+            return _pdf_result(ok=False, note="附件目录不可用。")
+        if _has_symlink_component(raw_path, stop=base):
+            return _pdf_result(ok=False, note="已拒绝符号链接形式的 PDF 附件。")
+    elif _has_symlink_component(raw_path):
+        return _pdf_result(ok=False, note="已拒绝符号链接形式的 PDF 附件。")
+    try:
+        if not raw_path.exists() or not raw_path.is_file():
+            return _pdf_result(ok=False, note="PDF 文件不存在或不可读。")
+        resolved = raw_path.resolve(strict=True)
+    except OSError:
+        return _pdf_result(ok=False, note="PDF 文件不存在或不可读。")
+    if base is not None:
+        try:
+            resolved.relative_to(base)
+        except ValueError:
+            return _pdf_result(ok=False, note="PDF 路径不在附件目录内，已拒绝读取。")
+    suffix_pdf = raw_path.suffix.lower() == ".pdf"
+    mime_pdf = str(mime or "").split(";", 1)[0].strip().lower() == PDF_MIME
+    if not suffix_pdf and not mime_pdf:
+        return _pdf_result(ok=False, note="不是 PDF 附件（需 .pdf / application/pdf）。")
+    try:
+        stat = resolved.stat()
+    except OSError:
+        return _pdf_result(ok=False, note="PDF 文件不存在或不可读。")
+    if stat.st_size <= 0:
+        return _pdf_result(ok=False, note="PDF 文件为空（0 字节）。")
+    try:
+        with resolved.open("rb") as stream:
+            head = stream.read(5)
+    except OSError:
+        return _pdf_result(ok=False, note="PDF 文件不存在或不可读。")
+    if head != b"%PDF-":
+        return _pdf_result(ok=False, note="文件头不是有效的 PDF（缺少 %PDF- 标识）。")
+
+    limit_pages = max(1, int(max_pages or PDF_MAX_PAGES_DEFAULT))
+    limit_chars = max(1, int(max_chars or PDF_MAX_CHARS_DEFAULT))
+    cache_key = (str(resolved), int(stat.st_size), int(stat.st_mtime_ns),
+                 limit_pages, limit_chars)
+    cached = _PDF_TEXT_CACHE.get(cache_key)
+    if cached is not None:
+        _PDF_TEXT_CACHE.move_to_end(cache_key)
+        return dict(cached)
+
+    try:
+        from pypdf import PdfReader  # 延迟导入：缺依赖时返回可读错误
+    except Exception:  # noqa: BLE001
+        return _pdf_result(ok=False, note=PDF_MISSING_BACKEND_NOTE)
+    try:
+        reader = PdfReader(str(resolved))
+    except Exception:  # noqa: BLE001
+        return _pdf_result(ok=False, note="PDF 解析失败：文件可能损坏或格式不受支持。")
+    try:
+        if getattr(reader, "is_encrypted", False):
+            try:
+                decrypted = reader.decrypt("")
+            except Exception:  # noqa: BLE001
+                decrypted = 0
+            if not decrypted:
+                try:
+                    page_count = len(reader.pages)
+                except Exception:  # noqa: BLE001
+                    page_count = 0
+                return _pdf_result(
+                    ok=False, pages=page_count,
+                    note="PDF 已加密，无法抽取正文；请解除密码后再上传，或改为上传截图。")
+        pages = len(reader.pages)
+    except Exception:  # noqa: BLE001
+        return _pdf_result(ok=False, note="PDF 解析失败：文件可能损坏或格式不受支持。")
+
+    chunks: list[str] = []
+    total = 0
+    pages_read = 0
+    chars_cut = False
+    for index in range(min(pages, limit_pages)):
+        try:
+            page_text = reader.pages[index].extract_text() or ""
+        except Exception:  # noqa: BLE001
+            return _pdf_result(
+                ok=False, pages=pages, pages_read=pages_read,
+                note="PDF 解析失败：读取第 %d 页时出错（文件可能损坏）。" % (index + 1))
+        pages_read += 1
+        page_text = str(page_text).replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not page_text:
+            continue
+        remaining = limit_chars - total
+        if remaining <= 0:
+            chars_cut = True
+            break
+        if len(page_text) > remaining:
+            chunks.append(page_text[:remaining])
+            total += remaining
+            chars_cut = True
+            break
+        chunks.append(page_text)
+        total += len(page_text)
+
+    text = "\n\n".join(chunks).strip()
+    if not text:
+        result = _pdf_result(ok=True, pages=pages, pages_read=pages_read,
+                             chars=0, text="", truncated=False,
+                             note=PDF_SCANNED_NOTE)
+    else:
+        notes: list[str] = []
+        if pages_read < pages:
+            notes.append("仅读取前 %d/%d 页" % (pages_read, pages))
+        if chars_cut:
+            notes.append("正文超过 %d 字符已截断" % limit_chars)
+        result = _pdf_result(ok=True, pages=pages, pages_read=pages_read,
+                             chars=len(text), text=text,
+                             truncated=bool(chars_cut or pages_read < pages),
+                             note="；".join(notes))
+    _PDF_TEXT_CACHE[cache_key] = dict(result)
+    while len(_PDF_TEXT_CACHE) > PDF_CACHE_LIMIT:
+        _PDF_TEXT_CACHE.popitem(last=False)
+    return dict(result)
 
 
 # ------------------------------------------------------------ 邮件钩子 ----

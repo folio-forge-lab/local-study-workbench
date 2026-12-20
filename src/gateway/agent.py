@@ -45,6 +45,19 @@ SPECIAL_READ_TOOLS = ("academic_calendar", "feed_widgets")
 PLUGIN_TOOL = "plugin"
 MAIL_TOOLS = ("draft_email", "mail_confirm", "mail_cancel", "mail_update")
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+PDF_MIME = "application/pdf"
+PDF_MAX_PAGES = 40
+PDF_PER_FILE_MAX_CHARS = 16000
+PDF_TOTAL_CHARS_BUDGET = 32000
+PDF_CONTEXT_TITLE = "【附件 PDF 文本节选（本地抽取，仅作上下文参考）】"
+
+
+def _is_pdf_attachment(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    mime = str(item.get("mime") or "").split(";", 1)[0].strip().lower()
+    name = str(item.get("name") or item.get("path") or "").lower()
+    return mime == PDF_MIME or name.endswith(".pdf")
 
 AGENT_SYSTEM = (
     "你是 FolioForge 本地学习工作台的对话助手。说话自然、简洁、靠谱，默认用中文。"
@@ -195,6 +208,35 @@ class AgentSessionStore:
             if role in ("user", "assistant") and content:
                 out.append({"role": role, "content": content})
         return out[-self.max_messages:]
+
+    def remember_pdf_attachments(self, session_id: str,
+                                 attachment_ids: list[Any] | None, *,
+                                 now: datetime | None = None) -> None:
+        """记住本会话最近一次上传的 PDF 附件 id（仅元数据，不含正文）。"""
+        session_id = sanitize_session_id(session_id)
+        stamp = _now_iso(now)
+        ids = [str(item or "").strip() for item in (attachment_ids or [])]
+        ids = [item for item in ids if item][:9]
+        with self._lock():
+            sessions = self._prune(self._read(), now)
+            entry = sessions.get(session_id)
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            entry["pdf_attachment_ids"] = ids
+            entry["updated_at"] = stamp
+            sessions[session_id] = entry
+            self._write(sessions)
+
+    def pdf_attachment_ids(self, session_id: str, *,
+                           now: datetime | None = None) -> list[str]:
+        session_id = sanitize_session_id(session_id)
+        with self._lock():
+            sessions = self._prune(self._read(), now)
+            entry = sessions.get(session_id) if isinstance(
+                sessions.get(session_id), dict) else {}
+        raw = entry.get("pdf_attachment_ids") if isinstance(entry, dict) else []
+        if not isinstance(raw, list):
+            return []
+        return [str(item).strip() for item in raw if str(item or "").strip()]
 
     def append(self, session_id: str, user: str, assistant: str, *,
                mode: str = "", now: datetime | None = None) -> None:
@@ -376,8 +418,15 @@ class AgentEngine:
                 lines.append("- %s（名称：%s；路径：%s；ID：%s）" % (
                     ident or "附件", item.get("name") or "附件",
                     item.get("path") or "", ident or "无"))
-            lines.append("以上图片已随本次请求附带，可直接查看并按内容识别页数、题号、"
-                         "收件人/主题/正文；使用 draft_email 时本次附件会自动绑定到草稿。")
+            images = [item for item in attachments if not _is_pdf_attachment(item)]
+            pdfs = [item for item in attachments if _is_pdf_attachment(item)]
+            if images:
+                lines.append("以上图片已随本次请求附带（多模态），可直接查看并按内容识别页数、题号、"
+                             "收件人/主题/正文；使用 draft_email 时本次附件会自动绑定到草稿。")
+            if pdfs:
+                lines.append("其中 PDF 不随多模态发送，已在本机抽取文本节选并附在用户消息的"
+                             "【附件 PDF 文本节选】块中；请直接依据节选内容作答，"
+                             "节选缺失或被截断时如实说明；使用 draft_email 时本次 PDF 附件同样会绑定到草稿。")
             extras.append("\n".join(lines))
         if mail_draft:
             payload = {
@@ -436,6 +485,68 @@ class AgentEngine:
                     messages, system=system, attachments=image_paths)
         return self.router.llm.complete_messages(messages, system=system)
 
+    def _pdf_context_block(self, session_id: str,
+                           attachments: list[dict[str, Any]] | None
+                           ) -> tuple[str, list[dict[str, Any]]]:
+        """构造本轮注入的 PDF 文本节选块（仅用于当前 LLM 请求，不写入会话历史）。
+
+        多轮策略：本轮带 PDF 时抽取并记住这些 attachment_id；后续追问未带附件时，
+        沿用本会话最近一次 PDF 附件 id，从 extraction 缓存读取节选再注入一次
+        （每轮提示词里只出现一份、不会随历史累加）；上传了新的非 PDF 附件时不沿用。
+        """
+        root = self.router.workspace.root
+        current = [item for item in (attachments or []) if isinstance(item, dict)]
+        pdfs = [item for item in current if _is_pdf_attachment(item)]
+        if pdfs:
+            self.store.remember_pdf_attachments(
+                session_id, [str(item.get("id") or "") for item in pdfs])
+            target = pdfs
+        elif current:
+            target = []
+        else:
+            remembered = self.store.pdf_attachment_ids(session_id)
+            target = [item for item in assistant_ops.resolve_attachment_ids(
+                root, remembered) if _is_pdf_attachment(item)] if remembered else []
+        if not target:
+            return "", []
+        remaining = PDF_TOTAL_CHARS_BUDGET
+        sections: list[str] = []
+        used: list[dict[str, Any]] = []
+        for item in target:
+            name = str(item.get("name") or "附件.pdf")
+            header = "【附件 PDF 文本节选：%s】" % name
+            if remaining <= 0:
+                sections.append(
+                    "%s\n（已达本轮 PDF 文本总预算 %d 字符，其余附件未展开）"
+                    % (header, PDF_TOTAL_CHARS_BUDGET))
+                continue
+            info = assistant_ops.extract_pdf_text(
+                item.get("path"),
+                max_pages=PDF_MAX_PAGES,
+                max_chars=min(PDF_PER_FILE_MAX_CHARS, remaining),
+                root=root, mime=str(item.get("mime") or ""))
+            used.append(item)
+            if not info.get("ok"):
+                sections.append("%s\n（无法抽取正文：%s）" % (
+                    header, info.get("note") or "PDF 解析失败。"))
+                continue
+            meta = "共 %d 页，已读取 %d 页，节选 %d 字符" % (
+                int(info.get("pages") or 0), int(info.get("pages_read") or 0),
+                int(info.get("chars") or 0))
+            if info.get("truncated"):
+                meta += "，已截断"
+            body = str(info.get("text") or "")
+            if body:
+                sections.append("%s（%s）\n%s" % (header, meta, body))
+                remaining -= int(info.get("chars") or 0)
+            else:
+                sections.append("%s（%s）\n（%s）" % (
+                    header, meta,
+                    info.get("note") or assistant_ops.PDF_SCANNED_NOTE))
+        if not sections:
+            return "", []
+        return PDF_CONTEXT_TITLE + "\n" + "\n\n".join(sections), used
+
     # ------------------------------------------------------------ 主入口 ----
     def respond(self, text: str, *, session_id: str = "default",
                 request_id: str = "",
@@ -443,7 +554,12 @@ class AgentEngine:
                 mail_draft: dict[str, Any] | None = None) -> dict[str, Any]:
         session_id = sanitize_session_id(session_id)
         history = self.store.history(session_id)
-        messages = history + [{"role": "user", "content": text}]
+        pdf_block, _pdf_used = self._pdf_context_block(session_id, attachments)
+        user_content = text
+        if pdf_block:
+            user_content = ((text.rstrip() + "\n\n" + pdf_block)
+                            if text.strip() else pdf_block)
+        messages = history + [{"role": "user", "content": user_content}]
         try:
             raw = self._complete_with_attachments(
                 messages,
