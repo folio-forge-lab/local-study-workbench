@@ -10,7 +10,7 @@ from typing import Any
 from src.common.atomic import atomic_write_json
 from src.common.locking import FileLock
 from src.contracts.models import BrickMastery, MasteryRecord
-from .library import BricksError, load_library
+from .library import BricksError, is_archived_brick, load_library
 
 SRS_DEFAULT_EASE = 2.5
 SRS_MIN_EASE = 1.3
@@ -127,7 +127,7 @@ def _brick_rows(course_dir: Path, mastery: BrickMastery) -> list[dict[str, Any]]
     rows: list[dict[str, Any]] = []
     for position, brick in enumerate(library["bricks"]):
         brick_id = str(brick.get("brick_id") or "").strip()
-        if not brick_id:
+        if not brick_id or is_archived_brick(brick):
             continue
         record = mastery.bricks.get(brick_id) or MasteryRecord()
         status = record.status

@@ -453,6 +453,55 @@ class ReviewModeFixtureTests(unittest.TestCase):
         self.assertEqual(paper["counts"]["questions"], 2)
         self.assertFalse(paper["filters"]["weak"])
 
+    def test_archive_tier_excluded_from_queue_but_kept_in_board(self) -> None:
+        from plugins.study_pack.bricks import load_library
+        bricks_path = (self.wb / "courses" / "memory-demo" / "bricks"
+                       / "2026-10-01_intro.bricks.json")
+        payload = load_json(bricks_path)
+        payload["bricks"][1]["tier"] = "archive_detail"
+        save_json(bricks_path, payload)
+
+        library = load_library(self.wb / "courses" / "memory-demo")
+        self.assertEqual(len(library["bricks"]), 2, "归档砖块必须保留在库中")
+        archived = next(brick for brick in library["bricks"]
+                        if brick["brick_id"].endswith("#b002"))
+        self.assertEqual(archived["tier"], "archive_detail")
+
+        sprint = views.sprint_view(self.workspace, now=self.now)
+        memory = next(row for row in sprint["courses"]
+                      if row["slug"] == "memory-demo")
+        self.assertEqual(memory["counts"], {
+            "red": 1, "yellow": 0, "green": 0, "unrated": 0})
+        paged = views.sprint_view(self.workspace, course="memory-demo",
+                                  offset=0, limit=10, now=self.now)
+        self.assertEqual(paged["courses"][0]["queue_total"], 1)
+        self.assertEqual(
+            [item["brick_id"] for item in paged["courses"][0]["items"]],
+            ["2026-10-01_intro#b001"])
+
+        recall = views.recall_view(self.workspace, now=self.now)
+        memory_due = [row for row in recall["due"]
+                      if row["course"] == "memory-demo"]
+        self.assertEqual(
+            [row["brick_id"] for row in memory_due],
+            ["2026-10-01_intro#b001"])
+
+        board = views.board_view(self.workspace)
+        board_memory = [row for row in board["bricks"]
+                        if row["course"] == "memory-demo"]
+        self.assertEqual(len(board_memory), 2, "看板与检索仍保留归档砖块")
+        by_id = {row["brick_id"]: row for row in board_memory}
+        self.assertEqual(
+            by_id["2026-10-01_intro#b002"]["tier"], "archive_detail")
+        self.assertEqual(by_id["2026-10-01_intro#b001"]["tier"], "")
+
+        overview = web_data.overview(self.workspace, _EmptyRegistry(),
+                                     now=self.now)
+        memory_row = next(row for row in overview["courses"]
+                          if row["slug"] == "memory-demo")
+        self.assertEqual(memory_row["bricks"], 1)
+        self.assertEqual(overview["totals"]["bricks"], 14)
+
     def test_totals_consistent_without_nan_or_divzero(self) -> None:
         overview = web_data.overview(self.workspace, _EmptyRegistry(),
                                      now=self.now)
@@ -819,7 +868,7 @@ class ReviewModeFixtureTests(unittest.TestCase):
         status, body, _headers = get("/api/plugins?probe=0")
         study = next(item for item in json.loads(body)["plugins"]
                      if item["id"] == "study_pack")
-        self.assertEqual(study["version"], "1.1.3")
+        self.assertEqual(study["version"], "1.1.4")
 
 
 class _EmptyRegistry:

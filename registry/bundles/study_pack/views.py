@@ -18,7 +18,7 @@ from .bricks import (
     load_mastery,
     mastery_stats,
 )
-from .bricks.library import BricksError
+from .bricks.library import BricksError, brick_tier, is_archived_brick
 from .bricks.mastery import parse_due as parse_mastery_due
 from .compendium.compiler import load_compendium_context
 from .exam import exam_stats
@@ -147,6 +147,8 @@ def recall_view(workspace: Workspace, *, now: datetime | None = None
             continue
         mastery = load_mastery(workspace.paths(binding.course_slug)["mastery"])
         for brick in library["bricks"]:
+            if is_archived_brick(brick):
+                continue
             brick_id = str(brick.get("brick_id") or "")
             record = mastery.bricks.get(brick_id)
             status = record.status if record else ""
@@ -156,6 +158,7 @@ def recall_view(workspace: Workspace, *, now: datetime | None = None
                 "course_name": binding.display_name or binding.course_slug,
                 "review_mode": mode,
                 "brick_id": brick_id,
+                "tier": brick_tier(brick),
                 "title": brick.get("title"),
                 "kind": brick.get("kind"),
                 "kind_label": KIND_LABELS.get(str(brick.get("kind")), "砖块"),
@@ -204,6 +207,7 @@ def board_view(workspace: Workspace) -> dict[str, Any]:
         lectures = {lecture.get("lecture_stem"): lecture
                     for lecture in library["index"].get("lectures") or []}
         counts_by_lecture: dict[str, dict[str, int]] = {}
+        # 归档层（tier=archive_detail）只从冲刺/Recall 队列排除，看板与检索仍完整保留。
         for brick in library["bricks"]:
             brick_id = str(brick.get("brick_id") or "")
             record = mastery.bricks.get(brick_id)
@@ -220,6 +224,7 @@ def board_view(workspace: Workspace) -> dict[str, Any]:
                 "title": brick.get("title"),
                 "kind": brick.get("kind"),
                 "kind_label": KIND_LABELS.get(str(brick.get("kind")), "砖块"),
+                "tier": brick_tier(brick),
                 "section": brick.get("section"),
                 "lecture_stem": stem,
                 "date": brick.get("date") or lecture.get("date") or "",

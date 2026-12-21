@@ -34,6 +34,20 @@ class BricksError(RuntimeError):
     pass
 
 
+# 砖块分层：归档层仍保留在 library / 看板 / 检索中，但不进每日冲刺与 Recall 队列。
+ARCHIVE_TIER = "archive_detail"
+
+
+def brick_tier(brick: dict[str, Any] | None) -> str:
+    if not isinstance(brick, dict):
+        return ""
+    return str(brick.get("tier") or "").strip()
+
+
+def is_archived_brick(brick: dict[str, Any] | None) -> bool:
+    return brick_tier(brick) == ARCHIVE_TIER
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
