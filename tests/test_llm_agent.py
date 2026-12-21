@@ -368,29 +368,150 @@ class AgentRoutingTests(unittest.TestCase):
         for ddl_id in done_ids:
             complete_ddl(self.wb / "ddls.json", ddl_id, by="manual")
         ok, message, result, error = router._execute(
-            "ddl_list", {"bucket": "all", "course": "示例课程"})
+            "ddl_list", {"bucket": "all", "course": "示例课程", "limit": 10})
         self.assertTrue(ok, error)
         self.assertEqual(result["course"], "示例课程")
         self.assertEqual(result["total"], 17)
-        self.assertEqual(result["shown"], 15)
+        self.assertEqual(result["returned"], 10)
+        self.assertEqual(result["shown"], 10)
+        self.assertEqual(result["offset"], 0)
+        self.assertEqual(result["next_offset"], 10)
+        self.assertTrue(result["has_more"])
         self.assertTrue(result["truncated"])
-        self.assertEqual(len(result["items"]), 17)
-        self.assertTrue(any(item["status"] == "completed"
+        self.assertEqual(len(result["items"]), 10)
+        self.assertEqual(result["items"][0]["status"], "pending")
+        self.assertTrue(all(item["status"] == "pending"
                             for item in result["items"]))
         self.assertIn("共 17 条", message)
-        self.assertIn("仅展示前 15 条", message)
+        self.assertIn("本页 10 条", message)
+        self.assertIn("offset=10", message)
         self.assertIn("课程=示例课程", message)
+        ok, _msg, page2, error = router._execute(
+            "ddl_list", {"bucket": "all", "course": "示例课程",
+                         "offset": 10, "limit": 10})
+        self.assertTrue(ok, error)
+        self.assertEqual(page2["returned"], 7)
+        self.assertIsNone(page2["next_offset"])
+        self.assertFalse(page2["has_more"])
+        self.assertTrue(any(item["status"] == "completed"
+                            for item in page2["items"]))
+        # 默认不返回已完成旧作业：只给 pending，且按时间升序。
+        ok, _msg, pending, error = router._execute(
+            "ddl_list", {"course": "示例课程"})
+        self.assertTrue(ok, error)
+        self.assertEqual(pending["total"], 15)
+        self.assertEqual(pending["returned"], 15)
+        self.assertTrue(all(item["status"] == "pending"
+                            for item in pending["items"]))
+        self.assertIsNone(pending["next_offset"])
+        # 显式查 done 才返回已完成项。
+        ok, _msg, done, error = router._execute(
+            "ddl_list", {"course": "示例课程", "status": "done", "limit": 5})
+        self.assertTrue(ok, error)
+        self.assertEqual(done["total"], 2)
+        self.assertEqual(done["returned"], 2)
+        self.assertTrue(all(item["status"] == "completed"
+                            for item in done["items"]))
+        # 截断时摘要输入显式带 total / next_offset / truncated。
         router2, llm2 = self._router([
             {"mode": "tool", "tool": "ddl_list",
-             "args": {"bucket": "all", "course": "示例课程"}},
-            {"mode": "chat", "reply": "已查到该课程历史待办。"}])
+             "args": {"bucket": "all", "course": "示例课程", "limit": 10}},
+            {"mode": "chat", "reply": "已查到部分历史待办。"}])
         response = router2.handle({"text": "这门课还有哪些历史待办",
                                    "session": "s1"})
         self.assertEqual(response["result"]["tool"], "ddl_list")
         summary_input = llm2.calls[-1]["messages"][-1]["content"]
         self.assertIn('"total": 17', summary_input)
         self.assertIn('"truncated": true', summary_input)
-        self.assertIn("示例待办 01", summary_input)
+        self.assertIn('"next_offset": 10', summary_input)
+        self.assertIn('"returned": 10', summary_input)
+        self.assertIn("示例待办", summary_input)
+
+    def test_ddl_list_kind_keyword_and_exam_list(self):
+        router, _llm = self._router([])
+        ok, message, result, error = router._execute("ddl_list", {"kind": "exam"})
+        self.assertTrue(ok, error)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["course"], "intro-cs")
+        self.assertIn("kind=exam", message)
+        ok, _msg, result, error = router._execute(
+            "ddl_list", {"status": "all", "keyword": "Lab"})
+        self.assertTrue(ok, error)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["title"], "Lab 1: Bits and Bytes（演示）")
+        ok, _msg, result, error = router._execute(
+            "ddl_list", {"status": "all", "limit": 2, "offset": 1})
+        self.assertTrue(ok, error)
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["returned"], 2)
+        self.assertEqual(result["next_offset"], 3)
+
+        ok, message, result, error = router._execute("exam_list", {})
+        self.assertTrue(ok, error)
+        self.assertEqual(result["total"], 2)
+        rows = {row["slug"]: row for row in result["exams"]}
+        self.assertTrue(rows["intro-cs"]["in_todo"])
+        self.assertEqual(rows["intro-cs"]["todo_ids"], [4])
+        self.assertFalse(rows["calculus-1"]["in_todo"])
+        self.assertIn("已在待办", message)
+        self.assertIn("未在待办", message)
+
+        add_ddl(self.wb / "ddls.json", course="calculus-1", title="期末考试",
+                start_at="2027-01-08 09:00", due="2027-01-08 11:00",
+                kind="event", place="二教101", time_precision="exact",
+                semester="2026-fall")
+        ok, _msg, result, error = router._execute("exam_list", {})
+        self.assertTrue(ok, error)
+        rows = {row["slug"]: row for row in result["exams"]}
+        calc = rows["calculus-1"]
+        self.assertTrue(calc["in_todo"])
+        self.assertEqual(calc["start_time"], "09:00")
+        self.assertEqual(calc["end_time"], "11:00")
+        self.assertEqual(calc["place"], "二教101")
+        self.assertEqual(result["missing_todo"], [])
+
+        # 重复考试（同课程同日期）不会再次写入 ddls.json。
+        before = len(load_json(self.wb / "ddls.json"))
+        ok, message, result, error = router._execute("ddl_add", {
+            "course": "calculus-1", "title": "期末考试",
+            "start_at": "2027-01-08 09:00", "due": "2027-01-08 11:00",
+            "kind": "event", "time_precision": "exact"})
+        self.assertTrue(ok, error)
+        self.assertTrue(result.get("skipped"))
+        self.assertIn("跳过重复写入", message)
+        self.assertEqual(len(load_json(self.wb / "ddls.json")), before)
+
+    def test_agent_exam_flow_uses_exam_list_and_skips_duplicate(self):
+        router, llm = self._router([
+            {"mode": "tool", "tool": "exam_list", "args": {}},
+            {"mode": "chat", "reply": "考试清单已核对：intro-cs 已在待办，calculus-1 未在待办。"},
+        ])
+        response = router.handle({
+            "text": "把我所有的考试都放在待办里面(重复的就不用了)",
+            "session": "exam"})
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["result"]["tool"], "exam_list")
+        self.assertIn("已在待办", response["message"])
+        system = llm.calls[0]["system"]
+        self.assertIn("exam_list", system)
+        self.assertIn("禁止只看前 15 条已完成作业", system)
+        self.assertIn("in_todo=true", system)
+
+        router2, _llm2 = self._router([
+            {"mode": "confirm", "tool": "ddl_add",
+             "args": {"course": "intro-cs", "title": "期中测验（演示）",
+                      "start_at": "2026-10-20 10:00",
+                      "due": "2026-10-20 11:00", "kind": "event",
+                      "time_precision": "exact"},
+             "summary": "新增考试待办"},
+        ])
+        before = len(load_json(self.wb / "ddls.json"))
+        proposed = router2.handle({"text": "把期中考试加待办", "session": "exam2"})
+        self.assertIsNotNone(proposed["confirm"])
+        confirmed = router2.handle({"text": "确认", "session": "exam2"})
+        self.assertTrue(confirmed["ok"])
+        self.assertIn("跳过重复写入", confirmed["message"])
+        self.assertEqual(len(load_json(self.wb / "ddls.json")), before)
 
     def test_timetable_read_tool_current_and_history(self):
         save_json(self.wb / "semesters.json", {

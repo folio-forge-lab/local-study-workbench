@@ -3,6 +3,8 @@
   const F = window.FolioForge;
   let EXAM = {courses: []};
   let ANSWERS_OPEN = {};
+  let LAST_PANEL = null;
+  let PENDING_COURSE = "";
 
   function esc(value){ return F.esc(value); }
   function badge(cls, text){ return F.badge(cls, text); }
@@ -75,12 +77,21 @@
   }
 
   async function load(panel){
+    LAST_PANEL = panel;
     try{
       EXAM = await F.api("/api/exam");
       const options = (EXAM.courses || []).map(course=>
         `<option value="${esc(course.slug)}">${esc(course.name)}</option>`).join("");
       panel.querySelector("#sp-exam-course").innerHTML = options;
       panel.querySelector("#sp-ingest-course").innerHTML = options;
+      if(PENDING_COURSE){
+        const hasTarget = (EXAM.courses || []).some(course=>course.slug === PENDING_COURSE);
+        if(hasTarget){
+          panel.querySelector("#sp-exam-course").value = PENDING_COURSE;
+          panel.querySelector("#sp-ingest-course").value = PENDING_COURSE;
+        }
+        PENDING_COURSE = "";
+      }
       renderStats(panel);
       const paper = panel.querySelector("#sp-paper");
       if(!(paper.querySelector(".item") || paper.querySelector(".empty"))){
@@ -198,7 +209,22 @@
     }catch(err){ F.toast(err.message); }
   }
 
+  F.openExamCourse = function(slug){
+    PENDING_COURSE = String(slug || "");
+    if(LAST_PANEL && LAST_PANEL.querySelector("#sp-exam-course")){
+      const select = LAST_PANEL.querySelector("#sp-exam-course");
+      const exists = Array.from(select.options || []).some(opt=>opt.value === PENDING_COURSE);
+      if(exists){
+        select.value = PENDING_COURSE;
+        const ingest = LAST_PANEL.querySelector("#sp-ingest-course");
+        if(ingest) ingest.value = PENDING_COURSE;
+        PENDING_COURSE = "";
+      }
+    }
+  };
+
   F.registerTab("exam", function(panel){
+    LAST_PANEL = panel;
     if(!panel.querySelector("#sp-exam-course")) skeleton(panel);
     load(panel);
   });

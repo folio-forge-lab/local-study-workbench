@@ -110,7 +110,11 @@ class CalendarSyncTests(unittest.TestCase):
         self.assertIn("SUMMARY:极限\\, 作业\\; 第二行\\n续行", content)
         self.assertIn("BEGIN:VEVENT", content)
         self.assertGreaterEqual(built["counts"]["ddl"], 4)
-        self.assertEqual(built["counts"]["exams"], 2)
+        # intro-cs 已有 pending DDL 考试事件（ddl-4 期中测验），不再重复输出全天 exam-intro-cs。
+        self.assertEqual(built["counts"]["exams"], 1)
+        self.assertIn("UID:exam-calculus-1@", content)
+        self.assertIn("UID:ddl-4@", content)
+        self.assertNotIn("UID:exam-intro-cs@", content)
         for line in content.split("\r\n"):
             self.assertLessEqual(len(line.encode("utf-8")), 75,
                                  f"超过 75 字节未折行：{line[:40]}…")
@@ -145,6 +149,26 @@ class CalendarSyncTests(unittest.TestCase):
         save_json(self.wb / "ddls.json", items)
         built = plugin.build_ics(self.workspace, config, now=CLOCK)
         self.assertTrue(any("DDL #99" in text for text in built["warnings"]))
+
+    def test_exam_ddl_dedupe_per_course_and_completed_fallback(self) -> None:
+        config = self._config()
+        built = plugin.build_ics(self.workspace, config, now=CLOCK)
+        content = built["content"]
+        # intro-cs 的 pending 考试 DDL 已覆盖，不再出现 exam-intro-cs；calculus-1 保留全天考试事件。
+        self.assertIn("UID:exam-calculus-1@", content)
+        self.assertNotIn("UID:exam-intro-cs@", content)
+        self.assertEqual(built["counts"]["exams"], 1)
+        # 把 intro-cs 的考试 DDL 标完成：不再输出 ddl-4，由全天考试事件兜底，仍然每课 1 条。
+        items = load_json(self.wb / "ddls.json")
+        for item in items:
+            if item.get("id") == 4:
+                item["status"] = "completed"
+        save_json(self.wb / "ddls.json", items)
+        rebuilt = plugin.build_ics(Workspace.open(self.wb), config, now=CLOCK)
+        content2 = rebuilt["content"]
+        self.assertNotIn("UID:ddl-4@", content2)
+        self.assertIn("UID:exam-intro-cs@", content2)
+        self.assertEqual(rebuilt["counts"]["exams"], 2)
 
     def test_feed_download_and_token_reset(self) -> None:
         token = self._config()["webcal"]["token"]

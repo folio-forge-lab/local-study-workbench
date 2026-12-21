@@ -17,6 +17,7 @@
   let CODING = {};
   let HINTS_OPEN = {};
   let focusCourse = "";
+  let LAST_PANEL = null;
   let queue = {course: "", items: [], total: 0, hasMore: false, loading: false};
   let recallShown = RECALL_BATCH;
 
@@ -999,7 +1000,16 @@
     }
   }
 
+  F.openRecallCourse = function(slug){
+    focusCourse = String(slug || "");
+    if(LAST_PANEL){
+      if(LAST_PANEL.querySelector("#sp-sprint")) focusOn(LAST_PANEL, focusCourse);
+      else load(LAST_PANEL);
+    }
+  };
+
   F.registerTab("recall", function(panel){
+    LAST_PANEL = panel;
     if(!panel.querySelector("#sp-sprint")) skeleton(panel);
     load(panel);
   });

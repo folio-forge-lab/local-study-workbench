@@ -22,6 +22,7 @@ from urllib.parse import quote
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
 from ..common import review_modes as review_mode_rules
+from ..common import exams as exam_catalog
 from ..common import semesters as semester_registry
 from ..common.net import is_local_host
 from ..common.workspace import (
@@ -527,34 +528,87 @@ def set_material_status(workspace: Workspace, slug: str, root: str, rel: str,
 
 
 # ------------------------------------------------------------------ 概览 ----
+def _exam_review_summary(workspace: Workspace, slug: str, mode: str
+                         ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """返回 (轻量复习摘要, 快捷入口)。只读课程目录里的报表文件，不依赖插件内核。"""
+    paths = workspace.paths(slug)
+    index = _read_json(paths["bricks_index"], {})
+    sprint = None
+    for lecture in (index.get("lectures") if isinstance(index, dict) else []) or []:
+        if not isinstance(lecture, dict):
+            continue
+        stem = str(lecture.get("lecture_stem") or "")
+        title = str(lecture.get("title") or "")
+        if lecture.get("source_id") == "sprint" or "冲刺极简卡" in stem \
+                or "期末冲刺" in title:
+            brick_ids = [str(item.get("brick_id") or "")
+                         for item in (lecture.get("bricks") or [])
+                         if isinstance(item, dict) and item.get("brick_id")]
+            total = len(brick_ids) or int(lecture.get("brick_count") or 0)
+            mastery = _read_json(paths["mastery"], {})
+            records = mastery.get("bricks") if isinstance(mastery, dict) else {}
+            records = records if isinstance(records, dict) else {}
+            counts = {"red": 0, "yellow": 0, "green": 0, "unrated": 0}
+            for brick_id in brick_ids:
+                record = records.get(brick_id)
+                status = str(record.get("status") or "").strip().lower() \
+                    if isinstance(record, dict) else ""
+                counts[status if status in ("red", "yellow", "green")
+                       else "unrated"] += 1
+            if total > len(brick_ids):
+                counts["unrated"] += total - len(brick_ids)
+            sprint = {"total": total,
+                      "graded": counts["red"] + counts["yellow"] + counts["green"],
+                      **counts}
+            break
+
+    core_questions = None
+    bank = _read_json(paths["question_bank"], {})
+    questions = bank.get("questions") if isinstance(bank, dict) else bank
+    if isinstance(questions, list):
+        rows = [item for item in questions if isinstance(item, dict)]
+        if any(str(item.get("exam_scope") or "").strip() for item in rows):
+            core_questions = {
+                "core": sum(1 for item in rows
+                            if str(item.get("exam_scope") or "").strip().lower() == "core"),
+                "total": len(rows),
+            }
+
+    review: dict[str, Any] | None = None
+    if sprint and sprint["total"] > 0:
+        review = {"kind": "sprint", **sprint}
+    elif core_questions and core_questions["core"] > 0:
+        review = {"kind": "core_bank", **core_questions}
+    elif mode == "coding":
+        review = {"kind": "coding"}
+
+    compendiums_dir = workspace.course_dir(slug) / "compendiums"
+    has_sprint_pdf = False
+    if compendiums_dir.is_dir():
+        has_sprint_pdf = any(
+            path.is_file() and path.suffix.lower() == ".pdf"
+            and "sprint" in path.name.lower()
+            for path in compendiums_dir.iterdir())
+
+    links: list[dict[str, str]] = []
+    if has_sprint_pdf:
+        links.append({"type": "pdf", "label": "冲刺 PDF"})
+    if sprint or core_questions is not None or mode in ("written", "memorization"):
+        links.append({"type": "recall", "label": "Recall"})
+    if core_questions is not None or mode == "coding":
+        links.append({"type": "mock", "label": "模考"})
+    return review, links
+
+
 def exam_rows(workspace: Workspace, *, now: datetime | None = None
               ) -> list[dict[str, Any]]:
-    """当前学期各空间的考试日期（course_meta.exam.date），按日期升序。"""
-    now = now or datetime.now()
-    resolved = review_mode_rules.resolve_all(workspace)
-    rows = []
-    for binding in workspace.courses:
-        info = resolved.get(binding.course_slug) or {}
-        mode = str(info.get("review_mode")
-                   or review_mode_rules.NO_EXAM_REVIEW_MODE)
-        if not review_mode_rules.is_countdown_visible(mode):
-            continue
-        date_text = str((binding.exam or {}).get("date") or "").strip()
-        if not date_text:
-            continue
-        try:
-            exam_date = datetime.fromisoformat(date_text[:10]).date()
-        except ValueError:
-            continue
-        rows.append({
-            "slug": binding.course_slug,
-            "name": binding.display_name or binding.course_slug,
-            "review_mode": mode,
-            "date": exam_date.isoformat(),
-            "kind": str((binding.exam or {}).get("kind") or ""),
-            "days_left": (exam_date - now.date()).days,
-        })
-    rows.sort(key=lambda row: (row["date"], row["slug"]))
+    """当前学期考试清单：ddls 考试事件 > sprint_summary > course_meta，按日期+时段升序。"""
+    rows = exam_catalog.collect_exam_catalog(workspace, now=now)
+    for row in rows:
+        review, links = _exam_review_summary(workspace, row["slug"],
+                                             row["review_mode"])
+        row["review"] = review
+        row["links"] = links
     return rows
 
 
@@ -2134,6 +2188,9 @@ def assistant_tools(workspace: Workspace, registry=None) -> list[dict[str, Any]]
         {"id": "ddl", "label": "待办清单", "usage": "/ddl [list] [bucket]",
          "summary": "查看 / 新增 / 更新 / 完成待办", "kind": "read",
          "plugin_id": ""},
+        {"id": "exam_list", "label": "考试清单", "usage": "助手只读工具",
+         "summary": "合并课程元数据、冲刺摘要与 DDL 考试事件，标出是否已在待办",
+         "kind": "read", "plugin_id": ""},
     ]
     enabled: set[str] = set()
     if registry is not None:

@@ -1566,6 +1566,29 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   原文/图片/输入包含明确时间段（如 `15:00-15:40`、`14:00～16:30`）时必须同时
   提取 `start_at` 与 `due`，单截止节点仅写 `due`、`start_at` 置空；
   确认摘要与执行回执必须包含完整开始与结束时间；
+- 待办只读工具 `ddl_list(args: status?=pending|done|all, bucket?, kind?, keyword?, course?, limit?=20, offset?=0)`：
+  默认 `status=pending`（仅未完成，按 `start_at`/`due` 时间升序）；`status=done`
+  查已完成，`status=all` 返回全部且 pending 优先、各自按时间升序；`kind` 支持
+  `event` / `exam`（考试事件）/ 原始 kind 精确匹配，`keyword` 在课程/标题/备注/
+  地点/来源中不区分大小写检索；`limit` 默认 20、上限 100。返回
+  `total / returned / shown / offset / limit / next_offset / has_more / truncated / items`
+  （`items` 仅当前页），截断时文本回执显式给出下一页 `offset` 提示，不再静默截在前 15
+  条旧已完成项上。`_summarize` 同步透传分页字段。
+- 只读工具 `exam_list（args: upcoming?）`：合并各课程 `course_meta.json.exam`、
+  `sprint/sprint_summary.json.exam` 与 `ddls.json` `kind=event` 考试事件，按
+  NFKC/去空白归一后的课程名去重，返回 `total / in_todo_count / missing_todo / exams[]`；
+  每行含 `slug,name,date,start_time,end_time,time_text,time_status,time_precision,
+  time_source,time_source_label,place,place_source,form,days_left,in_todo,todo_ids,
+  todo_status`。`in_todo=true` 表示 ddls 已有同课程考试事件（pending 或 completed），
+  `missing_todo` 仅列未在待办课程。`AGENT_SYSTEM` 要求涉及考试/待考/加入待办时先查
+  `exam_list` + `ddl_list(status="pending")`，禁止只凭前 15 条已完成作业下结论；
+  `in_todo=true` 不得重复 `ddl_add`。`_ddl_add` 对考试事件按“归一课程名 + 考试日期”
+  幂等：已有 pending/completed 考试条目时返回 `skipped=true` 且不写盘。
+- `calendar_sync`：构建 `schedule.ics` 时，若同课程已有**实际输出的 pending DDL
+  考试事件**，则跳过该课程的全年 `exam-<slug>@folioforge.calendar_sync` 全天事件
+  （每门课最多 1 条）；当该 DDL 考试条目完成后回退输出全天 `exam-*`，避免课程从日历消失。
+  示例：`calendar_sync` 1.2.6，`study_pack` 1.1.6（Recall / 模考快捷深链
+  `openRecallCourse(slug)` / `openExamCourse(slug)`）。
 - 工具清单 = 原生只读/写入动作 + 已启用插件指令（清单项可标
   `"write": false` 按只读处理）+ info_feed 的 `academic_calendar`
   与 `feed_widgets`（教学周 / 校历 / 空教室与场所负载）；插件写指令以
@@ -1889,6 +1912,32 @@ HTTP API（宿主）：
   （不写任何学习产物），`kind=study` 沿用 `examples/demo_workspace`。
   加载记录写入 `state/demo_workspace.json`，清空时只移除该记录中的演示
   空间、演示 DDL/事件/规则与 `_demo_upstream`，用户后建内容保留。
+
+`GET /api/overview` 的 `exams[]`（按 `日期 + 时段` 升序，每门课一行，前端默认展示全部 `days_left >= 0` 待考场次）：
+
+```json
+{
+  "slug": "calculus-a1", "name": "高等数学 A（一）", "review_mode": "written", "kind": "final",
+  "date": "2026-12-31", "start_time": "08:30", "end_time": "10:30",
+  "time_text": "08:30–10:30", "time_status": "exact", "time_precision": "exact",
+  "time_source": "ddl", "time_source_label": "教学网通知原文（#65）",
+  "place": "二教306 / 二教301（按学号）", "place_source": "ddl_note", "form": "笔试",
+  "days_left": 10, "in_todo": true, "todo_ids": [65], "todo_status": "pending",
+  "review": {"kind": "core_bank", "core": 34, "total": 81},
+  "links": [{"type": "pdf", "label": "冲刺 PDF"}, {"type": "recall", "label": "Recall"},
+            {"type": "mock", "label": "模考"}]
+}
+```
+
+- 合并优先级：`ddls.json` `kind=event` 考试事件 > `sprint/sprint_summary.json.exam`
+  > `course_meta.json.exam`；DDL 只有日期而 sprint_summary 有同日精确时段时按字段向下补齐。
+  `time_status` 取 `exact` / `tentative` / `unspecified`（仅日期时 `time_text=""`，
+  前端显示「时段待通知」；有单点时间但无结束时间时为 `tentative` 且建议「待核对」）。
+- `review`：`{"kind":"sprint", "total","unrated","red","yellow","green","graded"}`
+  （冲刺极简卡队列未评/总数）或 `{"kind":"core_bank","core","total"}`（数学题库
+  `exam_scope=core` 题数）或 `{"kind":"coding"}` 或 `null`；`links[].type` 为
+  `pdf`（冲刺 PDF/精简速查）、`recall`（跳转 Recall 并聚焦该课程）、`mock`
+  （跳转模考并预选该课程）。
 
 资料根 `root` 仅允许：`materials`、`cheatsheets`、`imports`、`upstream`
 （`upstream` 必须带已绑定的 `source`）；路径会做 resolve + relative_to 收敛，
@@ -2496,6 +2545,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-21 | 1.39 | 考试清单归口与助手 DDL 分页：新增 `src/common/exams.py` 统一合并 `ddls.json` 考试事件（`kind=event`）/ `sprint_summary.json.exam` / `course_meta.json.exam`（NFKC/去空白归一课程名去重）；`/api/overview` 的 `exams[]` 补齐 `start_time/end_time/time_text/time_status/time_precision/time_source/time_source_label/place/place_source/form/in_todo/todo_ids/todo_status/review/links`，概览卡片取消 `.slice(0,3)` 硬截断并改为紧凑双行（课程/日期时段/地点形式/倒计时 + 复习摘要与 PDF/Recall/模考快捷入口）；`ddl_list` 新增 `status`（pending/done/all，默认 pending 按时间升序）、`kind`、`keyword`、`limit`（默认 20，上限 100）、`offset`，返回 `total/returned/offset/limit/next_offset/has_more` 并在文本中给出翻页提示；新增只读工具 `exam_list`（含 `in_todo/todo_ids/todo_status/missing_todo`）与 `AGENT_SYSTEM` 考试查询/禁止只看前 15 条已完成作业/幂等规则；`_ddl_add` 对同课程同日期考试事件返回 `skipped=true` 不重复写盘；`calendar_sync` 输出 `.ics` 时同课程已有实际输出的 pending DDL 考试事件则不再重复输出全天 `exam-*`（completed 时回退全天事件兜底）；`study_pack` 1.1.6、`calendar_sync` 1.2.6 |
 | 2026-12-21 | 1.38 | 三档考试范围闸门 `exam_scope`（`core` / `prereq` / `excluded`）+ 可选 `scope_verify`：`QuestionItem` 模型读写保留并对 `ExamView` 题目行透出 `exam_scope`；`exam_stats` 题目计数、`/api/exam` 题目索引与 `create_paper`/`select_questions` 默认仅抽 `core`（未标注旧题按 core 兼容），`excluded` 永远过滤；动作 `exam.paper` 与 CLI `python -m src.exam paper` 新增 `include_prereq` / `--include-prereq` 显式拉入 `prereq`；试卷 `filters.include_prereq` 与题行 `exam_scope` 落盘；考试页工具栏新增「含先导题」勾选；`study_pack` 1.1.5 |
 | 2026-12-21 | 1.37 | 知识砖分层 `tier`：`archive_detail` 归档砖块保留在 library / 看板 / 笔记与全局检索中，但从每日冲刺队列、`/api/sprint?course=`、`/api/recall` 与掌握度分母（含 `/api/overview` 砖块统计）排除；`GET /api/recall` 与 `GET /api/board` 砖块行透出 `tier`，看板按讲次热力图仍统计全部砖块；`study_pack` 1.1.4 |
 | 2026-12-21 | 1.36 | 资讯通知时间段与类型透传：`info_feed` 新增 `event_end` / `time_precision` / `kind_label`，支持 `HH:MM-HH:MM` 时间段、跨年、仅日期与无时间解析；考试类 `kind=exam` 自动生成 `kind=event`、带 `start_at`/`due` 的日程，命题范围等无时间通知归 `kind=exam_scope` + `tier=info`（不建 DDL/不进 `.ics`）；兜底时间统一 `time_precision=fallback` 禁止标 `exact`；待办卡片时间段显示 `MM-DD HH:MM–HH:MM`、类型/时间精度中文标签，关联资料按总复习/速查/真题/习题/最新讲义排序限量并对考试类默认折叠；`kind=event` 且有 `start_at` 的条目在 `bucketize`/`list_ddls`/早报/首页 `ddlTone` 中按 `start_at` 提醒排序、`due` 作结束；`info_feed` 1.3.2；应用壳缓存 `folioforge-shell-v15` |

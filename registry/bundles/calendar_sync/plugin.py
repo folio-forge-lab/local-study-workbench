@@ -30,6 +30,7 @@ from typing import Any, Callable
 
 from src.common.atomic import atomic_write_json, atomic_write_text
 from src.common.locking import FileLock
+from src.common import exams as exam_catalog
 from src.common import timetable as timetable_mod
 from src.common.workspace import Workspace
 from src.planner.ddl import PlannerError, load_items, parse_due, parse_start
@@ -335,9 +336,14 @@ def _ddl_event(item: Any, stamp: str, *, tzid: str,
 
 
 def _exam_events(workspace: Workspace, stamp: str, *,
-                 alarm_min: int, warnings: list[str]) -> list[str]:
+                 alarm_min: int, warnings: list[str],
+                 ddl_items: list[Any] | None = None) -> list[str]:
     lines: list[str] = []
+    # 同门课已有（已输出的 pending）DDL 考试事件时，不再重复输出全天 exam-*。
+    covered = exam_catalog.ddl_exam_covered_slugs(workspace, ddl_items or [])
     for binding in workspace.courses:
+        if binding.course_slug in covered:
+            continue
         meta_path = workspace.paths(binding.course_slug)["course_meta"]
         meta = _read_json(meta_path, {})
         exam = meta.get("exam") if isinstance(meta, dict) \
@@ -473,16 +479,18 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
     ddl_count = 0
     exam_count = 0
     if sources in ("all", "ddl"):
+        emitted_ddl: list[Any] = []
         for item in _ddl_rows(workspace, str(events.get("scope") or "active")):
             event = _ddl_event(item, stamp, tzid=tzid, alarm_min=alarm_min,
                                warnings=warnings)
             if event:
                 lines.extend(event)
                 ddl_count += 1
+                emitted_ddl.append(item)
         exam_lines: list[str] = []
         if events.get("include_exams", True):
             exam_lines = _exam_events(workspace, stamp, alarm_min=alarm_min,
-                                      warnings=warnings)
+                                      warnings=warnings, ddl_items=emitted_ddl)
         exam_count = exam_lines.count("BEGIN:VEVENT")
         lines.extend(exam_lines)
     tt_count = 0

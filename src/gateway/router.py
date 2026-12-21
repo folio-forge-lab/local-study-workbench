@@ -23,6 +23,7 @@ from ..bricks import (
 from ..bricks.library import BricksError
 from ..bricks.mastery import normalize_rating
 from ..common import semesters as semester_registry
+from ..common import exams as exam_catalog
 from ..common import timetable as timetable_mod
 from ..common.atomic import atomic_write_json
 from ..common.llm import load_llm_config
@@ -64,8 +65,8 @@ WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "memory_delete", "undo_last"}
 TIMETABLE_ACTIONS = {"timetable_add", "timetable_update", "timetable_delete"}
 READ_ACTIONS = {"status", "today", "timetable", "brick_search",
-                "brick_detail", "ddl_list", "memory_list", "mock_paper",
-                "mock_hint", "help"}
+                "brick_detail", "ddl_list", "exam_list", "memory_list",
+                "mock_paper", "mock_hint", "help"}
 ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
 STUDY_ACTIONS = {"brick_search", "brick_detail", "brick_mark",
                  "mock_paper", "mock_hint"}
@@ -546,6 +547,8 @@ class CommandRouter:
                 return self._mock_hint(args)
             if action == "ddl_list":
                 return self._ddl_list(args)
+            if action == "exam_list":
+                return self._exam_list(args)
             if action == "ddl_add":
                 return self._ddl_add(args)
             if action == "ddl_update":
@@ -958,10 +961,37 @@ class CommandRouter:
 
     def _ddl_list(self, args: dict[str, Any]
                   ) -> tuple[bool, str, dict[str, Any], None]:
-        bucket = str(args.get("bucket") or "pending").lower()
-        course = str(args.get("course") or "").strip()
+        raw_bucket = str(args.get("bucket") or "").strip().lower()
+        raw_status = str(args.get("status") or "").strip().lower()
+        status_alias = {
+            "": "", "all": "all",
+            "pending": "pending", "open": "pending", "todo": "pending",
+            "done": "completed", "completed": "completed",
+            "complete": "completed", "finished": "completed",
+        }
+        if raw_status not in status_alias:
+            return False, (f"不支持的 status：{raw_status!r}"
+                           "（可选 pending/done/all）"), {
+                "code": "bad_argv"}, None
+        status = status_alias[raw_status]
+        bucket = raw_bucket or ("pending" if status in ("", "pending") else "all")
+        if status in ("completed", "all"):
+            bucket = "all"
+        if bucket not in ("all", "pending", "overdue", "24h", "7d"):
+            return False, (f"不支持的 bucket：{bucket!r}"
+                           "（可选 all/pending/overdue/24h/7d）"), {
+                "code": "bad_argv"}, None
+        now = self.now_provider()
         items = list_ddls(self.workspace.root / "ddls.json", bucket=bucket,
-                          now=self.now_provider())
+                          now=now)
+        if status == "pending":
+            items = [item for item in items
+                     if str(item.get("status") or "").lower() == "pending"]
+        elif status == "completed":
+            items = [item for item in items
+                     if str(item.get("status") or "").lower() == "completed"]
+
+        course = str(args.get("course") or "").strip()
         if course:
             needles = {course.casefold()}
             try:
@@ -981,22 +1011,127 @@ class CommandRouter:
                     for needle in needles)
 
             items = [item for item in items if matches(item)]
+
+        kind_raw = str(args.get("kind") or "").strip()
+        if kind_raw:
+            kind_key = kind_raw.casefold()
+            if kind_key in ("exam", "考试", "考试事件"):
+                items = [item for item in items
+                         if str(item.get("kind") or "").casefold() == "event"
+                         and exam_catalog.is_exam_ddl(item)]
+            elif kind_key == "活动":
+                items = [item for item in items
+                         if str(item.get("kind") or "").casefold() == "event"]
+            else:
+                items = [item for item in items
+                         if str(item.get("kind") or "").casefold() == kind_key]
+
+        keyword = str(args.get("keyword") or args.get("query") or "").strip()
+        if keyword:
+            needle = keyword.casefold()
+
+            def haystack(item: dict[str, Any]) -> str:
+                return " ".join(str(item.get(key) or "") for key in (
+                    "course", "title", "note", "summary", "place",
+                    "source_label", "link")).casefold()
+
+            items = [item for item in items if needle in haystack(item)]
+
+        def anchor(item: dict[str, Any]) -> str:
+            return (str(item.get("start_at") or "").strip()
+                    or str(item.get("due") or "").strip() or "9999")
+
+        if bucket == "all" and status != "pending":
+            items.sort(key=lambda item: (
+                0 if str(item.get("status") or "") == "pending" else 1,
+                anchor(item), int(item.get("id") or 0)))
+        else:
+            items.sort(key=lambda item: (anchor(item), int(item.get("id") or 0)))
+
+        try:
+            limit = int(args.get("limit") or 20)
+            offset = int(args.get("offset") or 0)
+        except (TypeError, ValueError):
+            return False, "limit/offset 必须是整数。", {
+                "code": "bad_argv"}, None
+        limit = max(1, min(limit, 100))
+        offset = max(0, offset)
         total = len(items)
-        shown = items[:15]
-        suffix = f" · 课程={course}" if course else ""
-        lines = [f"DDL（{bucket}{suffix}）：共 {total} 条"]
-        for item in shown:
+        page = items[offset:offset + limit]
+        returned = len(page)
+        next_offset = offset + returned if offset + returned < total else None
+        effective_status = status or ("all" if bucket == "all" else "pending")
+
+        filters = []
+        if bucket != "all":
+            filters.append(f"bucket={bucket}")
+        if status:
+            filters.append(f"status={status}")
+        if course:
+            filters.append(f"课程={course}")
+        if kind_raw:
+            filters.append(f"kind={kind_raw}")
+        if keyword:
+            filters.append(f"keyword={keyword}")
+        suffix = (" · " + " · ".join(filters)) if filters else ""
+        lines = [f"DDL（共 {total} 条{suffix}；本页 {returned} 条，offset={offset}）"]
+        for item in page:
+            window = CommandRouter._ddl_window_phrase(item) or str(item.get("due") or "")
+            extra = []
+            if item.get("kind"):
+                extra.append(f"kind={item.get('kind')}")
+            if item.get("place"):
+                extra.append(f"地点={item.get('place')}")
+            tail = (" · " + " · ".join(extra)) if extra else ""
             lines.append(f"- #{item['id']} [{item['status']}] "
-                         f"{item['title']} · "
-                         f"{CommandRouter._ddl_window_phrase(item) or item['due']}")
-        if total > len(shown):
+                         f"{item['title']} · {window}{tail}")
+        if next_offset is not None:
             lines.append(
-                f"（仅展示前 {len(shown)} 条，共 {total} 条；"
-                "可加 course 过滤或使用 /ddl list all 查看全部）")
+                f"（还有 {total - offset - returned} 条未展示；下一页传 "
+                f"offset={next_offset}&limit={limit}，或加 course/kind/keyword/status 过滤）")
+        elif total == 0:
+            lines.append("（没有匹配的待办；可放宽 status/kind/keyword/course 条件）")
         return True, "\n".join(lines), {
-            "bucket": bucket, "course": course, "total": total,
-            "shown": len(shown), "truncated": total > len(shown),
-            "items": items}, None
+            "bucket": bucket, "status": effective_status, "course": course,
+            "kind": kind_raw, "keyword": keyword,
+            "total": total, "returned": returned, "shown": returned,
+            "offset": offset, "limit": limit, "next_offset": next_offset,
+            "has_more": next_offset is not None,
+            "truncated": next_offset is not None,
+            "items": page}, None
+
+    def _exam_list(self, args: dict[str, Any]
+                  ) -> tuple[bool, str, dict[str, Any], None]:
+        rows = exam_catalog.collect_exam_catalog(self.workspace,
+                                                  now=self.now_provider())
+        upcoming = args.get("upcoming")
+        if upcoming is True or str(upcoming).strip().lower() in ("1", "true", "yes"):
+            rows = [row for row in rows if int(row.get("days_left") or 0) >= 0]
+        lines = [f"考试清单（共 {len(rows)} 场，按日期+时段升序）："]
+        for row in rows:
+            if row.get("in_todo"):
+                ids = "、".join(f"#{item}" for item in row.get("todo_ids") or [])
+                todo = f"已在待办 {ids}"
+                if row.get("todo_status"):
+                    todo += f"（{row['todo_status']}）"
+            else:
+                todo = "未在待办"
+            time_text = row.get("time_text") or "时段待通知"
+            meta = " · ".join(part for part in (
+                row.get("place"), row.get("form")) if part) or "地点/形式待通知"
+            lines.append(
+                f"- {row['name']}｜{row['date']} {time_text}｜{meta}｜{todo}"
+                f"｜来源：{row.get('time_source_label') or '未知'}")
+        missing = [row["slug"] for row in rows if not row.get("in_todo")]
+        summary = (f"汇总：已在待办 {len(rows) - len(missing)} 场，"
+                   f"未在待办 {len(missing)} 场")
+        summary += ("（" + "、".join(missing) + "）") if missing else "。"
+        lines.append(summary)
+        return True, "\n".join(lines), {
+            "total": len(rows),
+            "in_todo_count": len(rows) - len(missing),
+            "missing_todo": missing,
+            "exams": rows}, None
 
     def _timetable(self, args: dict[str, Any]
                    ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1005,7 +1140,8 @@ class CommandRouter:
         raw_week = args.get("week")
         if raw_week in (None, ""):
             try:
-                week = workspace.teaching_week(semester_id)
+                week = workspace.teaching_week(
+                    semester_id, now=self.now_provider())
             except Exception:  # noqa: BLE001 - 无开学日期时返回全部
                 week = None
         else:
@@ -1102,16 +1238,51 @@ class CommandRouter:
         if not title or not due:
             return False, "新增 DDL 需要 title 与 due。", {"code": "bad_argv"}, None
         course = str(args.get("course") or "").strip()
+        kind = str(args.get("kind") or "").strip()
+        source_label = str(args.get("source_label") or "gateway")
+        candidate = {
+            "course": course, "title": title, "kind": kind,
+            "note": str(args.get("note") or ""),
+            "summary": str(args.get("summary") or ""),
+            "source_label": source_label,
+            "category": str(args.get("category") or ""),
+        }
+        if exam_catalog.is_exam_ddl(candidate):
+            key_course = exam_catalog.normalize_course_key(course)
+            new_date = (exam_catalog.exam_event_date({"due": due})
+                        or exam_catalog.exam_event_date({
+                            "due": args.get("start_at")}))
+            if key_course:
+                for existing in list_ddls(self.workspace.root / "ddls.json",
+                                          bucket="all", now=self.now_provider()):
+                    if not exam_catalog.is_exam_ddl(existing):
+                        continue
+                    if str(existing.get("status") or "").lower() not in (
+                            "pending", "completed"):
+                        continue
+                    if exam_catalog.normalize_course_key(
+                            existing.get("course")) != key_course:
+                        continue
+                    old_date = exam_catalog.exam_event_date(existing)
+                    if not new_date or old_date == new_date:
+                        window = (self._ddl_window_phrase(existing)
+                                  or str(existing.get("due") or ""))
+                        return True, (
+                            f"已存在考试待办 #{existing['id']}："
+                            f"{existing['title']} · {window}（跳过重复写入）"), {
+                            "item": existing, "skipped": True,
+                            "duplicate": True}, None
         item = add_ddl(
             self.workspace.root / "ddls.json", course=course, title=title,
             due=due, start_at=str(args.get("start_at") or ""),
-            kind=str(args.get("kind") or ""),
+            kind=kind,
             place=str(args.get("place") or ""),
             link=str(args.get("link") or ""),
             note=str(args.get("note") or ""),
             repeat=str(args.get("repeat") or ""),
+            time_precision=str(args.get("time_precision") or ""),
             semester=self.workspace.semester_id,
-            source_label=str(args.get("source_label") or "gateway"))
+            source_label=source_label)
         self._notify("ddl.added", item)
         window = self._ddl_window_phrase(item) or item["due"]
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {window}", {

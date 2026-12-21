@@ -35,8 +35,8 @@ MAX_TOOL_RESULT_CHARS = 3600
 MAX_ARGV = 20
 MAX_ARG_CHARS = 300
 
-READ_ACTIONS = ("status", "today", "ddl_list", "brick_search", "brick_detail",
-                "timetable", "memory_list")
+READ_ACTIONS = ("status", "today", "ddl_list", "exam_list", "brick_search",
+                "brick_detail", "timetable", "memory_list")
 WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify", "timetable_add",
                  "timetable_update", "timetable_delete", "course_archive",
@@ -141,7 +141,17 @@ AGENT_SYSTEM = (
     "不要指向不存在的设置页入口。无法确定时先简短追问，不要擅自归为删除统计。\n"
     "待办查询：用户询问某课程的历史、全部或已完成待办时，ddl_list 必须传 "
     "bucket=\"all\" 并传 course 过滤；若结果被截断或只展示部分，要如实说明"
-    "总数与范围，不得断言没有历史记录。回答课表问题前可先用只读 timetable "
+    "总数与范围，不得断言没有历史记录。ddl_list 另支持 status=pending|done|all"
+    "（默认 pending，只查未完成；查已完成/历史用 done 或 all）、kind（如 event）、"
+    "keyword、limit（默认 20，最大 100）、offset；返回 total/returned/next_offset/"
+    "has_more，未展示完要如实说明可继续翻页，绝不拿前几条旧已完成作业当全部。"
+    "涉及「考试 / 待考 / 把所有考试加入待办」时，必须先调用 exam_list"
+    "（合并 course_meta 与 ddls 考试事件，带 in_todo/todo_ids/todo_status），"
+    "并配合 ddl_list(status=\"pending\")，禁止只看前 15 条已完成作业下结论；"
+    "in_todo=true 的考试（含已完成条目的编号）不得重复 ddl_add；仅对 in_todo=false "
+    "的考试逐个走 ddl_add confirm，kind=\"event\"，日期/时段以 exam_list 为准，"
+    "时段未知只写日期并标 time_precision=\"date_only\"，严禁编造精确时间。"
+    "回答课表问题前可先用只读 timetable "
     "工具核实当前周或指定周的课表实况。\n"
     "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
 )
@@ -384,8 +394,12 @@ class AgentEngine:
     def _tool_catalog(self) -> tuple[str, str, str]:
         read_tools = [
             "status", "today",
-            "ddl_list(args: bucket=pending|overdue|24h|7d|all, course?；"
-            "查某课程历史/全部待办必须 bucket=all 并传 course)",
+            "ddl_list(args: status=pending|done|all（默认 pending，按时间升序）, "
+            "kind?, keyword?, course?, limit?=20, offset?=0；返回 "
+            "total/returned/next_offset；查某课程历史/全部待办必须 bucket=all "
+            "并传 course)",
+            "exam_list（只读考试清单：合并 course_meta + ddls 考试事件，"
+            "带 in_todo/todo_ids/todo_status/日期时段地点/来源；问考试或加入待办先查它）",
             "timetable(args: week?；只读当前周或指定教学周的课表)",
             "memory_list（查看长期记忆条目与上限）",
             "brick_search(args: query)",
@@ -984,16 +998,43 @@ class AgentEngine:
                 compact_items.append({
                     key: item[key] for key in (
                         "id", "course", "title", "start_at", "due", "status",
-                        "repeat", "place")
+                        "kind", "time_precision", "repeat", "place")
                     if item.get(key) not in (None, "")
                 })
             result_payload = {
                 "bucket": result.get("bucket"),
+                "status": result.get("status"),
                 "course": result.get("course"),
+                "kind": result.get("kind"),
+                "keyword": result.get("keyword"),
                 "total": result.get("total", len(compact_items)),
+                "returned": result.get("returned", len(compact_items)),
                 "shown": result.get("shown", len(compact_items)),
+                "offset": result.get("offset", 0),
+                "limit": result.get("limit"),
+                "next_offset": result.get("next_offset"),
+                "has_more": bool(result.get("has_more")),
                 "truncated": bool(result.get("truncated")),
                 "items": compact_items,
+            }
+        if tool == "exam_list" and isinstance(result, dict):
+            compact_exams = []
+            for item in result.get("exams") or []:
+                if not isinstance(item, dict):
+                    continue
+                compact_exams.append({
+                    key: item[key] for key in (
+                        "slug", "name", "date", "start_time", "end_time",
+                        "time_text", "time_status", "place", "form", "kind",
+                        "days_left", "in_todo", "todo_ids", "todo_status",
+                        "time_source_label")
+                    if item.get(key) not in (None, "", [])
+                })
+            result_payload = {
+                "total": result.get("total", len(compact_exams)),
+                "in_todo_count": result.get("in_todo_count"),
+                "missing_todo": result.get("missing_todo") or [],
+                "exams": compact_exams,
             }
         payload = {
             "用户原话": text,

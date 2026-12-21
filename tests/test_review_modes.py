@@ -868,7 +868,7 @@ class ReviewModeFixtureTests(unittest.TestCase):
         status, body, _headers = get("/api/plugins?probe=0")
         study = next(item for item in json.loads(body)["plugins"]
                      if item["id"] == "study_pack")
-        self.assertEqual(study["version"], "1.1.5")
+        self.assertEqual(study["version"], "1.1.6")
 
 
 class _EmptyRegistry:

@@ -1174,14 +1174,21 @@ body.nt-fs-open{overflow:hidden}
 .sprint-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;
   color:var(--muted);margin-top:6px}
 .sprint-legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}
-.exam-line{display:flex;align-items:center;gap:8px;padding:7px 0;
-  border-top:1px dashed var(--line);font-size:12.5px}
-.exam-line:first-child{border-top:0}
-.exam-line .e-main{flex:1;min-width:0;font-weight:600;overflow:hidden;
+.exam-item{padding:8px 0;border-top:1px dashed var(--line)}
+.exam-item:first-child{border-top:0;padding-top:2px}
+.exam-row1{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;font-size:12.5px;line-height:1.45}
+.exam-row1 .e-main{font-weight:650;min-width:0;max-width:100%;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
-.exam-line .e-date{color:var(--muted);font-size:11.5px;
-  font-variant-numeric:tabular-nums;white-space:nowrap}
-.exam-line .badge{flex:none}
+.exam-row1 .e-when{color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums;
+  white-space:nowrap}
+.exam-row1 .e-meta{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.exam-row1 .e-badge{margin-left:auto;flex:none}
+.exam-row2{display:flex;align-items:center;justify-content:space-between;
+  flex-wrap:wrap;gap:4px 8px;margin-top:4px;padding-left:9px;font-size:11.5px;color:var(--muted)}
+.exam-row2 .exam-review{min-width:0}
+.exam-row2 .exam-links{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-left:auto}
+.exam-row2 .exam-links .btn{padding:1px 7px;font-size:11px;line-height:1.55}
+.exam-row2 .exam-source{color:var(--faint,var(--muted));font-size:10.5px}
 .hb-line{display:flex;align-items:baseline;gap:10px;padding:5px 0;font-size:12.5px;
   border-top:1px dashed var(--line)}
 .hb-line:first-child{border-top:0}
@@ -5199,30 +5206,100 @@ function renderSprintCard(overview){
       : "请先在插件中心启用 Study Pack";
   }
 }
+function examReviewText(row){
+  const review = row && row.review;
+  if(review && review.kind === "sprint"){
+    const total = Number(review.total || 0);
+    const unrated = Number(review.unrated || 0);
+    let text = `冲刺卡 未评 ${unrated}/${total}`;
+    if(Number(review.graded || 0) > 0){
+      text += ` · 红 ${Number(review.red || 0)} 黄 ${Number(review.yellow || 0)} 绿 ${Number(review.green || 0)}`;
+    }
+    return text;
+  }
+  if(review && review.kind === "core_bank"){
+    return `核心题 core ${Number(review.core || 0)} 题`;
+  }
+  if(review && review.kind === "coding") return "机试靶向";
+  if(row && row.review_mode === "independent") return "独立备考 · 暂无冲刺包";
+  return "";
+}
 function renderExamCard(overview){
   const box = $("#exam-list");
   if(!box) return;
-  const rows = ((overview && overview.exams) || [])
-    .filter(row => Number(row.days_left) >= 0).slice(0, 3);
+  const upcoming = ((overview && overview.exams) || [])
+    .filter(row => Number(row.days_left) >= 0);
   const sub = $("#exam-summary-sub");
   if(sub){
-    const upcoming = (overview && overview.exams || [])
-      .filter(row => Number(row.days_left) >= 0);
     const next = upcoming[0];
     sub.textContent = next
       ? `${upcoming.length} 场待考 · 最近「${next.name}」${Number(next.days_left) === 0 ? "今天" : "还有 " + next.days_left + " 天"}`
       : "";
   }
-  box.innerHTML = rows.length ? rows.map(row=>{
+  if(!upcoming.length){
+    box.innerHTML = `<div class="empty">还没有设置考试日期；可在空间设置中填写考试日期。</div>`;
+    return;
+  }
+  box.innerHTML = upcoming.map(row=>{
     const days = Number(row.days_left);
     const tone = days <= 7 ? "red" : days <= 21 ? "amber" : "slate";
-    return `<div class="exam-line">
-      <span class="e-main" title="${esc(row.name)}">${esc(row.name)}</span>
-      <span class="e-date">${esc(row.date)}</span>
-      ${badge(tone, days === 0 ? "今天" : `还有 ${days} 天`)}
+    const timeText = row.time_text || "时段待通知";
+    const whenTitle = row.time_source_label
+      ? ` title="时间来源：${esc(row.time_source_label)}"` : "";
+    const placeForm = [row.place, row.form].filter(Boolean).join(" · ");
+    const metaText = placeForm || "地点/形式待通知";
+    const reviewText = examReviewText(row);
+    const sourceHint = row.time_status === "tentative"
+      ? `<span class="e-meta">待核对</span>` : "";
+    const links = (row.links || []).map(link=>{
+      const type = String(link.type || "");
+      if(!["pdf", "recall", "mock"].includes(type)) return "";
+      return `<button type="button" class="btn ghost small" data-exam-action="${type}"
+        data-exam-course="${esc(row.slug || "")}">${esc(link.label || type)}</button>`;
+    }).join("");
+    return `<div class="exam-item" data-exam-slug="${esc(row.slug || "")}">
+      <div class="exam-row1">
+        <span class="e-main" title="${esc(row.name)}">${esc(row.name)}</span>
+        <span class="e-when"${whenTitle}>${esc(row.date)} · ${esc(timeText)}</span>
+        ${sourceHint}
+        <span class="e-meta">${esc(metaText)}</span>
+        <span class="e-badge">${badge(tone, days === 0 ? "今天" : `还有 ${days} 天`)}</span>
+      </div>
+      <div class="exam-row2">
+        <span class="exam-review">${esc(reviewText)}</span>
+        ${links ? `<span class="exam-links">${links}</span>` : ""}
+      </div>
     </div>`;
-  }).join("")
-    : `<div class="empty">还没有设置考试日期；可在空间设置中填写考试日期。</div>`;
+  }).join("");
+  box.querySelectorAll("button[data-exam-action]").forEach(btn=>{
+    btn.onclick = async ()=>{
+      const slug = btn.dataset.examCourse || "";
+      const action = btn.dataset.examAction || "";
+      if(action === "recall"){
+        if(typeof window.FolioForge.openRecallCourse === "function")
+          window.FolioForge.openRecallCourse(slug);
+        switchTab("recall");
+        return;
+      }
+      if(action === "mock"){
+        if(typeof window.FolioForge.openExamCourse === "function")
+          window.FolioForge.openExamCourse(slug);
+        switchTab("exam");
+        return;
+      }
+      if(action === "pdf"){
+        try{
+          const data = await api(`/api/compendiums?course=${encodeURIComponent(slug)}`);
+          const entries = (data && data.entries) || [];
+          const pick = entries.find(entry => String(entry.id || "").startsWith("sprint-"))
+            || entries.find(entry => /冲刺|精简速查/.test(String(entry.title || "")))
+            || entries.find(entry => /sprint/i.test(String(entry.file_name || "")));
+          if(pick && pick.pdf_url) openPdf(pick.pdf_url, pick.title || "冲刺 PDF");
+          else toast("该课程暂无冲刺 PDF");
+        }catch(err){ toast(err.message); }
+      }
+    };
+  });
 }
 function renderHealthBrief(){
   const box = $("#health-brief-body");
