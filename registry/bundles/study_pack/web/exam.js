@@ -20,6 +20,7 @@
           </select>
           <input type="number" id="sp-exam-count" value="5" min="1" max="30" style="width:84px">
           <input type="number" id="sp-exam-seed" placeholder="随机种子（可选）" style="width:140px">
+          <label class="meta" title="默认仅抽 core 主考区；勾选后按需拉入 prereq 先导工具区（第1–3章），excluded 始终屏蔽"><input type="checkbox" id="sp-exam-prereq"> 含先导题</label>
           <button class="btn primary" id="sp-exam-generate">生成试卷</button>
         </div>
         <div id="sp-exam-stats"></div>
@@ -125,7 +126,9 @@
         course, mode: panel.querySelector("#sp-exam-mode").value,
         limit: Number(panel.querySelector("#sp-exam-count").value) || 5,
         seed: panel.querySelector("#sp-exam-seed").value
-          ? Number(panel.querySelector("#sp-exam-seed").value) : null});
+          ? Number(panel.querySelector("#sp-exam-seed").value) : null,
+        include_prereq: Boolean(panel.querySelector("#sp-exam-prereq")
+          && panel.querySelector("#sp-exam-prereq").checked)});
       const paper = result && result.paper;
       if(!paper){ F.toast("组卷结果为空"); return; }
       ANSWERS_OPEN = {};

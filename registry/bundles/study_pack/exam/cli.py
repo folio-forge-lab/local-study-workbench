@@ -28,6 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     paper.add_argument("--duration", type=int, default=0,
                        help="限时分钟（0=默认）")
     paper.add_argument("--seed", type=int, default=None, help="抽题随机种子")
+    paper.add_argument("--include-prereq", action="store_true",
+                       help="显式拉入 prereq 先导工具区题目；默认仅 core，excluded 永远过滤")
     paper.add_argument("--json", action="store_true")
 
     hint = sub.add_parser("hint", help="展开第 N 级渐进提示")
@@ -69,7 +71,8 @@ def main(argv: list[str] | None = None) -> int:
             result = create_paper(
                 course_dir, args.course, chapters=args.chapter, tags=tags,
                 limit=args.limit or None, mode=args.mode,
-                duration_min=args.duration or None, seed=args.seed)
+                duration_min=args.duration or None, seed=args.seed,
+                include_prereq=bool(args.include_prereq))
         elif args.command == "hint":
             result = reveal_hint(course_dir, args.question, args.level)
         elif args.command == "grade":

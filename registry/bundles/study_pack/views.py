@@ -21,7 +21,7 @@ from .bricks import (
 from .bricks.library import BricksError, brick_tier, is_archived_brick
 from .bricks.mastery import parse_due as parse_mastery_due
 from .compendium.compiler import load_compendium_context
-from .exam import exam_stats
+from .exam import exam_stats, scope_allowed
 
 STATUS_LABELS = {"red": "红", "yellow": "黄", "green": "绿", "": "未评"}
 KIND_LABELS = {
@@ -400,7 +400,9 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
                     "chapter": question.chapter,
                     "tags": list(question.tags),
                     "difficulty": question.difficulty,
-                } for question in bank.questions[:100]]
+                    "exam_scope": question.exam_scope,
+                } for question in bank.questions
+                    if scope_allowed(question)][:100]
             except ContractError:
                 questions = []
         oj_questions: list[dict[str, Any]] = []

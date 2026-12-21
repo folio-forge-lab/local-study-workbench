@@ -712,9 +712,17 @@ Study Pack 1.1.3 起，机试看板 / OJ 模考可合并读取同目录下可选
 | `brick_ids` | list[str] | 可选；关联知识砖块，答错时联动降低掌握度权重 |
 | `difficulty` | int | 1–5 |
 | `source` | obj | `{kind, file, ref}` 溯源 |
+| `exam_scope` | str | 可选；三档考试范围标签 `core`（主考区）/ `prereq`（先导工具区）/ `excluded`（屏蔽区）；缺省/空串按 `core` 兼容 |
+| `scope_verify` | bool | 可选；`true` 表示范围判定存疑、待人工确认；序列化时仅在为真时写出 |
 | `created_at` / `updated_at` | str | ISO 8601 |
 
 `next_id` 为下一个自动编号候选值（只增不减）。
+
+**考试范围三档闸门**：`exam_stats` 的 `questions` 计数、`/api/exam` 题目索引与
+`create_paper` / `select_questions` 默认只抽 `core`（未标注的旧题按 `core` 兼容），
+`excluded` 永远过滤；`prereq` 仅在显式 `include_prereq=True`（动作 `exam.paper` 参数
+`include_prereq`、`python -m src.exam paper --include-prereq`）时按需拉入。
+`QuestionItem` 读写原样保留 `exam_scope` / `scope_verify`（`ExamView` 题目行透出 `exam_scope`）。
 
 #### 3.7.1 导入源格式
 
@@ -808,7 +816,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
   "mode": "written",
   "generated_at": "2026-12-11T09:00:00+08:00",
   "seed": 42,
-  "filters": { "chapters": ["limits"], "tags": [], "limit": null },
+  "filters": { "chapters": ["limits"], "tags": [], "limit": null, "include_prereq": false },
   "duration_min": 120,
   "counts": { "questions": 2, "points_total": 100 },
   "questions": [
@@ -818,6 +826,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
       "chapter": "limits",
       "tags": ["limits", "epsilon-delta"],
       "difficulty": 2,
+      "exam_scope": "core",
       "points": 50,
       "stem_md": "……"
     }
@@ -831,6 +840,8 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
   标签的题目）；
 - 抽题使用 `seed` 控制的确定性加权采样：红/黄掌握度与错题会提高权重，
   相同 `seed` 与题库产生相同题目序列；
+- 范围闸门：`filters.include_prereq` 默认 `false`（只抽 `exam_scope=core` 或未标注题，
+  `excluded` 永远过滤）；设为 `true` 时额外允许 `prereq`；题行透出 `exam_scope`；
 - `exams/` 为快照目录，可随时清理；不会影响 `question_bank.json`。
 
 ### 3.10 掌握度 SRS 与每日冲刺
@@ -2485,6 +2496,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-21 | 1.38 | 三档考试范围闸门 `exam_scope`（`core` / `prereq` / `excluded`）+ 可选 `scope_verify`：`QuestionItem` 模型读写保留并对 `ExamView` 题目行透出 `exam_scope`；`exam_stats` 题目计数、`/api/exam` 题目索引与 `create_paper`/`select_questions` 默认仅抽 `core`（未标注旧题按 core 兼容），`excluded` 永远过滤；动作 `exam.paper` 与 CLI `python -m src.exam paper` 新增 `include_prereq` / `--include-prereq` 显式拉入 `prereq`；试卷 `filters.include_prereq` 与题行 `exam_scope` 落盘；考试页工具栏新增「含先导题」勾选；`study_pack` 1.1.5 |
 | 2026-12-21 | 1.37 | 知识砖分层 `tier`：`archive_detail` 归档砖块保留在 library / 看板 / 笔记与全局检索中，但从每日冲刺队列、`/api/sprint?course=`、`/api/recall` 与掌握度分母（含 `/api/overview` 砖块统计）排除；`GET /api/recall` 与 `GET /api/board` 砖块行透出 `tier`，看板按讲次热力图仍统计全部砖块；`study_pack` 1.1.4 |
 | 2026-12-21 | 1.36 | 资讯通知时间段与类型透传：`info_feed` 新增 `event_end` / `time_precision` / `kind_label`，支持 `HH:MM-HH:MM` 时间段、跨年、仅日期与无时间解析；考试类 `kind=exam` 自动生成 `kind=event`、带 `start_at`/`due` 的日程，命题范围等无时间通知归 `kind=exam_scope` + `tier=info`（不建 DDL/不进 `.ics`）；兜底时间统一 `time_precision=fallback` 禁止标 `exact`；待办卡片时间段显示 `MM-DD HH:MM–HH:MM`、类型/时间精度中文标签，关联资料按总复习/速查/真题/习题/最新讲义排序限量并对考试类默认折叠；`kind=event` 且有 `start_at` 的条目在 `bucketize`/`list_ddls`/早报/首页 `ddlTone` 中按 `start_at` 提醒排序、`due` 作结束；`info_feed` 1.3.2；应用壳缓存 `folioforge-shell-v15` |
 | 2026-12-17 | 1.34 | 五档 `review_mode`（`written` / `memorization` / `coding` / `independent` / `none`）：`CourseBinding` 新增可选 `review_mode` 字段，缺省按是否有考试数据兜底（有→`written`，无→`none`）；新增 `src/common/review_modes.py` 统一解析（工作区覆盖 > `courses.json` > `course_meta.json` > 本地初始映射 > 兜底，支持别名 / 展示名 / 前缀 / 上游目录匹配且不新增空间）；`none` 从冲刺 / Recall / 看板 / 模拟考 / 考试倒计时 / 掌握度分母过滤，`independent` 不计入分母且仅保留考前卡片；合订本与全文检索对所有空间保留；新增 `GET /api/review_modes`、`GET /api/coding_board?course=` 与动作 `review.mode` / `independent.checklist` / `independent.resource` / `coding.mark` / `coding.rootcause`；机试题型矩阵 / 根因标签 / 模板速查 / pitfall 砖复用现有 OJ 提示、合订本与砖块数据，模考判分联动状态；`study_pack` 1.1.2 |

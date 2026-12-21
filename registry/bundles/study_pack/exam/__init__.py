@@ -6,6 +6,7 @@ from .engine import (  # noqa: F401
     exam_stats,
     grade_answer,
     reveal_hint,
+    scope_allowed,
     select_questions,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "exam_stats",
     "grade_answer",
     "reveal_hint",
+    "scope_allowed",
     "select_questions",
 ]

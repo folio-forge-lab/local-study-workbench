@@ -254,7 +254,8 @@ def action_exam_paper(workspace: Workspace,
         mode=mode,
         duration_min=int(args["duration"]) if args.get("duration") else None,
         seed=args.get("seed"), weak=weak,
-        prefer_ids=prefer_ids or None)
+        prefer_ids=prefer_ids or None,
+        include_prereq=bool(args.get("include_prereq") or args.get("include-prereq")))
 
 
 def action_exam_hint(workspace: Workspace,

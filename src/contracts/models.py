@@ -1141,6 +1141,8 @@ class QuestionItem:
     source: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
+    exam_scope: str = ""
+    scope_verify: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "QuestionItem":
@@ -1160,6 +1162,8 @@ class QuestionItem:
             source=_dict(src.get("source")),
             created_at=_text(src.get("created_at")),
             updated_at=_text(src.get("updated_at")),
+            exam_scope=_text(src.get("exam_scope")).strip(),
+            scope_verify=_bool(src.get("scope_verify"), False),
         )
 
     def validate(self) -> None:
@@ -1174,7 +1178,7 @@ class QuestionItem:
                 f"题目 {self.question_id} 的 difficulty 必须在 1-5 之间。")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "question_id": self.question_id,
             "title": self.title,
             "chapter": self.chapter,
@@ -1188,6 +1192,11 @@ class QuestionItem:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.exam_scope:
+            data["exam_scope"] = self.exam_scope
+        if self.scope_verify:
+            data["scope_verify"] = True
+        return data
 
 
 @dataclass

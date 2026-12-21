@@ -119,6 +119,17 @@ def _is_oj_question(question: QuestionItem) -> bool:
     return bool({tag.casefold() for tag in question.tags} & OJ_TAGS)
 
 
+def scope_allowed(question: QuestionItem, include_prereq: bool = False) -> bool:
+    """三档考试范围闸门：默认仅 core（未标 scope 的旧题按 core 兼容），
+    excluded 永远过滤，prereq 仅在 include_prereq=True 时放行。"""
+    scope = str(getattr(question, "exam_scope", "") or "").strip().lower()
+    if scope == "excluded":
+        return False
+    if scope == "prereq":
+        return bool(include_prereq)
+    return True
+
+
 def _assign_points(count: int) -> list[int]:
     if count <= 0:
         return []
@@ -212,6 +223,7 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
                      mode: str = "written", seed: int | None = None,
                      weak: bool = False,
                      prefer_ids: list[str] | None = None,
+                     include_prereq: bool = False,
                      ) -> tuple[list[QuestionItem], list[str]]:
     if mode not in ("written", "oj"):
         raise ExamError(f"不支持的考试模式：{mode!r}（可选 written / oj）")
@@ -225,10 +237,11 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
         oj_items = _oj_question_items(course_dir)
         if oj_items:
             candidates = [question for question in oj_items
-                          if _match_question(question, chapters, tags)]
+                          if scope_allowed(question, include_prereq)
+                          and _match_question(question, chapters, tags)]
             if not candidates:
                 raise ExamError(
-                    "筛选条件下没有可用题目（检查 --chapter / --tags）。")
+                    "筛选条件下没有可用题目（检查 --chapter / --tags；默认仅 core，可加 include_prereq）。")
             count = max(1, min(count, len(candidates)))
             picked = _select_oj_questions(
                 course_dir, candidates, count, seed, weak, prefer_ids)
@@ -236,7 +249,8 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
 
     bank = _bank(course_dir)
     candidates = [question for question in bank.questions
-                  if _match_question(question, chapters, tags)]
+                  if scope_allowed(question, include_prereq)
+                  and _match_question(question, chapters, tags)]
     if mode == "oj":
         oj_pool = [question for question in candidates if _is_oj_question(question)]
         if oj_pool:
@@ -244,7 +258,8 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
         elif candidates:
             warnings.append("没有带编程/OJ 标签的题目，已回退为全部匹配题目。")
     if not candidates:
-        raise ExamError("筛选条件下没有可用题目（检查 --chapter / --tags）。")
+        raise ExamError(
+            "筛选条件下没有可用题目（检查 --chapter / --tags；默认仅 core，可加 include_prereq）。")
 
     count = max(1, min(count, len(candidates)))
     mastery = _mastery(course_dir)
@@ -298,12 +313,14 @@ def create_paper(course_dir: str | Path, slug: str, *,
                  limit: int | None = None, mode: str = "written",
                  duration_min: int | None = None, seed: int | None = None,
                  now: datetime | None = None, weak: bool = False,
-                 prefer_ids: list[str] | None = None) -> dict[str, Any]:
+                 prefer_ids: list[str] | None = None,
+                 include_prereq: bool = False) -> dict[str, Any]:
     course_dir = Path(course_dir)
     stamp = now or datetime.now()
     picked, warnings = select_questions(
         course_dir, chapters=chapters, tags=tags, limit=limit, mode=mode,
-        seed=seed, weak=weak, prefer_ids=prefer_ids)
+        seed=seed, weak=weak, prefer_ids=prefer_ids,
+        include_prereq=include_prereq)
     duration = int(duration_min) if duration_min else (
         OJ_DEFAULT_DURATION if mode == "oj" else 120)
     exam_id = _exam_id(slug, mode, stamp, picked)
@@ -319,6 +336,7 @@ def create_paper(course_dir: str | Path, slug: str, *,
             "points": points[index],
             "stem_md": question.stem_md,
             "answer_md": question.answer_md,
+            "exam_scope": question.exam_scope,
         }
         source = question.source if isinstance(question.source, dict) else {}
         if question.question_id.startswith("oj-") or source.get("kind") == "oj":
@@ -342,7 +360,8 @@ def create_paper(course_dir: str | Path, slug: str, *,
         "generated_at": stamp.astimezone().isoformat(timespec="seconds"),
         "seed": seed,
         "filters": {"chapters": chapters or [], "tags": tags or [],
-                    "limit": limit, "weak": bool(weak)},
+                    "limit": limit, "weak": bool(weak),
+                    "include_prereq": bool(include_prereq)},
         "duration_min": duration,
         "counts": {"questions": len(questions), "points_total": sum(points)},
         "questions": questions,
@@ -473,11 +492,13 @@ def exam_stats(course_dir: str | Path) -> dict[str, Any]:
         record = mastery.bricks.get(brick_id)
         status = record.status if record else ""
         counts[status if status in counts else "unrated"] += 1
+    allowed_count = sum(1 for question in bank.questions
+                        if scope_allowed(question))
     return {
         "ok": True,
         "task": "exam-stats",
         "course_slug": course_dir.name,
-        "questions": len(bank.questions),
+        "questions": allowed_count,
         "wrong_questions": len([item for item in wrong_items
                                 if isinstance(item, dict)]),
         "bricks": len(brick_ids),

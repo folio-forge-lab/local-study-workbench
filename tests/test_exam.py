@@ -53,6 +53,44 @@ class ExamTests(unittest.TestCase):
             [item["question_id"] for item in paper["questions"]],
             [item["question_id"] for item in again["paper"]["questions"]])
 
+    def test_exam_scope_gate_filters_excluded_and_optional_prereq(self) -> None:
+        bank_path = self.course_dir / "bank" / "question_bank.json"
+        bank = load_json(bank_path)
+        by_id = {item["question_id"]: item for item in bank["questions"]}
+        by_id["q-0001"]["exam_scope"] = "core"
+        by_id["q-0002"]["exam_scope"] = "prereq"
+        by_id["q-0002"]["scope_verify"] = True
+        by_id["q-0003"]["exam_scope"] = "excluded"
+        bank_path.write_text(json.dumps(bank, ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8")
+
+        default = create_paper(self.course_dir, "calculus-1", limit=5,
+                               seed=7, now=self.now)
+        paper = default["paper"]
+        self.assertEqual(
+            [item["question_id"] for item in paper["questions"]], ["q-0001"])
+        self.assertEqual(paper["questions"][0]["exam_scope"], "core")
+        self.assertFalse(paper["filters"]["include_prereq"])
+        self.assertEqual(exam_stats(self.course_dir)["questions"], 1)
+
+        with_prereq = create_paper(self.course_dir, "calculus-1", limit=5,
+                                   seed=7, now=self.now, include_prereq=True)
+        paper = with_prereq["paper"]
+        self.assertEqual(
+            {item["question_id"] for item in paper["questions"]},
+            {"q-0001", "q-0002"})
+        self.assertTrue(paper["filters"]["include_prereq"])
+        self.assertNotIn("q-0003",
+                         {item["question_id"] for item in paper["questions"]})
+
+        from src.contracts.models import QuestionItem
+        roundtrip = QuestionItem.from_dict(by_id["q-0002"]).to_dict()
+        self.assertEqual(roundtrip["exam_scope"], "prereq")
+        self.assertTrue(roundtrip["scope_verify"])
+        plain = QuestionItem.from_dict(by_id["q-0003"]).to_dict()
+        self.assertEqual(plain["exam_scope"], "excluded")
+        self.assertNotIn("scope_verify", plain)
+
     def test_oj_mode(self) -> None:
         intro_dir = self.wb / "courses" / "intro-cs"
         result = create_paper(intro_dir, "intro-cs", tags=["python"],
