@@ -459,7 +459,13 @@
 - `brick_count` 必须等于 `bricks` 长度；`brick_id` 文件内唯一且非空；
 - `kind` 现用取值：`definition` / `theorem` / `method` / `pitfall` / `analysis`
   （自由字符串，消费端不得硬编码拒绝未知值）；
-- `related_bricks[].relation`：`extension` / `contrast` 等自由字符串。
+- `related_bricks[].relation`：`extension` / `contrast` 等自由字符串；
+- 可选 `tier`（自由字符串，缺省视为活跃）：`archive_detail` 表示归档层，
+  砖块仍保留在 library / 看板 / 笔记与检索索引中，但不进入每日冲刺队列、
+  `GET /api/recall` 与掌握度分母；`GET /api/board` 的砖块行透出 `tier`。
+  其它取值（如 `T1_core` / `T2_gap_fill`）仅作分层标记，照常进入默认队列；
+  极简卡还可附带 `id` / `type` / `keywords` / `answer_brief` / `mnemonic` /
+  `teacher_star` / `past_freq` / `verify_in_class` 等扩展字段，消费端原样保留。
 
 `bricks/bricks_index.json`（课程级索引，可由 bricks 文件重建）：
 
@@ -842,6 +848,7 @@ JSON 题集（`*.json`）：顶层为数组或 `{"questions": [...]}`，单项�
 - 每日冲刺（`python -m src.bricks sprint`）按
   **到期红 > 到期黄 > 未复习 pitfall/theorem > 其余未复习** 抽取，
   `reason` 取值 `red_due` / `yellow_due` / `new_key_brick` / `new_brick`；
+  `tier=archive_detail` 的归档砖块不计入队列与掌握度统计（看板 / 检索仍可见）；
 - 输出的 `days_left` 来自 `course_meta.json` 的 `exam.date`。
 
 ### 3.11 `compendiums/`：合订本与资料汇编
@@ -1072,10 +1079,10 @@ Study Pack 1.1.2 起，复习模式扩展状态独立存放（原子写 + 文件
 | `course` | str | 关联 `course_slug`（或上游课程别名） |
 | `title` | str | 必填 |
 | `due` | str | `YYYY-MM-DD[ HH:MM]`，结束 / 截止时间基准 |
-| `start_at` | str | 可选起始时间 `YYYY-MM-DD[ HH:MM]`；留空表示仅设截止时间；与 `due` 同时存在时必须 `start_at <= due` |
+| `start_at` | str | 可选起始时间 `YYYY-MM-DD[ HH:MM]`；留空表示仅设截止时间；与 `due` 同时存在时必须 `start_at <= due`；`kind=event` 且带 `start_at` 时，早报/提醒/分桶/排序以 `start_at` 为锚点，`due` 仅作结束时间 |
 | `status` | str | `pending` / `completed` / `dropped` / `cancelled` / `archived` |
 | `completed_at` / `completed_by` | str | 完成时间 / `manual`、`auto-sweep` 等 |
-| `time_precision` | str | `exact` / `date_only` / `""` |
+| `time_precision` | str | `exact` / `period` / `date_only` / `fallback` / `""`；任何抓取日/明日 23:59 兜底时间必须标 `fallback`，禁止标 `exact` |
 | `repeat` | str | `daily` / `weekly` / `monthly`；空串为一次性待办 |
 | `semester` | str | 可选学期路由；空串按 `course` 绑定的学期自动映射 |
 | `source_label` / `source` | str | 来源标签（邮件、网页通知、录播…） |
@@ -2216,7 +2223,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 文件 | 说明 |
 | --- | --- |
 | `feed_catalog.json` | `groups[{id,name,sources[]}]` 与 `quick_links[{id,label,type,url,widget_id?}]`；信源字段 `id/name/type/default_subscribed`，类型 `web` / `rss` / `local_push` |
-| `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/location/deadline/requires_signup/summary/url`；通知卡片另含可选字段 `channels`（`course_site` / `email`）、`channel_label`、`dedup_key`、`base_key`、`course`、`course_id`、`tier`（`action` / `info`）、`kind`、`email_summary`、`email_body`、`email_url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
+| `feed_items.json` | 同步条目：`id/source_id/group_id/category/title/published_at/event_time/event_end/time_precision/location/deadline/requires_signup/summary/url`；通知卡片另含可选字段 `channels`（`course_site` / `email`）、`channel_label`、`dedup_key`、`base_key`、`course`、`course_id`、`tier`（`action` / `info`）、`kind`（含 `exam` / `exam_scope` / `announcement` 等）、`kind_label`、`email_summary`、`email_body`、`email_url`；`category` ∈ 教务 / 学术 / 就业 / 活动 / 通知 / 其他 |
 | `feed_subscriptions.json` | `{source_ids: [...]}` 用户订阅勾选 |
 | `feed_added.json` | `{items: {<item_id>: {ddl_id, added_at, auto?}}}` 加待办去重映射；通知流强行动类自动转入时 `auto=true` |
 | `feed_read.json` | `{items: {<item_id>: {read_at}}}` 已阅收纳；`POST /api/info_feed/sync` 与目录更新不会重置 |
@@ -2393,6 +2400,9 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   "url": "https://example.com/assign/5",
   "deadline": "2026-12-20 23:59",
   "event_time": "",
+  "event_end": "",
+  "time_precision": "exact",
+  "kind_label": "作业",
   "published_at": "2026-12-15 10:00",
   "dedup_key": "nf-…（可省略，由工作台按同一算法生成）",
   "base_key": "nf-base-…（可省略）",
@@ -2414,6 +2424,14 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
   不新增条目：`channels` 取并集，`channel_label` 变为 `教学网 · 邮件同步`，优先保留
   教学网原网页 `url`，邮件摘要与原文留在 `email_summary` / `email_body` / `email_url`；
   条目 `id` 不变，未读只计 1 次，已读状态不被覆盖；同源重复投递返回 `action=duplicate`；
+- **时间解析与精度**：载荷未显式给出时间时，`parse_notice_schedule` 从标题 / 摘要提取
+  单个时间点或时间段（支持 `M月D日(周X)上午/下午/晚上HH:MM-HH:MM`、`-`/`–`/`~`/`至`、
+  中英文括号、跨年与仅日期）；时间段写入 `event_time`（开始）与 `event_end`（结束），
+  不合成 `deadline`。`time_precision` 仅在明确钟点时为 `exact`、仅日期为 `date_only`；
+  自动转待办时 `event_end` 作 `due`、`event_time` 作 `start_at`，考试类 `kind=exam`
+  生成 `kind=event` 的日程而非普通待办；`exam_scope`（命题范围 / 考试范围 / 复习范围 /
+  考试大纲等）无明确时间时 `tier=info`，不建 DDL；任何兜底时间（抓取日/明日 23:59）
+  必须标 `time_precision=fallback`，`src/planner/ddl.py add_ddl` 不再把带冒号的兜底值默认当 `exact`；
 - **分层路由**：`tier=action`（强行动类：含明确截止时间、新作业发布、考试 / 调课通知）
   自动写入工作台待办（`source_label=info_feed`，首页「近期紧急 DDL」展示「通知入库」角标）
   并在 `feed_added.json` 记录 `auto=true`；若解析出的截止时间已早于当前系统时间
@@ -2446,7 +2464,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v14`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v15`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
@@ -2467,7 +2485,8 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
-| 2026-12-18 | 1.35 | 机试看板 / OJ 模考合并可选完整题池导出 `knowledge_map/oj_pool.json`（与 `kp_sources.json` 旁挂列表按 `problem_id` 去重，保留原 29 题 ID 与打卡进度，缺失时平滑回退）；`algorithm_bucket` 的 T1–T4 映射补齐 `链表/结构体`（T3）与 `数论/数学`（T2）；`oj.source` 新增 `pool_export` 诊断字段并回填合并后的题目 / 提示总数；`study_pack` 1.1.3 |
+| 2026-12-21 | 1.37 | 知识砖分层 `tier`：`archive_detail` 归档砖块保留在 library / 看板 / 笔记与全局检索中，但从每日冲刺队列、`/api/sprint?course=`、`/api/recall` 与掌握度分母（含 `/api/overview` 砖块统计）排除；`GET /api/recall` 与 `GET /api/board` 砖块行透出 `tier`，看板按讲次热力图仍统计全部砖块；`study_pack` 1.1.4 |
+| 2026-12-21 | 1.36 | 资讯通知时间段与类型透传：`info_feed` 新增 `event_end` / `time_precision` / `kind_label`，支持 `HH:MM-HH:MM` 时间段、跨年、仅日期与无时间解析；考试类 `kind=exam` 自动生成 `kind=event`、带 `start_at`/`due` 的日程，命题范围等无时间通知归 `kind=exam_scope` + `tier=info`（不建 DDL/不进 `.ics`）；兜底时间统一 `time_precision=fallback` 禁止标 `exact`；待办卡片时间段显示 `MM-DD HH:MM–HH:MM`、类型/时间精度中文标签，关联资料按总复习/速查/真题/习题/最新讲义排序限量并对考试类默认折叠；`kind=event` 且有 `start_at` 的条目在 `bucketize`/`list_ddls`/早报/首页 `ddlTone` 中按 `start_at` 提醒排序、`due` 作结束；`info_feed` 1.3.2；应用壳缓存 `folioforge-shell-v15` |
 | 2026-12-17 | 1.34 | 五档 `review_mode`（`written` / `memorization` / `coding` / `independent` / `none`）：`CourseBinding` 新增可选 `review_mode` 字段，缺省按是否有考试数据兜底（有→`written`，无→`none`）；新增 `src/common/review_modes.py` 统一解析（工作区覆盖 > `courses.json` > `course_meta.json` > 本地初始映射 > 兜底，支持别名 / 展示名 / 前缀 / 上游目录匹配且不新增空间）；`none` 从冲刺 / Recall / 看板 / 模拟考 / 考试倒计时 / 掌握度分母过滤，`independent` 不计入分母且仅保留考前卡片；合订本与全文检索对所有空间保留；新增 `GET /api/review_modes`、`GET /api/coding_board?course=` 与动作 `review.mode` / `independent.checklist` / `independent.resource` / `coding.mark` / `coding.rootcause`；机试题型矩阵 / 根因标签 / 模板速查 / pitfall 砖复用现有 OJ 提示、合订本与砖块数据，模考判分联动状态；`study_pack` 1.1.2 |
 | 2026-12-17 | 1.33 | AI 助手结构化写权限与长期记忆：新增确认式写工具 `timetable_add` / `timetable_update` / `timetable_delete`（支持 id 或唯一标题、`stop_from_week` 截断保留历史周、精确字段 diff 预览、写入前滚动备份 `state/backups/assistant_timetable_*.json`、广播 `timetable.updated`）；`CourseBinding` 与 `courses.json` 新增可选 `archived` 软归档字段（默认 `false`，磁盘笔记/视频不物理删除），新增 `course_archive` / `course_restore`（写入前备份 `courses.json`，默认隐藏并支持 `/api/spaces?include_archived=1`、`/api/overview?include_archived=1` 查询）；新增受限长期记忆 `state/assistant_memory.json`（`memory_list` 只读，`memory_add` / `memory_delete` 走 confirm，限 20 条 / 2000 字 / 单条 300 字，注入 `_system_prompt` 且不得覆盖安全边界）；新增 `undo_last` 恢复最近一次助手修改的 `timetable.json` / `courses.json` 快照并在恢复课表后重新广播 `timetable.updated` |
 | 2026-12-17 | 1.32 | AI 助手能力边界与课表同步：`AGENT_SYSTEM` 明确无课程/空间/课表/学期/配置写工具、无长期记忆与统计排除功能，禁止声称「已记下 / 已排除 / 告诉我我再处理」或虚构设置页删课入口，并区分「停课截断未来周次」与「彻底删除课程」；`ddl_list` 支持可选 `course` 过滤并标注总数与「仅展示前 15 条」截断提示，`_summarize` 精简 `ddl_list` 字段；新增只读 `timetable` 工具（`week` 可选，基于 `timetable.view_payload` 精简返回当前周/指定周课表与全学期清单）；`/api/timetable/save`、`/api/timetable/delete` 成功后广播宿主事件 `timetable.updated`，`calendar_sync.on_host_event` 监听并自动重建 `.ics` / 推送 Gist；`calendar_sync` 1.2.4 |

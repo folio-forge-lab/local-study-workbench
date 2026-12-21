@@ -12,6 +12,20 @@
     all: "全部", unread: "未读", course_site: "教学网", email: "邮箱",
   };
   const CHANNEL_TONES = { course_site: "blue", email: "teal", merged: "violet" };
+  const KIND_LABELS = {
+    announcement: "公告", exam: "考试", exam_scope: "考试范围",
+    assignment: "作业", assignment_update: "作业改期", graded: "作业/测验",
+    content_assign: "作业附件", quiz: "测验", mail: "邮件",
+  };
+  const KIND_TONES = {
+    announcement: "slate", exam: "red", exam_scope: "amber",
+    assignment: "blue", assignment_update: "amber", graded: "blue",
+    content_assign: "blue", quiz: "violet", mail: "teal",
+  };
+  const PRECISION_LABELS = {
+    exact: "精确（exact）", date_only: "仅日期（date_only）",
+    period: "时段（period）", fallback: "兜底时间（fallback，非精确）",
+  };
   const STATUS_TONES = {
     open: ["green", "开餐中"], closed: ["slate", "已闭餐"],
     planned: ["blue", "按作息"], unknown: ["amber", "时段未配置"],
@@ -90,7 +104,8 @@
   .if-sep{color:var(--faint)}
   .if-deadline{color:#b45309;font-weight:650}
   .if-summary{font-size:12.5px;color:var(--text);margin-top:5px;line-height:1.65;
-    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    white-space:pre-line;word-break:break-word}
+  .if-precision{color:var(--muted)}
   .if-email-note{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.6;
     background:var(--soft);border-radius:8px;padding:5px 8px;word-break:break-word}
   .if-email-note b{color:var(--text);margin-right:5px;font-weight:650}
@@ -282,6 +297,41 @@
   function fmtClock(value){
     const match = String(value || "").match(/(\d{2}):(\d{2})/);
     return match ? `${match[1]}:${match[2]}` : "";
+  }
+
+  function fmtWhenShort(value){
+    const text = String(value || "").trim();
+    const m = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    if(m) return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+    const d = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if(d) return `${d[2]}-${d[3]}`;
+    return text;
+  }
+
+  function fmtEventWindow(item){
+    const start = item && item.event_time ? String(item.event_time) : "";
+    const end = item && item.event_end ? String(item.event_end) : "";
+    if(!start && !end) return "";
+    if(start && end && end !== start){
+      const s = fmtWhenShort(start);
+      const e = fmtWhenShort(end);
+      if(s.slice(0, 5) === e.slice(0, 5) && s.length >= 11 && e.length >= 11)
+        return `${s}–${e.slice(6)}`;
+      return `${s}–${e}`;
+    }
+    return fmtWhenShort(start || end);
+  }
+
+  function kindMeta(item){
+    const key = String((item && item.kind) || "").trim().toLowerCase();
+    const label = String((item && item.kind_label) || KIND_LABELS[key] || key).trim();
+    if(!label) return null;
+    return {tone: KIND_TONES[key] || "slate", label};
+  }
+
+  function precisionLabel(value){
+    const key = String(value || "").trim().toLowerCase();
+    return PRECISION_LABELS[key] || key;
   }
 
   function fmtRange(item){
@@ -705,16 +755,19 @@
   function itemCard(item){
     const tone = CATEGORY_TONES[item.category] || "slate";
     const ch = channelMeta(item);
+    const kind = kindMeta(item);
     const meta = [];
     if(item.course) meta.push(`📚 ${esc(item.course)}`);
     if(item.published_at) meta.push(`🕘 ${esc(F.fmtWhen(item.published_at))}`);
-    if(item.event_time){
-      const clock = fmtClock(item.event_time);
-      meta.push(`🕒 ${esc(clock || item.event_time)}`);
+    if(item.event_time || item.event_end){
+      meta.push(`🕒 ${esc(fmtEventWindow(item))}`);
     }
     if(item.location) meta.push(`📍 ${esc(item.location)}`);
     if(item.deadline){
       meta.push(`<span class="if-deadline">截止 ${esc(F.fmtWhen(item.deadline))}</span>`);
+    }
+    if(item.time_precision){
+      meta.push(`<span class="if-precision">时间精度：${esc(precisionLabel(item.time_precision))}</span>`);
     }
     const emailNote = item.email_summary && item.email_summary !== item.summary
       ? `<div class="if-email-note"><b>邮件摘要</b>${esc(item.email_summary)}</div>`
@@ -724,6 +777,7 @@
     return `<article class="if-card ${item.read ? "read" : ""}" data-item-id="${esc(item.id)}">
       <div class="if-card-top">
         ${ch ? badge(ch.tone, ch.label) : ""}
+        ${kind ? badge(kind.tone, kind.label) : ""}
         ${badge(tone, item.category)}
         ${item.requires_signup ? badge("red", "要报名") : ""}
         ${item.tier === "action" ? badge("red", "强行动") : ""}

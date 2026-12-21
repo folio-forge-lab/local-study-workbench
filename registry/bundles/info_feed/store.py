@@ -40,7 +40,7 @@ SOURCE_TYPES = {"web": "网页", "rss": "RSS", "local_push": "本地推送"}
 QUICK_TYPES = ("calendar_widget", "link", "widget")
 RECENT_DAYS = 14
 MAX_ITEMS = 5000
-MAX_TEXT = 2000
+MAX_TEXT = 4000
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 # ------------------------------------------------------------ 通知通道 ----
@@ -80,6 +80,25 @@ ACTION_KINDS = ("assignment", "assignment_update", "graded",
 ACTION_TEXT_RE = re.compile(
     r"(考试|调课|停课|补课|改期|缓考|补考|截止|截至|提交|作业|测验|实验报告|DDL)",
     re.I)
+KIND_SCOPE = "exam_scope"
+KIND_EXAM = "exam"
+KIND_ANNOUNCEMENT = "announcement"
+KIND_LABELS = {
+    "announcement": "公告",
+    "exam": "考试",
+    "exam_scope": "考试范围",
+    "assignment": "作业",
+    "assignment_update": "作业改期",
+    "graded": "作业/测验",
+    "content_assign": "作业附件",
+    "quiz": "测验",
+    "mail": "邮件",
+}
+SCOPE_TEXT_RE = re.compile(
+    r"(命题范围|考试范围|复习范围|考查范围|考察范围|考试大纲|复习提纲|考试说明)")
+EXAM_TEXT_RE = re.compile(
+    r"(期末考试|期中考试|考试信息|考试时间|考试安排|考场|考试地点|考试通知|缓考|补考)")
+TIME_PRECISIONS = ("exact", "period", "date_only", "fallback")
 WINDOW_DAYS = 2
 SIGNUP_WORDS = ("报名", "登记", "问卷", "扫码", "填写", "注册", "申请", "提交")
 CATEGORY_WORDS = {
@@ -286,10 +305,15 @@ def infer_tier(payload: dict[str, Any], now: datetime | None = None) -> str:
     if tier in (TIER_ACTION, TIER_INFO):
         return tier
     kind = str(payload.get("kind") or "").strip().lower()
+    if kind in (KIND_SCOPE, "course_info"):
+        return TIER_INFO
     if kind in ACTION_KINDS or str(payload.get("deadline") or "").strip():
         return TIER_ACTION
     text = " ".join(str(payload.get(key) or "") for key in
                     ("title", "summary", "email_summary"))
+    if not str(payload.get("event_time") or "").strip() \
+            and SCOPE_TEXT_RE.search(text):
+        return TIER_INFO
     if ACTION_TEXT_RE.search(text):
         return TIER_ACTION
     return TIER_INFO
@@ -313,42 +337,231 @@ def _dt_value(year: int, month: int, day: int, meridiem: str,
     return current.strftime("%Y-%m-%d")
 
 
+_MERIDIEM_WORD = r"上午|下午|中午|晚上|傍晚|凌晨|早上|早晨"
+_DATE_HEAD_RE = re.compile(
+    r"(?P<y>20\d{2})\s*[-/.年]\s*(?P<m1>\d{1,2})\s*[-/.月]\s*"
+    r"(?P<d1>\d{1,2})\s*[日号]?"
+    r"|(?<!\d)(?P<m2>\d{1,2})\s*月\s*(?P<d2>\d{1,2})\s*[日号]?")
+_WEEKDAY_TAIL_RE = re.compile(
+    r"\s*[（(]?\s*(?:星期|周|礼拜)[一二三四五六日天]\s*[)）]?")
+_TIME_AT_RE = re.compile(
+    r"\s*[，,]?\s*(?P<mer>" + _MERIDIEM_WORD + r")?\s*(?P<h>\d{1,2})"
+    r"(?:(?:[:：])(?P<mi>\d{2})|点(?:(?P<mi2>\d{1,2})分?|(?P<half>半))?)")
+_RANGE_SEP_AT_RE = re.compile(r"\s*(?:[-–—~～至到])\s*")
+_DEADLINE_CONTEXT_RE = re.compile(
+    r"截止|截至|止于|前完成|报名|登记|申请|提交|deadline|due", re.I)
+_DEADLINE_STRONG_RE = re.compile(r"截止|截至|止于|deadline|due", re.I)
+_DEADLINE_FALLBACK_RE = re.compile(r"截止|报名|登记|申请")
+
+
+def _resolve_notice_date(year: int, month: int, day: int, now: datetime,
+                         explicit_year: bool) -> date | None:
+    try:
+        base = date(year, month, day)
+    except ValueError:
+        return None
+    if explicit_year:
+        return base
+    if base < now.date() - timedelta(days=1):
+        try:
+            candidate = base.replace(year=base.year + 1)
+        except ValueError:
+            return None
+        if candidate - now.date() > timedelta(days=180):
+            return None
+        base = candidate
+    return base
+
+
+def _apply_meridiem(hour: int, meridiem: str) -> int | None:
+    mer = str(meridiem or "")
+    if not 0 <= hour <= 23:
+        return None
+    if mer in ("下午", "晚上", "傍晚", "夜里") and hour < 12:
+        hour += 12
+    elif mer in ("上午", "早上", "早晨", "凌晨") and hour == 12:
+        hour = 0
+    elif mer == "中午" and hour < 6:
+        hour += 12
+    return hour if 0 <= hour <= 23 else None
+
+
+def _clock_from_match(match: re.Match[str]) -> dict[str, Any] | None:
+    if not match:
+        return None
+    raw_hour = int(match.group("h"))
+    minute_s = match.group("mi") or match.group("mi2")
+    if match.group("half"):
+        minute_s = "30"
+    if minute_s is None:
+        minute_s = "0"
+    try:
+        minute = int(minute_s)
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= raw_hour <= 23 and 0 <= minute <= 59):
+        return None
+    mer = match.group("mer") or ""
+    hour = _apply_meridiem(raw_hour, mer)
+    if hour is None:
+        return None
+    return {"hour": hour, "minute": minute, "mer": mer, "raw_hour": raw_hour,
+            "end": match.end()}
+
+
+def _date_from_match(match: re.Match[str], now: datetime
+                     ) -> tuple[date | None, bool]:
+    if match.group("y"):
+        year = int(match.group("y"))
+        month, day = int(match.group("m1")), int(match.group("d1"))
+        explicit = True
+    else:
+        month, day = int(match.group("m2")), int(match.group("d2"))
+        year = now.year
+        explicit = False
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None, explicit
+    return _resolve_notice_date(year, month, day, now, explicit), explicit
+
+
+def _span_text(day: date, clock: dict[str, Any] | None) -> str:
+    if clock:
+        return "%s %02d:%02d" % (day.isoformat(), clock["hour"], clock["minute"])
+    return day.isoformat()
+
+
+def _announcement_date_candidates(source: str, now: datetime
+                                  ) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    consumed_until = -1
+    for match in _DATE_HEAD_RE.finditer(source):
+        if match.start() < consumed_until:
+            continue
+        start_day, _explicit = _date_from_match(match, now)
+        if start_day is None:
+            continue
+        cursor = match.end()
+        weekday = _WEEKDAY_TAIL_RE.match(source, cursor)
+        if weekday:
+            cursor = weekday.end()
+        start_clock = _clock_from_match(_TIME_AT_RE.match(source, cursor))
+        end_day: date | None = None
+        end_clock: dict[str, Any] | None = None
+        if start_clock is not None:
+            cursor = start_clock["end"]
+            sep = _RANGE_SEP_AT_RE.match(source, cursor)
+            if sep:
+                probe = sep.end()
+                second_date_match = _DATE_HEAD_RE.match(source, probe)
+                second_day = None
+                if second_date_match:
+                    second_day, _ = _date_from_match(second_date_match, now)
+                    if second_day is not None:
+                        probe = second_date_match.end()
+                        weekday2 = _WEEKDAY_TAIL_RE.match(source, probe)
+                        if weekday2:
+                            probe = weekday2.end()
+                second_clock = _clock_from_match(
+                    _TIME_AT_RE.match(source, probe))
+                if second_clock is not None:
+                    end_day = second_day or start_day
+                    if not second_clock["mer"] and start_clock["mer"]:
+                        sh = start_clock["hour"]
+                        eh_raw = second_clock["raw_hour"]
+                        em = second_clock["minute"]
+                        if start_clock["mer"] in ("下午", "晚上", "傍晚", "夜里") \
+                                and eh_raw < 12:
+                            cand = eh_raw + 12
+                            eh = cand if (cand, em) > (
+                                sh, start_clock["minute"]) else eh_raw
+                        elif start_clock["mer"] in ("上午", "早上", "早晨") \
+                                and eh_raw <= 12 and (eh_raw, em) <= (
+                                    sh, start_clock["minute"]):
+                            cand = eh_raw + 12
+                            eh = cand if cand < 24 and (cand, em) > (
+                                sh, start_clock["minute"]) else eh_raw
+                        else:
+                            eh = eh_raw
+                        second_clock = dict(second_clock, hour=eh)
+                    if second_clock["hour"] < start_clock["hour"] or (
+                            second_clock["hour"] == start_clock["hour"]
+                            and second_clock["minute"] < start_clock["minute"]):
+                        if second_day is None:
+                            end_day = end_day + timedelta(days=1)
+                    cursor = second_clock["end"]
+                    end_clock = second_clock
+        if start_clock is None:
+            sep = _RANGE_SEP_AT_RE.match(source, cursor)
+            if sep:
+                second_date_match = _DATE_HEAD_RE.match(source, sep.end())
+                if second_date_match:
+                    second_day, _ = _date_from_match(second_date_match, now)
+                    if second_day is not None and second_day >= start_day:
+                        end_day = second_day
+                        cursor = second_date_match.end()
+        out.append({
+            "start_idx": match.start(), "end_idx": cursor,
+            "start_day": start_day, "start_clock": start_clock,
+            "end_day": end_day if end_clock is not None or (
+                end_day is not None and start_clock is None) else None,
+            "end_clock": end_clock,
+            "start_iso": _span_text(start_day, start_clock),
+            "end_iso": _span_text(
+                end_day, end_clock) if end_day is not None else "",
+            "has_time": bool(start_clock is not None or end_clock is not None),
+        })
+        consumed_until = max(consumed_until, cursor)
+    return out
+
+
+def parse_notice_schedule(text: Any, now: datetime | None = None
+                          ) -> dict[str, Any]:
+    """提取活动时间（含 HH:MM-HH:MM 时间段/日期段）与截止时间。
+
+    返回 ``{event_time, event_end, deadline, time_precision, has_time}``；
+    时间段只写起止，不伪装成截止时间；无年份月日已过去时顺延到明年（最长 180 天）。
+    """
+    source = str(text or "").replace("\u00a0", " ")
+    moment = now or _now()
+    candidates = _announcement_date_candidates(source, moment)
+    events: list[dict[str, Any]] = []
+    deadlines: list[dict[str, Any]] = []
+    for cand in candidates:
+        context = source[max(0, cand["start_idx"] - 28):
+                         min(len(source), cand["end_idx"] + 28)]
+        strong = bool(_DEADLINE_STRONG_RE.search(context))
+        if cand["end_iso"] and not strong:
+            events.append(cand)
+        elif _DEADLINE_CONTEXT_RE.search(context):
+            deadlines.append(cand)
+        else:
+            events.append(cand)
+    if not deadlines and candidates and _DEADLINE_FALLBACK_RE.search(source):
+        for cand in candidates:
+            if not cand["end_iso"]:
+                deadlines.append(cand)
+                break
+    event_time = event_end = deadline = ""
+    if events:
+        event_time = events[0]["start_iso"]
+        event_end = events[0]["end_iso"]
+    if deadlines:
+        deadline = deadlines[0]["start_iso"]
+    precision = ""
+    if any(":" in value for value in (event_time, event_end, deadline)):
+        precision = "exact"
+    elif any(value for value in (event_time, event_end, deadline)):
+        precision = "date_only"
+    return {"event_time": event_time, "event_end": event_end,
+            "deadline": deadline, "time_precision": precision,
+            "has_time": precision == "exact"}
+
+
 def parse_notice_dates(text: Any, now: datetime | None = None
                        ) -> tuple[str, str]:
-    """从通知正文里提取活动时间与截止时间（无外部依赖的轻量解析）。"""
-    source = str(text or "")
-    moment = now or _now()
-    candidates: list[tuple[int, int, str]] = []
-    for pattern, has_year in ((_NOTIFY_DATE_Y, True), (_NOTIFY_DATE_M, False)):
-        for match in pattern.finditer(source):
-            if has_year:
-                year = int(match.group(1))
-                month, day = int(match.group(2)), int(match.group(3))
-                meridiem = match.group(4) or ""
-                hour, minute = match.group(5) or "", match.group(6) or ""
-            else:
-                year = moment.year
-                month, day = int(match.group(1)), int(match.group(2))
-                meridiem = match.group(3) or ""
-                hour, minute = match.group(4) or "", match.group(5) or ""
-            value = _dt_value(year, month, day, meridiem, hour, minute)
-            if value:
-                candidates.append((match.start(), match.end(), value))
-    candidates.sort(key=lambda row: row[0])
-    deadline = event_time = ""
-    for start, end, value in candidates:
-        context = source[max(0, start - 16):min(len(source), end + 16)]
-        if not deadline and re.search(
-                r"截止|截至|报名|登记|申请|提交|前完成|止于", context):
-            deadline = value
-        elif not event_time:
-            event_time = value
-    if not deadline and re.search(r"截止|报名|登记|申请", source) \
-            and candidates:
-        deadline = candidates[0][2]
-        if event_time == deadline:
-            event_time = ""
-    return event_time, deadline
+    """兼容入口：返回 (event_time, deadline)；时间段请用 parse_notice_schedule。"""
+    schedule = parse_notice_schedule(text, now=now)
+    return schedule["event_time"], schedule["deadline"]
 
 
 def _notify_category(payload: dict[str, Any], text: str) -> str:
@@ -632,6 +845,7 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
             category = "其他"
         published = _clean_text(raw.get("published_at"), 40)
         event = _clean_text(raw.get("event_time"), 40)
+        event_end = _clean_text(raw.get("event_end"), 40)
         deadline = _clean_text(raw.get("deadline"), 40)
         feed_date = ""
         for value in (event, published, deadline):
@@ -645,6 +859,10 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
         tier = _clean_text(raw.get("tier"), 12).lower()
         if tier not in TIERS:
             tier = ""
+        kind = _clean_text(raw.get("kind"), 32)
+        kind_label = _clean_text(raw.get("kind_label"), 24) or \
+            KIND_LABELS.get(kind.lower(), kind)
+        time_precision = _clean_text(raw.get("time_precision"), 12).lower()
         items.append({
             "id": item_id,
             "source_id": source_id,
@@ -656,6 +874,8 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
             "title": title,
             "published_at": published,
             "event_time": event,
+            "event_end": event_end,
+            "time_precision": time_precision,
             "location": _clean_text(raw.get("location"), 120),
             "deadline": deadline,
             "due_at": _clean_text(raw.get("due_at") or deadline, 40),
@@ -670,7 +890,8 @@ def _normalize_items(raw_items: Any, sources: dict[str, dict[str, Any]]
             "course": _clean_text(raw.get("course"), 80),
             "course_id": _clean_text(raw.get("course_id"), 80),
             "tier": tier,
-            "kind": _clean_text(raw.get("kind"), 32),
+            "kind": kind,
+            "kind_label": kind_label,
             "email_summary": _clean_text(raw.get("email_summary"), MAX_TEXT),
             "email_body": _clean_text(raw.get("email_body"), MAX_TEXT),
             "email_url": _safe_url(raw.get("email_url")),
@@ -1026,30 +1247,73 @@ def _find_item(workspace: Workspace, item_id: str) -> dict[str, Any] | None:
                  if row["id"] == wanted), None)
 
 
+def _ddl_kind_for_item(item: dict[str, Any]) -> str:
+    kind = str(item.get("kind") or "").strip().lower()
+    if kind in (KIND_EXAM, KIND_SCOPE):
+        return "event"
+    return ""
+
+
+def _resolve_ddl_schedule(item: dict[str, Any], *, auto: bool,
+                          now: datetime | None = None
+                          ) -> tuple[str, str, str, str]:
+    """返回 (due, start_at, time_precision, kind)。
+
+    考试/活动时间段优先用 event_end 作结束（due）、event_time 作开始（start_at），
+    不再把考试结束时刻伪装成「截止」；只有 deadline 才按截止语义处理。
+    走日期/明日兜底时 time_precision 一律标 fallback，绝不冒充 exact。
+    """
+    precision = str(item.get("time_precision") or "").strip().lower()
+    if precision not in TIME_PRECISIONS:
+        precision = ""
+    kind = _ddl_kind_for_item(item)
+    event_time = str(item.get("event_time") or "").strip()
+    event_end = str(item.get("event_end") or "").strip()
+    start_at = ""
+    deadline = str(item.get("deadline") or "").strip()
+    if deadline:
+        candidate = deadline if ":" in deadline else deadline[:10] + " 23:59"
+        if parse_due(candidate) is not None:
+            if event_time and ":" in event_time and event_time < candidate:
+                start_at = event_time
+            return (candidate, start_at,
+                    precision or ("exact" if ":" in candidate else "date_only"),
+                    kind)
+    if event_time or event_end:
+        if event_end:
+            if ":" in event_end:
+                due = event_end
+                if event_time and ":" in event_time and event_time < due:
+                    start_at = event_time
+                return due, start_at, precision or "exact", kind
+            if event_time and ":" in event_time and event_time[:10] == event_end[:10]:
+                start_at = event_time
+            return (event_end[:10] + " 23:59", start_at,
+                    precision or "date_only", kind)
+        if ":" in event_time:
+            return event_time, "", precision or "exact", kind
+        return event_time[:10] + " 23:59", "", precision or "date_only", kind
+    if not auto:
+        published = str(item.get("published_at") or "").strip()
+        if published:
+            candidate = (published if ":" in published
+                         else published[:10] + " 23:59")
+            if parse_due(candidate) is not None:
+                return candidate, "", "fallback", kind
+        return ((now or _now()).strftime("%Y-%m-%d 23:59"), "", "fallback", kind)
+    return ((now or _now()) + timedelta(days=1)).strftime("%Y-%m-%d 23:59"), \
+        "", "fallback", kind
+
+
 def _todo_due(item: dict[str, Any],
               now: datetime | None = None) -> str:
-    for value in (item.get("deadline"), item.get("event_time"),
-                  item.get("published_at")):
-        text = str(value or "").strip()
-        if not text:
-            continue
-        candidate = text if ":" in text else text[:10] + " 23:59"
-        if parse_due(candidate) is not None:
-            return candidate
-    return (now or _now()).strftime("%Y-%m-%d 23:59")
+    return _resolve_ddl_schedule(item, auto=False, now=now)[0]
 
 
 def _action_due(item: dict[str, Any],
                 now: datetime | None = None) -> str:
     """强行动类自动转 DDL 的截止时间：优先显式截止 / 活动时间，否则明天 23:59。"""
-    for value in (item.get("deadline"), item.get("event_time")):
-        text = str(value or "").strip()
-        if not text:
-            continue
-        candidate = text if ":" in text else text[:10] + " 23:59"
-        if parse_due(candidate) is not None:
-            return candidate
-    return ((now or _now()) + timedelta(days=1)).strftime("%Y-%m-%d 23:59")
+    return _resolve_ddl_schedule(item, auto=True, now=now)[0]
 
 
 def _find_matching_ddl(workspace: Workspace, item: dict[str, Any],
@@ -1097,14 +1361,15 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
                 "ddl_id": int(existing.get("ddl_id") or 0),
                 "added_at": str(existing.get("added_at") or ""),
                 "auto": bool(existing.get("auto"))}
-    due = _action_due(item, now) if auto else _todo_due(item, now)
+    due, start_at, time_precision, kind = _resolve_ddl_schedule(
+        item, auto=auto, now=now)
     link = item.get("url") or item.get("email_url") or ""
     label = item.get("channel_label") or item.get("source_name") or ""
     note_parts = [item.get("summary") or "",
                   ("来源：%s" % label) if label else ""]
     if item.get("location"):
         note_parts.append(f"地点：{item['location']}")
-    note = "；".join(part for part in note_parts if part)[:1000]
+    note = "；".join(part for part in note_parts if part)[:4000]
     matched = _find_matching_ddl(workspace, item, due)
     if matched:
         entry = {"ddl_id": matched, "added_at": _stamp(now), "linked": True}
@@ -1114,20 +1379,23 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
         _save_added(workspace, added)
         return {"ok": True, "already": True, "linked": True,
                 "item_id": item["id"], "ddl_id": matched, "due": due,
+                "start_at": start_at, "time_precision": time_precision,
                 "title": item["title"]}
     api = host_api or host_api_for(workspace.root)
     if api is not None and hasattr(api, "add_ddl"):
         row = api.add_ddl(title=item["title"], due=due, note=note,
                           link=link, course=item.get("course") or "",
                           semester=workspace.semester_id,
-                          source_label="info_feed")
+                          source_label="info_feed", start_at=start_at,
+                          kind=kind, time_precision=time_precision)
     else:
         from src.planner.ddl import add_ddl
         row = add_ddl(Path(workspace.root) / "ddls.json",
                       course=item.get("course") or "",
                       title=item["title"], due=due, note=note, link=link,
                       semester=workspace.semester_id,
-                      source_label="info_feed")
+                      source_label="info_feed", start_at=start_at,
+                      kind=kind, time_precision=time_precision)
     ddl_id = int(row.get("id") or 0)
     entry = {"ddl_id": ddl_id, "added_at": _stamp(now)}
     if auto:
@@ -1135,7 +1403,8 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
     added[item["id"]] = entry
     _save_added(workspace, added)
     return {"ok": True, "already": False, "item_id": item["id"],
-            "ddl_id": ddl_id, "due": due, "title": item["title"],
+            "ddl_id": ddl_id, "due": due, "start_at": start_at,
+            "time_precision": time_precision, "title": item["title"],
             "auto": bool(auto)}
 
 
@@ -1422,12 +1691,23 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
         or moment.strftime("%Y-%m-%d %H:%M")
     deadline = _clean_text(payload.get("deadline"), 40)
     event_time = _clean_text(payload.get("event_time"), 40)
+    event_end = _clean_text(payload.get("event_end"), 40)
+    time_precision = _clean_text(payload.get("time_precision"), 12).lower()
+    if time_precision not in TIME_PRECISIONS:
+        time_precision = ""
     due_at = _clean_text(payload.get("due_at") or deadline, 40)
-    if not deadline and not event_time:
-        parsed_event, parsed_deadline = parse_notice_dates(
-            " ".join((title, summary)), now=moment)
-        deadline = parsed_deadline
-        event_time = parsed_event
+    if not deadline and not event_time and not event_end:
+        plan = parse_notice_schedule("\n".join((title, summary)), now=moment)
+        deadline = plan["deadline"]
+        event_time = plan["event_time"]
+        event_end = plan["event_end"]
+        if not time_precision:
+            time_precision = plan["time_precision"]
+    if not time_precision:
+        if any(":" in value for value in (deadline, event_time, event_end)):
+            time_precision = "exact"
+        elif any((deadline, event_time, event_end)):
+            time_precision = "date_only"
     if tier == TIER_ACTION and deadline_expired(deadline, now=moment):
         tier = TIER_INFO
     url = _safe_url(payload.get("url"))
@@ -1442,6 +1722,9 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
     base_key = _clean_text(payload.get("base_key"), 80) \
         or notification_base_key(course, course_id, title)
     kind = _clean_text(payload.get("kind"), 32)
+    kind_key = kind.lower()
+    kind_label = _clean_text(payload.get("kind_label"), 24) \
+        or KIND_LABELS.get(kind_key, kind)
     text = " ".join((title, summary))
     location = _notify_location(payload, text)
     category = _notify_category(payload, " ".join((title, summary, course)))
@@ -1523,8 +1806,9 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 changes = True
             if channel == CHANNEL_COURSE and summary \
                     and summary != merged.get("summary") \
-                    and merged.get("summary") in (
-                        "", merged.get("title"), merged.get("email_summary")):
+                    and (merged.get("summary") in (
+                        "", merged.get("title"), merged.get("email_summary"))
+                        or len(summary) > len(str(merged.get("summary") or ""))):
                 merged["summary"] = summary
                 changes = True
             if deadline and merged.get("deadline") != deadline:
@@ -1536,7 +1820,15 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
             if event_time and merged.get("event_time") != event_time:
                 merged["event_time"] = event_time
                 changes = True
-            if tier == TIER_ACTION and merged.get("tier") != TIER_ACTION:
+            if event_end and merged.get("event_end") != event_end:
+                merged["event_end"] = event_end
+                changes = True
+            if time_precision and merged.get("time_precision") != time_precision:
+                merged["time_precision"] = time_precision
+                changes = True
+            if tier == TIER_ACTION and kind_key != KIND_SCOPE \
+                    and str(merged.get("kind") or "").lower() != KIND_SCOPE \
+                    and merged.get("tier") != TIER_ACTION:
                 merged["tier"] = TIER_ACTION
                 changes = True
             elif not merged.get("tier"):
@@ -1546,8 +1838,19 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                     merged.get("deadline"), now=moment):
                 merged["tier"] = TIER_INFO
                 changes = True
-            if kind and not merged.get("kind"):
-                merged["kind"] = kind
+            if kind and kind != merged.get("kind"):
+                old_kind = str(merged.get("kind") or "").strip().lower()
+                if not old_kind or old_kind == KIND_ANNOUNCEMENT \
+                        or kind_key == KIND_SCOPE:
+                    merged["kind"] = kind
+                    changes = True
+            if kind_label and str(merged.get("kind") or "").lower() == kind_key \
+                    and merged.get("kind_label") != kind_label:
+                merged["kind_label"] = kind_label
+                changes = True
+            if kind_key == KIND_SCOPE and not deadline and not event_time \
+                    and not event_end and merged.get("tier") != TIER_INFO:
+                merged["tier"] = TIER_INFO
                 changes = True
             if category and merged.get("category") in ("", "其他", "通知") \
                     and merged.get("category") != category:
@@ -1576,6 +1879,8 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 "title": title,
                 "published_at": published,
                 "event_time": event_time,
+                "event_end": event_end,
+                "time_precision": time_precision,
                 "location": location,
                 "deadline": deadline,
                 "due_at": due_at,
@@ -1589,6 +1894,7 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 "course_id": course_id,
                 "tier": tier,
                 "kind": kind,
+                "kind_label": kind_label,
                 "email_summary": email_summary,
                 "email_body": email_body,
                 "email_url": email_url,
@@ -1626,6 +1932,13 @@ def ingest_notification(workspace: Workspace, payload: Any, *,
                 "title": current.get("title") or title,
                 "course": current.get("course") or course,
                 "published_at": current.get("published_at") or published,
+                "event_time": current.get("event_time") or event_time,
+                "event_end": current.get("event_end") or event_end,
+                "deadline": current.get("deadline") or deadline,
+                "time_precision": current.get("time_precision")
+                or time_precision,
+                "kind": current.get("kind") or kind,
+                "kind_label": current.get("kind_label") or kind_label,
                 "summary": current.get("summary") or summary,
                 "url": current.get("url") or "",
                 "email_summary": current.get("email_summary") or "",

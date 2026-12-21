@@ -720,6 +720,44 @@ def mark_events_read(workspace: Workspace, *, ids: list[Any] | None = None,
             "total": len(events)}
 
 
+def _material_priority(item: dict[str, Any]) -> tuple[int, int, str, str]:
+    """关联资料排序权重：总复习 / CheatSheet / 真题 / 习题 / 复习 / 讲义，同级取最新。"""
+    text = " ".join(str(item.get(key) or "") for key in
+                    ("name", "title", "category", "path")).casefold()
+    score = 0
+    for weight, tokens in (
+            (140, ("总复习", "期末总复习", "期末复习", "考前", "冲刺", "总览",
+                   "全册", "compendium", "合订")),
+            (130, ("cheatsheet", "cheat sheet", "cheat", "速查", "公式", "速记")),
+            (120, ("真题", "试卷", "考题", "模拟", "mock", "past exam", "midterm",
+                   "final exam")),
+            (110, ("习题", "练习", "题集", "例题", "exercise", "problem", "quiz",
+                   "homework")),
+            (90, ("复习", "总结", "摘要", "串讲", "review", "summary")),
+            (70, ("讲义", "课件", "handout", "slide", "lecture", "notes"))):
+        if any(token in text for token in tokens):
+            score = weight
+            break
+    year = str(item.get("year") or "")
+    return (score, int(year) if year.isdigit() else 0,
+            str(item.get("mtime") or ""), str(item.get("name") or ""))
+
+
+def _select_ddl_materials(row: dict[str, Any], items: list[dict[str, Any]]
+                          ) -> tuple[list[dict[str, Any]], int]:
+    pdfs = [item for item in items or [] if item.get("kind") == "pdf"]
+    if not pdfs:
+        return [], 0
+    hint = " ".join(str(row.get(key) or "")[:200] for key in
+                    ("title", "kind", "note", "course"))
+    exam_like = bool(re.search(
+        r"考试|命题范围|复习范围|考试范围|考查范围|考察范围|考试大纲|复习提纲",
+        hint))
+    ordered = sorted(pdfs, key=_material_priority, reverse=True)
+    limit = 4 if exam_like else 6
+    return ordered[:limit], len(pdfs)
+
+
 def affairs_view(workspace: Workspace, *, now: datetime | None = None
                  ) -> dict[str, Any]:
     now = now or datetime.now()
@@ -727,7 +765,7 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
     buckets = _filter_ddl_buckets(workspace, buckets)
     material_courses = spaces_view(workspace, None)["spaces"]
     attachments = {
-        row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"][:8]
+        row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"]
         for row in material_courses
     }
 
@@ -744,7 +782,11 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
     def attach(row: dict[str, Any]) -> dict[str, Any]:
         raw = str(row.get("course") or "").strip()
         slug = alias.get(norm(raw), raw)
-        row["attachments"] = attachments.get(slug, [])
+        selected, total = _select_ddl_materials(
+            row, attachments.get(slug, []))
+        row["attachments"] = selected
+        row["attachments_total"] = total
+        row["attachments_collapsed"] = total > len(selected)
         return row
 
     for key in buckets:
@@ -1347,6 +1389,35 @@ def _triage_due(value: Any, now: datetime | None = None) -> str:
     return _triage_default_due(now)
 
 
+def _triage_schedule(item: dict[str, Any], now: datetime | None = None
+                     ) -> dict[str, Any]:
+    """待确认收件箱转 DDL：保留时间段/类型，兜底时间一律标 fallback。"""
+    moment = now or datetime.now()
+    deadline = str(item.get("deadline") or "").strip()
+    event_time = str(item.get("event_time") or "").strip()
+    event_end = str(item.get("event_end") or "").strip()
+    raw_due = deadline or event_end or event_time
+    due = _triage_due(raw_due, moment)
+    parsed_ok = False
+    if raw_due:
+        try:
+            parse_due(due)
+            parsed_ok = bool(raw_due == due)
+        except PlannerError:
+            parsed_ok = False
+    precision = str(item.get("time_precision") or "").strip().lower()
+    if not precision:
+        precision = ("exact" if ":" in due else "date_only") \
+            if (parsed_ok and raw_due) else "fallback"
+    start_at = ""
+    if event_end and event_time and ":" in event_time and event_time < due:
+        start_at = event_time
+    kind = "event" if str(item.get("kind") or "").strip().lower() \
+        in ("exam", "exam_scope") else ""
+    return {"due": due, "start_at": start_at,
+            "time_precision": precision, "kind": kind}
+
+
 def triage_act(workspace: Workspace, payload: dict[str, Any],
                *, now: datetime | None = None) -> dict[str, Any]:
     """待确认收件箱分流：keep（保留）/ convert（转任务）/ ignore（忽略归档）。"""
@@ -1373,11 +1444,13 @@ def triage_act(workspace: Workspace, payload: dict[str, Any],
         if item is None:
             raise WebError(f"未找到待确认资讯：{item_id}")
         if action == "convert":
+            plan = _triage_schedule(item, moment)
             ddl = add_ddl(
                 root / "ddls.json",
                 course=str(item.get("course") or ""),
                 title=str(item.get("title") or "待办"),
-                due=_triage_due(item.get("deadline"), moment),
+                due=plan["due"], start_at=plan["start_at"],
+                kind=plan["kind"], time_precision=plan["time_precision"],
                 link=str(item.get("url") or ""),
                 note=str(item.get("summary") or ""),
                 source_label="info_feed",
@@ -1424,11 +1497,13 @@ def triage_act(workspace: Workspace, payload: dict[str, Any],
         if event is None:
             raise WebError(f"未找到监控事件：{item_id}")
         if action == "convert":
+            plan = _triage_schedule(event, moment)
             ddl = add_ddl(
                 root / "ddls.json",
                 course=str(event.get("course") or ""),
                 title=str(event.get("title") or "待办"),
-                due=_triage_due(event.get("due"), moment),
+                due=plan["due"], kind=plan["kind"],
+                time_precision=plan["time_precision"],
                 link=str(event.get("url") or ""),
                 note=str(event.get("summary") or ""),
                 source_label="watch",

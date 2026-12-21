@@ -131,8 +131,16 @@ def _render_markdown(date_text: str, weekday: str,
         for item in items:
             course = item.get("course") or ""
             suffix = f"（{course}）" if course else ""
+            if str(item.get("kind") or "").strip().lower() == "event":
+                start = str(item.get("start_at") or "").strip()
+                when = (f"{start} ~ {item.get('due')}" if start
+                        else str(item.get("due") or ""))
+                label = "时间"
+            else:
+                when = str(item.get("due") or "")
+                label = "截止"
             lines.append(f"- #{item.get('id')} {item.get('title')} · "
-                         f"截止 {item.get('due')}{suffix}")
+                         f"{label} {when}{suffix}")
         lines.append("")
 
     lines += ["## 最新通知", ""]

@@ -337,8 +337,10 @@ class FrontendWindowTests(unittest.TestCase):
                        "quick-ddl-date", "quick-ddl-time",
                        "ddlTimeFieldsHtml", "bindDdlTimeFields",
                        "readDdlTimeFields", "openDdlEdit", "data-ddl-edit",
-                       "fmtDdlWindow", "开始时间（可选）", "结束 / 截止时间",
-                       "结束 / 截止", "开始 ${start.shortDate} ${startTime} ~ 结束",
+                       "fmtDdlWindow", "ddlKindLabel", "ddlPrecisionLabel",
+                       "ddl-attach-group", "开始时间（可选）", "结束 / 截止时间",
+                       "结束 / 截止", "fallback（兜底时间，非精确）",
+                       "${start.shortDate} ${startTime}–${end.shortDate}",
                        "parse-start"):
             self.assertIn(marker, PAGE, marker)
         calendar_js = (BUNDLE / "web" / "calendar.js").read_text(
@@ -363,6 +365,7 @@ if (start < 0 || end < 0) throw new Error('fmt block missing');
 eval(src.slice(start, end));
 const out = {
   same: fmtDdlWindow({start_at: '2026-12-16 10:10', due: '2026-12-16 12:00'}),
+  exam: fmtDdlWindow({start_at: '2026-12-31 08:30', due: '2026-12-31 10:30'}),
   cross: fmtDdlWindow({start_at: '2026-12-16 22:00', due: '2026-12-17 02:00'}),
   plain: fmtDdlWindow({due: '2026-12-16 23:59'}),
   dateOnly: fmtDdlWindow({start_at: '2026-12-16', due: '2026-12-17'}),
@@ -382,12 +385,92 @@ process.stdout.write(JSON.stringify(out));
                                 timeout=60)
         self.assertEqual(cp.returncode, 0, cp.stderr)
         result = json.loads(cp.stdout)
-        self.assertEqual(result["same"], "开始 12-16 10:10 ~ 结束 12:00")
-        self.assertEqual(result["cross"], "开始 12-16 22:00 ~ 结束 12-17 02:00")
+        self.assertEqual(result["same"], "12-16 10:10–12:00")
+        self.assertEqual(result["exam"], "12-31 08:30–10:30")
+        self.assertEqual(result["cross"], "12-16 22:00–12-17 02:00")
         self.assertEqual(result["plain"], "12-16 23:59")
-        self.assertEqual(result["dateOnly"], "开始 12-16 00:00 ~ 结束 12-17 23:59")
+        self.assertEqual(result["dateOnly"], "12-16–12-17")
         self.assertEqual(result["joinTime"], "2026-12-16 10:10")
         self.assertEqual(result["joinDate"], "2026-12-16")
+
+
+class EventReminderAnchorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = Path(self._tmp.name) / "wb"
+        self.wb.mkdir()
+        self.workspace = Workspace.open(self.wb)
+        self.ddls = self.wb / "ddls.json"
+
+    def test_event_bucket_sort_and_brief_use_start_at(self) -> None:
+        from src.planner.ddl import (
+            add_ddl, bucketize, list_ddls, reminder_moment)
+        from src.planner import brief as brief_mod
+        now = datetime(2026, 12, 31, 8, 0)
+        event = add_ddl(
+            self.ddls, course="demo", title="期末考试信息通知",
+            start_at="2026-12-31 08:30", due="2026-12-31 10:30",
+            kind="event", time_precision="exact")
+        other = add_ddl(
+            self.ddls, course="demo", title="上午作业",
+            due="2026-12-31 09:00", time_precision="exact")
+        self.assertEqual(reminder_moment(event), datetime(2026, 12, 31, 8, 30))
+        buckets = bucketize(self.ddls, now)
+        self.assertEqual([row["title"] for row in buckets["within_24h"]],
+                         ["期末考试信息通知", "上午作业"])
+        self.assertEqual(
+            [row["title"] for row in list_ddls(self.ddls, bucket="pending",
+                                               now=now)],
+            ["期末考试信息通知", "上午作业"])
+        later = bucketize(self.ddls, datetime(2026, 12, 31, 8, 35))
+        self.assertEqual([row["title"] for row in later["overdue"]],
+                         ["期末考试信息通知"])
+        self.assertEqual([row["title"] for row in later["within_24h"]],
+                         ["上午作业"])
+        result = brief_mod.build_brief(self.wb, now=now)
+        markdown = Path(result["paths"]["markdown"]).read_text(
+            encoding="utf-8")
+        self.assertIn("时间 2026-12-31 08:30 ~ 2026-12-31 10:30", markdown)
+        self.assertIn("截止 2026-12-31 09:00", markdown)
+
+    def test_ddl_tone_uses_start_at_for_event(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function ddlTone(item){');
+const end = src.indexOf('function renderDdlRow(item){', start);
+if (start < 0 || end < 0) throw new Error('ddlTone missing');
+const fn = new Function('Date', src.slice(start, end) +
+  '; return ddlTone;');
+const fixed = new Date(2026, 11, 31, 10, 0, 0).getTime();
+const RealDate = Date;
+function FakeDate(...args){ return args.length ? new RealDate(...args) : new RealDate(fixed); }
+FakeDate.now = ()=>fixed;
+FakeDate.parse = RealDate.parse;
+const ddlTone = fn(FakeDate);
+process.stdout.write(JSON.stringify({
+  event: ddlTone({kind: "event", start_at: "2026-12-31 08:30", due: "2026-12-31 10:30"}),
+  plain: ddlTone({due: "2026-12-31 10:30"}),
+  eventFuture: ddlTone({kind: "event", start_at: "2026-12-31 11:00", due: "2026-12-31 12:00"}),
+}));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8")
+            harness_path = Path(tmp) / "tone.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run([NODE, str(harness_path), str(js_path)],
+                                capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
+                                timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        result = json.loads(cp.stdout)
+        self.assertEqual(result["event"], "red")
+        self.assertEqual(result["plain"], "amber")
+        self.assertEqual(result["eventFuture"], "amber")
 
 
 if __name__ == "__main__":

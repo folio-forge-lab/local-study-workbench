@@ -10,6 +10,7 @@ from .ddl import (  # noqa: F401
     list_ddls,
     load_items,
     parse_due,
+    reminder_moment,
     reopen_ddl,
     update_ddl,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "load_items",
     "markdown_to_text",
     "parse_due",
+    "reminder_moment",
     "reopen_ddl",
     "render_html",
     "update_ddl",

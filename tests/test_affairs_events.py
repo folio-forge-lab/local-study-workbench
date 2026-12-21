@@ -90,5 +90,46 @@ class AffairsEventReadTests(unittest.TestCase):
         self.assertIn("new_count", payload)
 
 
+class AffairsMaterialSelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        self.workspace = Workspace.open(self.wb)
+        materials = self.wb / "courses" / "calculus-1" / "materials"
+        materials.mkdir(parents=True, exist_ok=True)
+        for name in ("lecture_2026_09_08.pdf", "lecture_2026_12_01.pdf",
+                     "总复习_2026秋.pdf", "CheatSheet_高数.pdf",
+                     "期末真题_2024.pdf", "习题课_第8章.pdf",
+                     "旧讲义_额外.pdf"):
+            (materials / name).write_bytes(b"%PDF-1.4 demo\n")
+        ddls_path = self.wb / "ddls.json"
+        rows = json.loads(ddls_path.read_text(encoding="utf-8"))
+        rows.append({
+            "id": 99, "course": "calculus-1", "title": "期末考试信息通知",
+            "start_at": "2026-12-31 08:30", "due": "2026-12-31 10:30",
+            "status": "pending", "kind": "event", "time_precision": "exact",
+            "note": "考场按学号分配；命题范围见课堂通知。",
+            "source_label": "info_feed",
+        })
+        ddls_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2),
+                             encoding="utf-8")
+
+    def test_exam_entry_attachments_prioritized_and_limited(self) -> None:
+        view = data.affairs_view(self.workspace,
+                                 now=datetime(2026, 12, 21, 10, 0))
+        row = next(item for item in view["pending_ddls"]
+                   if int(item.get("id") or 0) == 99)
+        names = [item["name"] for item in row["attachments"]]
+        self.assertEqual(len(names), 4)
+        self.assertEqual(names[0], "总复习_2026秋.pdf")
+        self.assertIn("CheatSheet_高数.pdf", names)
+        self.assertIn("期末真题_2024.pdf", names)
+        self.assertIn("习题课_第8章.pdf", names)
+        self.assertNotIn("lecture_2026_09_08.pdf", names)
+        self.assertEqual(row["attachments_total"], 7)
+        self.assertTrue(row["attachments_collapsed"])
+
+
 if __name__ == "__main__":
     unittest.main()

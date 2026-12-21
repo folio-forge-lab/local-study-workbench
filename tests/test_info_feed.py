@@ -262,6 +262,136 @@ class FeedStoreTests(unittest.TestCase):
         self.assertTrue(row["added_auto"])
         self.assertEqual(row["channel_label"], "教学网")
 
+    def test_notify_exam_range_creates_event_span_not_fallback(self) -> None:
+        now = datetime(2026, 12, 21, 10, 6)
+        summary = "\n".join((
+            "各位同学，期末考试将于12月31日(周四)上午8:30-10:30进行，请按时参加考试。",
+            "考场按学号分配如下：",
+            "学号小于等于900001575的同学在二教306教室考试。",
+            "学号大于900001575的同学在二教301教室考试。",
+            "发帖者：示例学院 示例教师",
+        ))
+        result = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "exam", "kind_label": "考试",
+            "tier": "action", "course": "示例课程A", "title": "期末考试信息通知",
+            "summary": summary,
+            "event_time": "2026-12-31 08:30",
+            "event_end": "2026-12-31 10:30",
+            "deadline": "", "time_precision": "exact",
+            "published_at": "2026-12-21 09:53",
+        }, now=now)
+        self.assertEqual(result["tier"], "action")
+        self.assertTrue(result["ddl_created"])
+        card = next(row for row in store.load_items(self.workspace)
+                    if row["id"] == result["item_id"])
+        self.assertEqual(card["kind"], "exam")
+        self.assertEqual(card["kind_label"], "考试")
+        self.assertEqual(card["event_time"], "2026-12-31 08:30")
+        self.assertEqual(card["event_end"], "2026-12-31 10:30")
+        self.assertEqual(card["deadline"], "")
+        self.assertEqual(card["time_precision"], "exact")
+        self.assertIn("二教306", card["summary"])
+        ddls = [row for row in load_items(self.wb / "ddls.json")
+                if row.id == result["ddl_id"]]
+        self.assertEqual(len(ddls), 1)
+        ddl = ddls[0]
+        self.assertEqual(ddl.start_at, "2026-12-31 08:30")
+        self.assertEqual(ddl.due, "2026-12-31 10:30")
+        self.assertEqual(ddl.kind, "event")
+        self.assertEqual(ddl.time_precision, "exact")
+        self.assertIn("二教301", ddl.note)
+        self.assertIn("发帖者：示例学院 示例教师", ddl.note)
+        self.assertNotIn("2026-12-22 23:59", ddl.due)
+
+    def test_notify_scope_notice_no_fake_time_no_ddl(self) -> None:
+        now = datetime(2026, 12, 15, 10, 0)
+        result = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "exam_scope",
+            "kind_label": "考试范围", "tier": "info",
+            "course": "示例课程B", "title": "期末考试命题范围",
+            "summary": "期末考试命题范围限于教材前八章。\n本周及下周不再布置新的作业。\n"
+                       "发帖者：示例中心 示例老师",
+            "published_at": "2026-12-14 21:20",
+        }, now=now)
+        self.assertEqual(result["tier"], "info")
+        self.assertEqual(result["ddl_id"], 0)
+        self.assertFalse(result["ddl_created"])
+        card = next(row for row in store.load_items(self.workspace)
+                    if row["id"] == result["item_id"])
+        self.assertEqual(card["event_time"], "")
+        self.assertEqual(card["event_end"], "")
+        self.assertEqual(card["deadline"], "")
+        self.assertEqual(card["time_precision"], "")
+        self.assertEqual(card["kind"], "exam_scope")
+        self.assertEqual(card["kind_label"], "考试范围")
+        self.assertNotIn(result["item_id"], store.load_added(self.workspace))
+        self.assertFalse(any(row.title == "期末考试命题范围"
+                             for row in load_items(self.wb / "ddls.json")))
+        self.assertTrue(store.parse_notice_schedule(
+            "期末考试命题范围限于教材前八章。", now=now)["time_precision"] == "")
+
+    def test_notify_action_without_time_marks_fallback_not_exact(self) -> None:
+        now = datetime(2026, 12, 21, 10, 6)
+        result = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "exam", "tier": "action",
+            "course": "示例课程C", "title": "考试安排待定通知",
+            "summary": "考试时间另行通知，请关注后续通知。",
+            "published_at": "2026-12-21 09:00",
+        }, now=now)
+        self.assertGreater(result["ddl_id"], 0)
+        ddl = next(row for row in load_items(self.wb / "ddls.json")
+                   if row.id == result["ddl_id"])
+        self.assertEqual(ddl.due, "2026-12-22 23:59")
+        self.assertEqual(ddl.time_precision, "fallback")
+
+    def test_notify_parses_range_from_summary_when_fields_missing(self) -> None:
+        now = datetime(2026, 12, 15, 10, 0)
+        result = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "exam", "tier": "action",
+            "course": "示例课程D", "title": "期末考试信息通知",
+            "summary": "期末考试将于12月31日(周四)上午8:30-10:30进行。",
+            "published_at": "2026-12-15 10:00",
+        }, now=now)
+        card = next(row for row in store.load_items(self.workspace)
+                    if row["id"] == result["item_id"])
+        self.assertEqual(card["event_time"], "2026-12-31 08:30")
+        self.assertEqual(card["event_end"], "2026-12-31 10:30")
+        self.assertEqual(card["time_precision"], "exact")
+        ddl = next(row for row in load_items(self.wb / "ddls.json")
+                   if row.id == result["ddl_id"])
+        self.assertEqual(ddl.start_at, "2026-12-31 08:30")
+        self.assertEqual(ddl.due, "2026-12-31 10:30")
+        self.assertEqual(ddl.time_precision, "exact")
+
+    def test_notify_merge_backfills_title_only_card(self) -> None:
+        now = datetime(2026, 12, 14, 22, 5)
+        old = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "announcement", "tier": "info",
+            "course": "示例课程E", "title": "期末复习范围",
+            "summary": "期末复习范围",
+            "published_at": "2026-12-14 21:20",
+        }, now=now)
+        self.assertEqual(old["action"], "created")
+        new = store.ingest_notification(self.workspace, {
+            "channel": "course_site", "kind": "exam_scope",
+            "kind_label": "考试范围", "tier": "info",
+            "course": "示例课程E", "title": "期末复习范围",
+            "summary": "期末复习范围：教材前八章。\n发帖者：示例中心 示例老师",
+            "published_at": "2026-12-14 21:20",
+        }, now=now)
+        self.assertEqual(new["action"], "merged")
+        self.assertEqual(new["item_id"], old["item_id"])
+        self.assertEqual(new["ddl_id"], 0)
+        items = [row for row in store.load_items(self.workspace)
+                 if row["course"] == "示例课程E"]
+        self.assertEqual(len(items), 1)
+        card = items[0]
+        self.assertEqual(card["kind"], "exam_scope")
+        self.assertEqual(card["kind_label"], "考试范围")
+        self.assertIn("教材前八章", card["summary"])
+        self.assertEqual(card["deadline"], "")
+        self.assertEqual(card["time_precision"], "")
+
     def test_cross_source_merge_counts_unread_once(self) -> None:
         now = datetime(2026, 12, 15, 10, 0)
         site = store.ingest_notification(self.workspace, {
@@ -911,7 +1041,7 @@ class FeedWiringTests(unittest.TestCase):
                      "/api/info_feed/widgets/<widget_id>",
                      "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
-        self.assertEqual(manifest["version"], "1.3.1")
+        self.assertEqual(manifest["version"], "1.3.2")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
         self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
         self.assertTrue((BUNDLE / "widgets.example.json").is_file())
@@ -1143,6 +1273,51 @@ process.stdout.write(JSON.stringify({
                                            "email": "邮箱"}[mode])
         self.assertEqual(three["unread"],
                          '未读 <span class="if-unread-count">3</span>')
+
+    def test_feed_time_window_kind_and_precision_helpers(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function grab(sig){
+  const start = src.indexOf(sig);
+  if(start < 0) throw new Error('missing ' + sig);
+  const end = src.indexOf('\n  }\n', start);
+  return src.slice(start, end + 4);
+}
+const kStart = src.indexOf('const KIND_LABELS =');
+const kEnd = src.indexOf('const STATUS_TONES =', kStart);
+eval(src.slice(kStart, kEnd).replace(/const /g, 'var '));
+eval(grab('function fmtWhenShort('));
+eval(grab('function fmtEventWindow('));
+eval(grab('function kindMeta('));
+eval(grab('function precisionLabel('));
+process.stdout.write(JSON.stringify({
+  exam: fmtEventWindow({event_time: "2026-12-31 08:30", event_end: "2026-12-31 10:30"}),
+  cross: fmtEventWindow({event_time: "2026-12-31 23:00", event_end: "2027-01-01 01:00"}),
+  single: fmtEventWindow({event_time: "2026-12-31 08:30"}),
+  scopeKind: kindMeta({kind: "exam_scope", kind_label: "考试范围"}),
+  examKind: kindMeta({kind: "exam"}),
+  exact: precisionLabel("exact"),
+  fallback: precisionLabel("fallback"),
+}));
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "window.js").write_text(harness, encoding="utf-8")
+        result = subprocess.run([NODE, str(tmp / "window.js"), str(js_path)],
+                                capture_output=True, text=True, timeout=60,
+                                encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = json.loads(result.stdout)
+        self.assertEqual(values["exam"], "12-31 08:30–10:30")
+        self.assertEqual(values["cross"], "12-31 23:00–01-01 01:00")
+        self.assertEqual(values["single"], "12-31 08:30")
+        self.assertEqual(values["scopeKind"], {"tone": "amber", "label": "考试范围"})
+        self.assertEqual(values["examKind"], {"tone": "red", "label": "考试"})
+        self.assertIn("精确", values["exact"])
+        self.assertIn("fallback", values["fallback"])
+        self.assertIn("非精确", values["fallback"])
 
 
 if __name__ == "__main__":

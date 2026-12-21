@@ -49,6 +49,25 @@ def validate_span(start_at: str, due: str) -> None:
             f"开始时间（{str(start_at).strip()}）不能晚于结束时间（{str(due).strip()}）。")
 
 
+def reminder_moment(item: Any) -> datetime | None:
+    """提醒/排序/分桶锚点：kind=event 且有合法 start_at 时优先用开始时间，否则用 due。"""
+    def field(name: str) -> Any:
+        if isinstance(item, dict):
+            return item.get(name)
+        return getattr(item, name, "")
+
+    due = parse_due_text(str(field("due") or "").strip())
+    if due is None:
+        return None
+    if str(field("kind") or "").strip().lower() == "event":
+        raw = str(field("start_at") or "").strip()
+        if raw:
+            start = parse_start(raw)
+            if start is not None and start <= due:
+                return start
+    return due
+
+
 def _add_months(moment: datetime, months: int = 1) -> datetime:
     month = moment.month - 1 + months
     year = moment.year + month // 12
@@ -302,27 +321,33 @@ def delete_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:
 
 def bucketize(path: str | Path, now: datetime | None = None,
               ) -> dict[str, list[dict[str, Any]]]:
-    """未完成 DDL 分为互斥的四档：逾期 / 24h 内 / 7 天内 / 更晚。"""
+    """未完成 DDL 分为互斥的四档：逾期 / 24h 内 / 7 天内 / 更晚。
+
+    kind=event 且有 start_at 时以开始时间作为提醒锚点（due 仍是结束时间）。
+    """
     now = now or datetime.now()
     buckets: dict[str, list[dict[str, Any]]] = {
         "overdue": [], "within_24h": [], "within_7d": [], "later": []}
     for item in load_items(path):
         if item.status != "pending":
             continue
-        due_dt = parse_due_text(item.due)
-        if due_dt is None:
+        anchor = reminder_moment(item)
+        if anchor is None:
             continue
-        if due_dt < now:
+        if anchor < now:
             buckets["overdue"].append(item.to_dict())
-        elif due_dt <= now + timedelta(hours=24):
+        elif anchor <= now + timedelta(hours=24):
             buckets["within_24h"].append(item.to_dict())
-        elif due_dt <= now + timedelta(days=7):
+        elif anchor <= now + timedelta(days=7):
             buckets["within_7d"].append(item.to_dict())
         else:
             buckets["later"].append(item.to_dict())
+    def _bucket_key(entry: dict[str, Any]):
+        anchor = reminder_moment(entry) or datetime.max
+        return (anchor, str(entry.get("due") or ""),
+                int(entry.get("id") or 0))
     for key in buckets:
-        buckets[key].sort(key=lambda entry: (str(entry.get("due") or ""),
-                                             int(entry.get("id") or 0)))
+        buckets[key].sort(key=_bucket_key)
     return buckets
 
 
@@ -340,6 +365,6 @@ def list_ddls(path: str | Path, *, bucket: str = "all",
         key = {"overdue": "overdue", "24h": "within_24h",
                "7d": "within_7d"}[bucket]
         return bucketize(path, now)[key]
-    items.sort(key=lambda item: (parse_due_text(item.due) or datetime.max,
+    items.sort(key=lambda item: (reminder_moment(item) or datetime.max,
                                  item.id))
     return [item.to_dict() for item in items]

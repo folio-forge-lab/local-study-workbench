@@ -2390,8 +2390,28 @@ function fmtDdlWindow(item){
   if(!start || !end) return `开始 ${fmtWhen(startText)} ~ 结束 ${fmtWhen(dueText)}`;
   const startTime = start.time || "00:00";
   const endTime = end.time || "23:59";
-  if(start.date === end.date) return `开始 ${start.shortDate} ${startTime} ~ 结束 ${endTime}`;
-  return `开始 ${start.shortDate} ${startTime} ~ 结束 ${end.shortDate} ${endTime}`;
+  if(start.date === end.date){
+    if(start.time || end.time) return `${start.shortDate} ${startTime}–${endTime}`;
+    return start.shortDate;
+  }
+  if(start.time || end.time) return `${start.shortDate} ${startTime}–${end.shortDate} ${endTime}`;
+  return `${start.shortDate}–${end.shortDate}`;
+}
+const DDL_KIND_LABELS = {
+  event: "考试 / 日程（event）", exam: "考试（exam）", exam_scope: "考试范围（exam_scope）",
+  homework: "作业（homework）", quiz: "测验（quiz）",
+};
+function ddlKindLabel(kind){
+  const key = String(kind || "").trim();
+  return DDL_KIND_LABELS[key.toLowerCase()] || key;
+}
+const DDL_PRECISION_LABELS = {
+  exact: "exact（精确）", date_only: "date_only（仅日期）",
+  period: "period（时段）", fallback: "fallback（兜底时间，非精确）",
+};
+function ddlPrecisionLabel(precision){
+  const key = String(precision || "").trim().toLowerCase();
+  return DDL_PRECISION_LABELS[key] || String(precision || "");
 }
 function joinDdlMoment(dateText, timeText){
   const date = String(dateText || "").trim();
@@ -5006,7 +5026,10 @@ function markReopenButtons(root, after){
   });
 }
 function ddlTone(item){
-  const due = new Date(String((item && item.due) || "").replace(" ", "T"));
+  const kind = String((item && item.kind) || "").trim().toLowerCase();
+  const startText = String((item && item.start_at) || "").trim();
+  const raw = kind === "event" && startText ? startText : String((item && item.due) || "");
+  const due = new Date(raw.replace(" ", "T"));
   if(isNaN(due.getTime())) return "slate";
   const diff = due.getTime() - Date.now();
   if(diff < 0) return "red";
@@ -5768,30 +5791,37 @@ $("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 
 /* ---------- 事务与监控 ---------- */
 function renderDdl(d, tone){
+  const isEvent = d.kind === "event" || d.kind === "exam";
   const rows = [
-    ["空间", d.course], ["类型", d.kind], ["地点", d.place],
+    ["空间", d.course], ["类型", ddlKindLabel(d.kind)], ["地点", d.place],
     ["开始时间", d.start_at ? fmtWhen(d.start_at) : ""],
     ["结束 / 截止", d.due ? fmtWhen(d.due) : ""],
     ["来源", d.source_label || d.source], ["发布时间", d.published_at],
-    ["时间精度", d.time_precision],
+    ["时间精度", ddlPrecisionLabel(d.time_precision)],
     ["重复周期", d.repeat ? (REPEAT_LABELS[d.repeat] || d.repeat) : ""],
     ["截止确认", d.due_confirmed === true ? "已确认" : (d.due_confirmed === false ? "待确认" : "")],
     ["完成时间", d.completed_at], ["完成人", d.completed_by],
   ].filter(([k,v])=>v !== undefined && v !== null && String(v).trim() !== "");
-  const attach = (d.attachments||[]).length ? `
-    <div class="sec-title" style="margin-top:10px">关联资料 <span class="hint">点击预览，PDF 内嵌打开</span></div>
-    ${(d.attachments||[]).map(m=>`<div class="attach-row">
-      ${badge((CAT_BADGE[m.category]||["slate","其他"])[0],m.category)}
-      <span class="a-name">${esc(m.name)}</span>
-      <button class="btn small" data-ddl-preview="${esc(m.key)}">预览</button>
-      <a class="btn small" href="${esc(m.url)}" target="_blank" rel="noreferrer">新窗口</a>
-    </div>`).join("")}` : "";
+  const attachItems = d.attachments || [];
+  const attachTotal = Number(d.attachments_total || attachItems.length || 0);
+  const attach = attachItems.length ? `
+    <details class="ddl-attach-group"${d.attachments_collapsed ? "" : " open"}>
+      <summary class="sec-title" style="margin-top:10px">关联资料
+        <span class="hint">展示 ${attachItems.length} / 共 ${attachTotal} 份 · 已优先匹配总复习 / 速查 / 真题 / 习题 / 最新讲义，点击展开</span></summary>
+      ${attachItems.map(m=>`<div class="attach-row">
+        ${badge((CAT_BADGE[m.category]||["slate","其他"])[0],m.category)}
+        <span class="a-name">${esc(m.name)}</span>
+        <button class="btn small" data-ddl-preview="${esc(m.key)}">预览</button>
+        <a class="btn small" href="${esc(m.url)}" target="_blank" rel="noreferrer">新窗口</a>
+      </div>`).join("")}
+    </details>` : "";
   const link = d.link ? `<div class="actions"><a class="btn small" href="${esc(d.link)}"
     target="_blank" rel="noreferrer">打开来源链接</a></div>` : "";
   const statusBadge = d.status === "completed"
     ? `<button type="button" class="badge slate ddl-reopen-badge" data-reopen="${esc(d.id)}"
         data-title="${esc(d.title||"")}" title="点击恢复为待办" aria-label="恢复待办">✓ 已完成</button>`
-    : badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":"slate", "待办");
+    : badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":isEvent?"blue":"slate",
+        isEvent ? "日程" : "待办");
   return `<details class="ddl-card ${tone}" data-ddl-id="${esc(d.id)}">
     <summary>
       ${statusBadge}
