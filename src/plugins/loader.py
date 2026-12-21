@@ -163,6 +163,7 @@ def _handler_list(raw: Any, kind: str, plugin_id: str) -> list[dict[str, Any]]:
             entry["public"] = bool(entry.get("public"))
             entry["binary"] = bool(entry.get("binary"))
             entry["local_only"] = bool(entry.get("local_only"))
+            entry["gateway_only"] = bool(entry.get("gateway_only"))
             stream = str(entry.get("stream") or "").strip().lower()
             if stream not in ("", "sse"):
                 raise PluginError(

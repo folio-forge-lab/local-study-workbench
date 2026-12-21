@@ -68,6 +68,18 @@
       "source_type": "official",
       "bundle_path": "registry/bundles/device_bridge",
       "verified": true
+    },
+    {
+      "id": "snooker_rankings",
+      "name": "斯诺克排名（Snooker Rankings）",
+      "version": "1.0.0",
+      "host_api": "1.6",
+      "category": "information",
+      "description": "只读接入已部署的 snooker-live-rankings 静态 JSON：当前正式（T31）/ 下站临时（T35）双口径摘要、Top 16/32 与中国选手升降及赛季末底盘、下一待扣与停办/更名提示、三大赛 / 2027 大师赛入口卡，以及完整 WST 榜单内嵌与独立窗口入口；仅由 8766 网关缓存（TTL 30 分钟，失败回退 stale）。",
+      "source_type": "official",
+      "bundle_path": "registry/bundles/snooker_rankings",
+      "verified": true,
+      "updated_at": "2026-12-21"
     }
   ]
 }

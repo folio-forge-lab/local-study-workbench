@@ -65,7 +65,10 @@ tests/test_<plugin_id>_plugin.py   基础单元测试（脚手架生成）
 - `raw: true`：handler 返回 `{body, content_type, status?, headers?}`，
   宿主原样输出（用于 `.ics` 等非 JSON 响应），默认按 JSON 序列化；
 - `public: true`：该路由跳过宿主 Token 校验，**必须由插件自行校验访问令牌**
-  （例如日历订阅源的 `?token=`），其余接口仍受宿主鉴权保护。
+  （例如日历订阅源的 `?token=`），其余接口仍受宿主鉴权保护；
+- `gateway_only: true`：该路由在 8765 Web 侧只做已鉴权转发（`8765 → 8766` 本机
+  网关），实际 handler 只在 8766 网关进程执行。适合只在网关侧做上游抓取 / 缓存
+  的只读接口（如 `snooker_rankings`），手机 / Tailscale 仍只需访问 8765。
 
 `host_api` 兼容规则：主版本必须与宿主一致，次版本不得高于宿主
 （宿主 `1.6` 可加载 `1.0`–`1.6`，拒绝 `2.x` 与 `1.7+`）。不兼容的插件

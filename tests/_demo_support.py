@@ -11,7 +11,8 @@ DEMO = ROOT / "examples" / "demo_workspace"
 DEMO_UPSTREAM = ROOT / "examples" / "demo_upstream"
 REGISTRY_BUNDLES = ROOT / "registry" / "bundles"
 OFFICIAL_PLUGINS = ("study_pack", "quick_inbox", "habit_pulse",
-                    "calendar_sync", "info_feed", "device_bridge")
+                    "calendar_sync", "info_feed", "device_bridge",
+                    "snooker_rankings")
 
 
 def ensure_official_plugins() -> None:

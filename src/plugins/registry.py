@@ -470,6 +470,7 @@ class PluginRegistry:
                     "public": bool(entry.get("public")),
                     "binary": bool(entry.get("binary")),
                     "local_only": bool(entry.get("local_only")),
+                    "gateway_only": bool(entry.get("gateway_only")),
                     "stream": str(entry.get("stream") or ""),
                 })
         return routes

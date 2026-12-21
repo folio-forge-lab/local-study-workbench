@@ -16,6 +16,7 @@ OFFICIAL_PLUGINS = (
     "habit_pulse",
     "info_feed",
     "quick_inbox",
+    "snooker_rankings",
     "study_pack",
 )
 

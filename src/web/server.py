@@ -427,9 +427,10 @@ class WebHandler(BaseHTTPRequestHandler):
         return str((gateway or {}).get("token") or "").strip() \
             if isinstance(gateway, dict) else ""
 
-    def _proxy_gateway(self, parsed, payload: dict[str, Any] | None) -> None:
-        """仅本机可用的管理接口：8765 单端口转发到 8766。"""
-        if not self._is_local_request():
+    def _proxy_gateway(self, parsed, payload: dict[str, Any] | None,
+                       *, local_only: bool = True) -> None:
+        """8765 内部转发到 8766：管理接口仅限本机，gateway_only 插件接口可服务已鉴权多端。"""
+        if local_only and not self._is_local_request():
             self._json({"ok": False,
                         "error": {"code": "local_only",
                                   "message": "该接口仅限本机访问"}},
@@ -660,6 +661,14 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path == PREFLIGHT_PATH:
             self._proxy_gateway(parsed, None)
+            return
+        gateway_route = None
+        if path.startswith("/api/"):
+            gateway_route = self._registry().find_route_entry("GET", path)
+        if gateway_route is not None and gateway_route.get("gateway_only"):
+            # 上游抓取/缓存只在 8766 网关进程执行；8765 只做已鉴权转发，
+            # 手机 / Tailscale 只需访问 8765。
+            self._proxy_gateway(parsed, None, local_only=False)
             return
         if path == "/api/health":
             registry = self._registry()
@@ -1210,6 +1219,12 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         path = parsed.path
         self._idem_active = (path, idem_key) if idem_key else None
+        gateway_route = None
+        if path.startswith("/api/"):
+            gateway_route = self._registry().find_route_entry("POST", path)
+        if gateway_route is not None and gateway_route.get("gateway_only"):
+            self._proxy_gateway(parsed, payload, local_only=False)
+            return
         try:
             if path == BIND_CODE_PATH:
                 if not self._is_local_request():
