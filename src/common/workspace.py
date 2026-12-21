@@ -163,9 +163,10 @@ class Workspace:
     def semester_start_date(self, semester_id: str | None = None) -> str:
         return str(self.semester_entry(semester_id).get("start_date") or "")
 
-    def teaching_week(self, semester_id: str | None = None) -> int | None:
+    def teaching_week(self, semester_id: str | None = None,
+                      now: Any = None) -> int | None:
         return semester_registry.teaching_week(
-            self.semester_start_date(semester_id))
+            self.semester_start_date(semester_id), now)
 
     def semester_view(self) -> dict[str, Any]:
         view = semester_registry.semester_view(self.semesters)
