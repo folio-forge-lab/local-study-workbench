@@ -246,7 +246,8 @@ class ServiceTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        # 与 Workspace.open 的 resolve() 对齐，避免 Windows 临时目录 8.3 短路径（如 RUNNER~1）比较失真
+        self.root = Path(self._tmp.name).resolve()
         self.workspace = Workspace.open(self.root)
         self.docs = fixture_docs()
 

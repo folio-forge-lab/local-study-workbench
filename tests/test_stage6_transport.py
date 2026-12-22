@@ -10,6 +10,7 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -21,6 +22,11 @@ from src.web.server import (  # noqa: E402
     accepts_gzip, create_web_server, is_compressible_type)
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))
+FROZEN_GENERATED_AT = "2026-01-01T00:00:00+00:00"
+
+
+def _frozen_stamp(*_args, **_kwargs) -> str:
+    return FROZEN_GENERATED_AT
 
 
 class Stage6TransportTests(unittest.TestCase):
@@ -55,6 +61,9 @@ class Stage6TransportTests(unittest.TestCase):
         self.assertTrue(is_compressible_type("application/javascript; charset=utf-8"))
         self.assertFalse(is_compressible_type("application/pdf"))
 
+    # 冻结秒级 generated_at，避免两次请求跨秒导致 gzip/明文 JSON 对比偶发失败
+    @patch("src.common.timetable._stamp", new=_frozen_stamp)
+    @patch("src.web.data._stamp", new=_frozen_stamp)
     def test_gzip_text_html_json_javascript_and_small_skip(self) -> None:
         status, headers, raw_html = self._get("/")
         self.assertEqual(status, 200)
@@ -108,6 +117,9 @@ class Stage6TransportTests(unittest.TestCase):
         self.assertNotIn("Content-Encoding", headers)
         self.assertEqual(small_gz, small)
 
+    # 冻结秒级 generated_at，避免两次请求跨秒导致 gzip/明文 JSON 对比偶发失败
+    @patch("src.common.timetable._stamp", new=_frozen_stamp)
+    @patch("src.web.data._stamp", new=_frozen_stamp)
     def test_api_today_aggregates_overview_affairs_and_timetable(self) -> None:
         status, headers, raw = self._get("/api/today")
         self.assertEqual(status, 200)
