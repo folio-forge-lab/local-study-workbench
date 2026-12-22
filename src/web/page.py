@@ -7601,27 +7601,27 @@ function collectUiContext(){
   };
 }
 async function sendChatMessage(message){
+  if(CHAT_SENDING) return;
   const rawText = String(message||"").trim();
   const pendingAttachments = CHAT_ATTACHMENTS.map(item=>Object.assign({}, item));
   const attachment_ids = pendingAttachments.map(item=>item.id).filter(Boolean);
   if(!rawText && !attachment_ids.length) return;
   if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
-  if(CHAT_SENDING){ toast("正在思考，请稍候"); return; }
   const displayText = normalizeChatSendText(rawText);
-  const log = $("#chat-log");
-  const input = $("#chat-input");
-  if(input) input.value = "";
-  clearChatAttachments({keepUrls: true});
-  let placeholder = null;
-  if(log){
-    appendChatOptimisticUser(log, displayText, pendingAttachments);
-    placeholder = appendChatThinking(log);
-    log.scrollTop = log.scrollHeight;
-  }
   setChatSending(true);
   let timer = null;
+  let placeholder = null;
   try{
-    const request = api("/api/chat",{method:"POST",
+    const log = $("#chat-log");
+    const input = $("#chat-input");
+    if(input) input.value = "";
+    clearChatAttachments({keepUrls: true});
+    if(log){
+      appendChatOptimisticUser(log, displayText, pendingAttachments);
+      placeholder = appendChatThinking(log);
+      log.scrollTop = log.scrollHeight;
+    }
+    const request = api("/api/chat",{method:"POST", timeoutMs:CHAT_REQUEST_TIMEOUT_MS,
       body:JSON.stringify({message:displayText, client_id:CLIENT_ID,
         attachment_ids, ui_context:collectUiContext()})});
     const timeoutPromise = new Promise((_, reject)=>{

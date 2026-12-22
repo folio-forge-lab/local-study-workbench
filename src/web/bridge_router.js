@@ -1002,12 +1002,18 @@
     delete init.idempotencyKey;
     delete init.timeoutMs;
     delete init.outbox;
-    var timeoutMs = options.timeoutMs || this.requestTimeoutMs;
+    var requestPath = String(path || "").split("?")[0];
+    // /api/chat 是长耗时单轮对话接口：超时/抖动时绝不跨链路重试——服务端原请求会继续
+    // 执行，重试只会把同一句话排队执行多次（曾导致同句被 SDK 连续处理 4 次）。
+    var isChatRequest = requestPath === "/api/chat";
+    var timeoutMs = options.timeoutMs ||
+      (isChatRequest ? 120000 : this.requestTimeoutMs);
     if (/^https?:\/\//i.test(path)) return this._rawFetch(path, init, timeoutMs);
 
     var tried = {};
     var lastError = null;
-    var maxAttempts = Math.max(2, this._candidates().length + 1);
+    var maxAttempts = isChatRequest ? 1
+      : Math.max(2, this._candidates().length + 1);
     var attemptIndex = 0;
 
     function nextAttempt() {

@@ -35,12 +35,22 @@ def new_turn_id() -> str:
     return "turn-" + secrets.token_hex(6)
 
 
+_PERSON_NAME_ENV_SUFFIXES = ("_USER_NAME", "_REAL_NAME")
+
+
 def sanitize_text(value: Any, limit: int = 200) -> str:
     text = str(value if value is not None else "")
     for key, secret in os.environ.items():
         secret = str(secret or "").strip()
         if len(secret) >= 4 and _SENSITIVE_KEY_RE.search(str(key)):
             text = text.replace(secret, "[redacted]")
+    # 运行时注入的机主姓名（*_USER_NAME / *_REAL_NAME 环境变量）同步遮盖，
+    # 避免模型把姓名写进 sanitized_args.query 等字段。
+    for key, name in os.environ.items():
+        if str(key).upper().endswith(_PERSON_NAME_ENV_SUFFIXES):
+            name = str(name or "").strip()
+            if len(name) >= 2:
+                text = text.replace(name, "[redacted-name]")
     text = _SECRET_SHAPE_RE.sub("[redacted]", text)
     text = _LONG_DIGITS_RE.sub("[redacted-id]", text)
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
@@ -85,6 +95,7 @@ def append_trace(root: str | Path, record: dict[str, Any]) -> dict[str, Any]:
         "user_query_preview": sanitize_text(
             record.get("user_query_preview"), 80),
         "route": str(record.get("route") or ""),
+        "stage": str(record.get("stage") or "")[:40],
         "model": str(record.get("model") or ""),
         "fallback_used": bool(record.get("fallback_used")),
         "latency_ms": int(record.get("latency_ms") or 0),

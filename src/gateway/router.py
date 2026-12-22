@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shlex
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -54,6 +55,7 @@ from . import assistant_state
 from . import exam_room
 from . import tool_trace
 from .agent import AgentEngine, sanitize_session_id
+from .agent_hook import resolve_agent_hook
 
 CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok",
                  "发吧", "发", "行", "可以", "执行"}
@@ -68,7 +70,12 @@ WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "course_archive", "course_restore", "memory_add",
                  "memory_delete", "memory_note_add", "undo_last"}
 LIGHT_WRITE_FIELDS = {"title", "location", "note", "notes"}
-DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived"}
+DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived", "deleted"}
+# 同会话 in-flight 去重：重复到达的完全相同自然语言消息直接返回提示，
+# 避免原请求仍在处理时排队再执行多遍（HTTP 重试 / 连点 / 多端重复提交）。
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_NATURAL: dict[tuple, float] = {}
+INFLIGHT_MAX_AGE_SEC = 180.0
 _EXACT_ID_QUERY_RE = re.compile(
     r"^\s*(?:查(?:一下|看|询)?|看(?:一下|看)?|查看|查询)?\s*[#＃]\s*(\d+)\s*"
     r"(?:这条|那条|的详情|详情)?\s*$")
@@ -170,6 +177,9 @@ class CommandRouter:
         self.confirmation_ttl_sec = max(1, int(confirmation_ttl_sec))
         self.mail_hook = (mail_hook if mail_hook is not None
                           else assistant_ops.resolve_mail_hook(workspace.root))
+        # 可选的原生工具循环钩子（私有桥接层注入）；未配置/不可用时为 None，
+        # 自然语言对话回退到内置 JSON 协议 AgentEngine。
+        self.agent_hook = resolve_agent_hook(workspace.root)
         self.agent = AgentEngine(self, self.llm_config) if self.llm else None
 
     def help_text(self) -> str:
@@ -264,48 +274,138 @@ class CommandRouter:
             ui_context = {}
         debug_trace = bool(payload.get("debug_trace"))
 
-        # 确定性快路径：裸撤回 / 纯 #id 查询不经过模型。
-        if word in UNDO_WORDS and self._load_pending(session_id) is None:
+        inflight_key = self._begin_natural_inflight(session_id, raw,
+                                                    attachment_ids)
+        if inflight_key is None:
             return self._with_session(
-                self._undo_light_or_last(request_id, raw),
-                session_id)
-        exact = _EXACT_ID_QUERY_RE.match(raw)
-        if exact:
-            return self._with_session(
-                self._exact_id_query(int(exact.group(1)), request_id, raw),
-                session_id)
-        room_fast = _STUDENT_ROOM_FAST_RE.match(raw)
-        if room_fast:
-            room_id = int(room_fast.group(1) or room_fast.group(2))
-            return self._with_session(
-                self._student_room_fast_path(room_id, request_id, raw,
-                                             session_id),
-                session_id)
+                self._duplicate_inflight_response(raw, request_id), session_id)
+        try:
+            # 原生工具循环钩子（私有 SDK 运行时）：在确定性快路径之前接管自然语言，
+            # 不再让旧正则快路径拦截主流程；返回 None/异常时回退旧引擎。
+            if self.agent_hook is not None:
+                hooked = self._call_agent_hook(
+                    raw, session_id=session_id, request_id=request_id,
+                    attachments=attachments, mail_draft=active_draft,
+                    ui_context=ui_context, debug_trace=debug_trace)
+                if hooked is not None:
+                    if mail_updated is not None and not hooked.get("mail_draft"):
+                        hooked["mail_draft"] = mail_updated
+                    return self._with_session(hooked, session_id)
 
-        if self.llm is None or self.agent is None:
-            return self._with_session(self._response(
-                True, raw,
-                "当前是零依赖纯指令模式（workspace.json 的 llm.enabled=false）。"
-                "想直接聊天的话，到 Web 右上角「设置 → AI 助手」启用，"
-                "或在上次初始化向导里接入 HTTP API / 本机 CLI。\n"
-                "先可以直接用这些斜杠指令：\n" + self.help_text(),
-                {"handled": False, "guidance": True}, request_id=request_id),
-                session_id)
+            # 确定性快路径（旧引擎）：裸撤回 / 纯 #id 查询不经过模型。
+            if word in UNDO_WORDS and self._load_pending(session_id) is None:
+                return self._with_session(
+                    self._undo_light_or_last(request_id, raw),
+                    session_id)
+            exact = _EXACT_ID_QUERY_RE.match(raw)
+            if exact:
+                return self._with_session(
+                    self._exact_id_query(int(exact.group(1)), request_id, raw),
+                    session_id)
+            room_fast = _STUDENT_ROOM_FAST_RE.match(raw)
+            if room_fast:
+                room_id = int(room_fast.group(1) or room_fast.group(2))
+                return self._with_session(
+                    self._student_room_fast_path(room_id, request_id, raw,
+                                                 session_id),
+                    session_id)
 
-        response = self.agent.respond(
-            raw, session_id=session_id, request_id=request_id,
-            attachments=attachments, mail_draft=active_draft,
-            ui_context=ui_context, debug_trace=debug_trace)
-        if mail_updated is not None and not response.get("mail_draft"):
-            response["mail_draft"] = mail_updated
-            result = response.get("result")
-            if isinstance(result, dict):
-                result["mail_draft"] = mail_updated
-        return self._with_session(response, session_id)
+            if self.llm is None or self.agent is None:
+                return self._with_session(self._response(
+                    True, raw,
+                    "当前是零依赖纯指令模式（workspace.json 的 llm.enabled=false）。"
+                    "想直接聊天的话，到 Web 右上角「设置 → AI 助手」启用，"
+                    "或在上次初始化向导里接入 HTTP API / 本机 CLI。\n"
+                    "先可以直接用这些斜杠指令：\n" + self.help_text(),
+                    {"handled": False, "guidance": True}, request_id=request_id),
+                    session_id)
+
+            response = self.agent.respond(
+                raw, session_id=session_id, request_id=request_id,
+                attachments=attachments, mail_draft=active_draft,
+                ui_context=ui_context, debug_trace=debug_trace)
+            if mail_updated is not None and not response.get("mail_draft"):
+                response["mail_draft"] = mail_updated
+                result = response.get("result")
+                if isinstance(result, dict):
+                    result["mail_draft"] = mail_updated
+            return self._with_session(response, session_id)
+        finally:
+            self._end_natural_inflight(inflight_key)
+
+    def _natural_inflight_key(self, session_id: str, text: str,
+                              attachment_ids: list[Any]) -> tuple:
+        digest = hashlib.sha1(
+            (str(text) + "\x00" + ",".join(sorted(str(x) for x in attachment_ids)))
+            .encode("utf-8", "replace")).hexdigest()
+        return (str(self.workspace.root), str(session_id), digest)
+
+    def _begin_natural_inflight(self, session_id: str, text: str,
+                                attachment_ids: list[Any]
+                                ) -> tuple | None:
+        """登记同会话 in-flight 消息；已有完全相同的在途请求时返回 None。"""
+        key = self._natural_inflight_key(session_id, text, attachment_ids)
+        now = time.monotonic()
+        with _INFLIGHT_LOCK:
+            for stale in [k for k, started in _INFLIGHT_NATURAL.items()
+                          if now - started > INFLIGHT_MAX_AGE_SEC]:
+                _INFLIGHT_NATURAL.pop(stale, None)
+            if key in _INFLIGHT_NATURAL:
+                return None
+            _INFLIGHT_NATURAL[key] = now
+        return key
+
+    @staticmethod
+    def _end_natural_inflight(key: tuple | None) -> None:
+        if key is None:
+            return
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_NATURAL.pop(key, None)
+
+    def _duplicate_inflight_response(self, raw: str,
+                                     request_id: str) -> dict[str, Any]:
+        message = "同一条消息正在处理中，已忽略重复提交；请稍候查看结果。"
+        response = self._response(True, raw, message, {
+            "handled": True, "duplicate_inflight": True,
+            "mode": "dedupe"}, request_id=request_id)
+        response["intent"] = "duplicate_inflight"
+        tool_trace.append_trace(self.workspace.root, {
+            "entry": "web", "user_query_preview": raw, "route": "dedupe",
+            "tool_name": "duplicate_inflight", "sanitized_args": {},
+            "status": "skipped", "write_tier": "read_only",
+            "raw_mode": "dedupe"})
+        return response
 
     @staticmethod
     def _with_session(response: dict[str, Any], session_id: str
                       ) -> dict[str, Any]:
+        response.setdefault("session", session_id)
+        return response
+
+    def _call_agent_hook(self, raw: str, *, session_id: str,
+                         request_id: str,
+                         attachments: list[dict[str, Any]],
+                         mail_draft: dict[str, Any] | None,
+                         ui_context: dict[str, Any],
+                         debug_trace: bool) -> dict[str, Any] | None:
+        """把本轮自然语言交给私有钩子（原生工具循环）；失败返回 None 回退旧引擎。"""
+        try:
+            response = self.agent_hook.respond(
+                self, raw, session_id=session_id, request_id=request_id,
+                attachments=attachments, mail_draft=mail_draft,
+                ui_context=ui_context, debug_trace=debug_trace)
+        except Exception:  # noqa: BLE001 - 钩子故障必须回退旧引擎，绝不拖垮对话
+            return None
+        if not isinstance(response, dict):
+            return None
+        response.setdefault("ok", True)
+        response.setdefault("request_id", request_id)
+        response.setdefault("command", raw)
+        response.setdefault("message", "")
+        response.setdefault("result", {})
+        response.setdefault("error", None)
+        response.setdefault("warnings", [])
+        response.setdefault("confirm", None)
         response.setdefault("session", session_id)
         return response
 
@@ -343,6 +443,13 @@ class CommandRouter:
         try:
             if name in ("reset", "clear-context", "context-reset"):
                 cleared = self.agent.store.reset(session_id) if self.agent else 0
+                if self.agent_hook is not None:
+                    reset_fn = getattr(self.agent_hook, "reset", None)
+                    if callable(reset_fn):
+                        try:
+                            reset_fn(session_id)
+                        except Exception:  # noqa: BLE001 - 钩子清理失败不影响回执
+                            pass
                 return self._response(
                     True, text,
                     "已清空当前会话的多轮上下文（%d 条历史）。" % cleared
@@ -1378,14 +1485,15 @@ class CommandRouter:
             "complete": "completed", "finished": "completed",
             "dropped": "dropped", "drop": "dropped",
             "discarded": "dropped",
+            "deleted": "deleted",
         }
         if raw_status not in status_alias:
             return False, (f"不支持的 status：{raw_status!r}"
-                           "（可选 pending/done/dropped/all）"), {
+                           "（可选 pending/done/dropped/deleted/all）"), {
                 "code": "bad_argv"}, None
         status = status_alias[raw_status]
         bucket = raw_bucket or ("pending" if status in ("", "pending") else "all")
-        if status in ("completed", "all", "dropped"):
+        if status in ("completed", "all", "dropped", "deleted"):
             bucket = "all"
         if bucket not in ("all", "pending", "overdue", "24h", "7d"):
             return False, (f"不支持的 bucket：{bucket!r}"
@@ -1403,6 +1511,9 @@ class CommandRouter:
         elif status == "dropped":
             items = [item for item in items
                      if str(item.get("status") or "").lower() == "dropped"]
+        elif status == "deleted":
+            items = [item for item in items
+                     if str(item.get("status") or "").lower() == "deleted"]
         elif status != "all":
             # 默认列表不返回 dropped/cancelled/archived（仅 status=all/dropped
             # 或指定 #id 才可见）。

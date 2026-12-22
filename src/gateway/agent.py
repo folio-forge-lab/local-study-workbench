@@ -1043,6 +1043,7 @@ class AgentEngine:
             "entry": turn.get("entry") or "web",
             "user_query_preview": turn.get("user_text") or "",
             "route": route,
+            "stage": str(meta.get("stage") or ""),
             "model": str(meta.get("model") or route),
             "fallback_used": bool(meta.get("fallback_used")),
             "latency_ms": latency_ms,
@@ -1209,6 +1210,12 @@ class AgentEngine:
             "false_tool_failure_guard": True,
             "claimed_tool_failure_preview": _clean_text(text, 120)}
 
+    def _sync_model_meta(self, turn: dict[str, Any]) -> None:
+        """把 LLM 客户端最近一次调用的真实 meta 写回本轮（成功与异常路径都要）。"""
+        meta = getattr(self.router.llm, "last_meta", None)
+        if isinstance(meta, dict) and meta:
+            turn["model_meta"] = dict(meta)
+
     def _forced_exam_lookup(self, text: str
                             ) -> tuple[bool, str, dict[str, Any]] | None:
         value = str(text or "")
@@ -1281,9 +1288,12 @@ class AgentEngine:
                 raw = self._complete_with_attachments(
                     turn["messages"], turn["system"], attachments)
             except Exception as exc:  # noqa: BLE001 - LLM 故障降级
+                # 失败路径也要回填真实 stage/model/fallback_used（例如 qodercn 忙后
+                # 回退 codex 仍超时时 fallback_used=true），trace 不能记成 false。
+                self._sync_model_meta(turn)
                 if not turn["tools_used"]:
                     self._emit_turn_traces(
-                        turn, error="%s: %s" % (type(exc).__name__, str(exc)[:120]))
+                        turn, error="%s: %s" % (type(exc).__name__, str(exc)[:160]))
                     response = self.router._response(
                         True, text,
                         "AI 助手暂时不可用（%s: %s）。\n可直接使用斜杠指令：\n%s"
@@ -1295,9 +1305,7 @@ class AgentEngine:
                     return response
                 final_reply = "工具已执行，但生成总结时模型暂不可用，请直接查看数据变化或稍后重试。"
                 break
-            meta = getattr(self.router.llm, "last_meta", None)
-            if isinstance(meta, dict) and meta:
-                turn["model_meta"] = dict(meta)
+            self._sync_model_meta(turn)
             data = _parse_json_object(raw)
             if data is None:
                 turn["step_parse_error"] = _clean_text(str(raw or ""), 200)

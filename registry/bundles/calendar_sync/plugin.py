@@ -542,7 +542,7 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in load_items(path):
         if str(item.status or "").strip().lower() in (
-                "dropped", "cancelled", "archived"):
+                "dropped", "cancelled", "archived", "deleted"):
             continue
         if getattr(item, "due_confirmed", None) is False:
             continue

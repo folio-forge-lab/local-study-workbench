@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import re
 import shlex
 import socket
 import subprocess
@@ -460,12 +461,41 @@ class CliChatLLM:
                     continue
                 if isinstance(data, dict):
                     meta = data
-        meta.setdefault("model", str(meta.get("model") or "cli"))
+        meta.setdefault("stage", "")
+        if not str(meta.get("model") or "").strip():
+            meta["model"] = str(meta.get("stage") or "").strip() or "cli"
         meta.setdefault("fallback_used", bool(meta.get("fallback_used")))
         meta.setdefault("latency_ms", int((time.monotonic() - started) * 1000))
         meta.setdefault("tokens", None)
         meta.setdefault("error", "")
         return meta
+
+    @classmethod
+    def _strip_meta_lines(cls, stderr_text: str) -> str:
+        """去掉 stderr 中的 ``__LLM_META__`` 协议行：它是桥接层内部元数据，
+        绝不允许出现在用户可见的报错文本或 trace error 里。"""
+        kept = [line for line in str(stderr_text or "").splitlines()
+                if not line.strip().startswith(cls.META_PREFIX)]
+        return "\n".join(kept).strip()
+
+    @staticmethod
+    def _friendly_cli_detail(detail: str) -> str:
+        """把桥接层的原始失败行翻成简洁中文提示。"""
+        text = str(detail or "").strip()
+        low = text.lower()
+        if not text:
+            return "无错误输出"
+        if "busy" in low or "qoder_busy.lock" in low:
+            return "本机 CLI 正忙（另一个 Qoder 任务占用中），请稍后再试"
+        if "timeout" in low or "timed out" in low or "超时" in text:
+            return "本机 CLI 调用超时，请稍后重试"
+        if "not_logged_in" in low or "not logged in" in low or "登录" in text:
+            return "本机 Qoder 登录态失效，请重新登录后再试"
+        if "quota_exhausted" in low or "额度" in text:
+            return "本机 Qoder 额度不足，请稍后再试"
+        lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+        joined = "；".join(line for line in lines if line)
+        return joined[:160] or "无错误输出"
 
     def complete_messages(self, messages: list[dict[str, Any]], *,
                           system: str = "",
@@ -504,23 +534,26 @@ class CliChatLLM:
             )
         except subprocess.TimeoutExpired as exc:
             self.last_meta = {
-                "model": "cli", "fallback_used": False,
+                "stage": "timeout", "model": "cli", "fallback_used": False,
                 "latency_ms": int((time.monotonic() - started) * 1000),
-                "tokens": None, "error": "timeout"}
-            raise LLMError(f"CLI 命令超时（{self.timeout:.0f} 秒）") from exc
+                "tokens": None, "error": "本机 CLI 调用超时"}
+            raise LLMError(f"本机 CLI 调用超时（{self.timeout:.0f} 秒），请稍后重试") from exc
         except OSError as exc:
             self.last_meta = {
-                "model": "cli", "fallback_used": False,
+                "stage": "launch_failed", "model": "cli", "fallback_used": False,
                 "latency_ms": int((time.monotonic() - started) * 1000),
                 "tokens": None, "error": f"launch_failed: {exc}"[:200]}
             raise LLMError(f"CLI 命令无法启动：{exc}") from exc
         stderr_text = decode_bytes(completed.stderr)
+        # 无论退出码如何都先解析并剥离 __LLM_META__，失败路径同样要回填
+        # 真实的 stage/model/fallback_used，且报错文本绝不外泄 meta 行。
         self.last_meta = self._parse_meta(stderr_text, started)
+        detail = self._strip_meta_lines(stderr_text)
         if completed.returncode != 0:
-            detail = stderr_text.strip()[:300]
-            self.last_meta["error"] = detail or "nonzero_exit"
+            friendly = self._friendly_cli_detail(detail)
+            self.last_meta["error"] = friendly or "nonzero_exit"
             raise LLMError(
-                f"CLI 命令返回码 {completed.returncode}：{detail or '无错误输出'}")
+                f"CLI 命令返回码 {completed.returncode}：{friendly}")
         text = decode_bytes(completed.stdout).strip()
         if not text:
             self.last_meta["error"] = "empty_output"

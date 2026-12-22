@@ -32,13 +32,19 @@ class ChatOptimisticPageTests(unittest.TestCase):
                 "replaceChatPlaceholderError", "setChatSending",
                 "normalizeChatSendText", "chatAttachmentPreviewItem",
                 "chatErrorBubbleText", "CHAT_SENDING",
+                "timeoutMs:CHAT_REQUEST_TIMEOUT_MS",
                 "clearChatAttachments({keepUrls: true})",
                 "loadChat({fromSend: true})", "Promise.race"):
             self.assertIn(marker, PAGE, marker)
+        # 防重复改为严格 in-flight 语义：不再使用 1.5s 定时去重窗口
+        self.assertNotIn("CHAT_LAST_SEND", PAGE)
+        self.assertNotIn("CHAT_DEDUPE_WINDOW_MS", PAGE)
         start = PAGE.index("async function sendChatMessage(")
         end = PAGE.index('$("#chat-form").onsubmit', start)
         block = PAGE[start:end]
         request_at = block.index('api("/api/chat"')
+        self.assertLess(block.index("if(CHAT_SENDING) return;"), request_at)
+        self.assertLess(block.index("setChatSending(true)"), request_at)
         self.assertLess(block.index("clearChatAttachments({keepUrls: true})"),
                         request_at)
         self.assertLess(block.index("appendChatOptimisticUser"), request_at)

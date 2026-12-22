@@ -595,6 +595,39 @@ async function testBridgeRouterDefaultForegroundDebounce() {
   assert.deepStrictEqual(timerCalls, [4000]);
 }
 
+async function testChatFetchNoRetryAndLongTimeout() {
+  const delays = [];
+  const calls = [];
+  const fetchImpl = (url, init) => {
+    const method = (init && init.method) || "GET";
+    if (url.endsWith("/api/bridge/ping")) {
+      return Promise.resolve(jsonResponse(200, { ok: true, service: "folioforge-web" }));
+    }
+    calls.push({ url: url, method: method });
+    if (url.indexOf("/api/chat") >= 0) return Promise.reject(new Error("connection reset"));
+    return Promise.resolve(jsonResponse(200, { ok: true }));
+  };
+  const router = makeRouter(fetchImpl, {
+    timers: {
+      setTimeout: (fn, ms) => { delays.push(ms); return delays.length; },
+      clearTimeout: () => undefined
+    }
+  });
+  router.activeUrl = "http://lan.test:8765";
+  let failed = false;
+  try {
+    await router.bridgeFetch("/api/chat", { method: "POST", body: "{}" });
+  } catch (err) { failed = true; }
+  assert.strictEqual(failed, true);
+  assert.strictEqual(calls.length, 1, "/api/chat must not be retried across endpoints");
+  assert.ok(delays.indexOf(120000) >= 0, "/api/chat defaults to a 120s timeout");
+  delays.length = 0;
+  calls.length = 0;
+  await router.bridgeFetch("/api/health", { method: "GET" });
+  assert.strictEqual(calls.length, 1);
+  assert.ok(delays.indexOf(15000) >= 0, "other requests keep the default 15s timeout");
+}
+
 (async function main() {
   const tests = [
     testNormalizeEndpoints,
@@ -608,6 +641,7 @@ async function testBridgeRouterDefaultForegroundDebounce() {
     testPublicHttpsOriginLocksCurrentAndSkipsLanMeshProbes,
     testPublicOriginFallbackOnlyAfterNetworkFailureWith1200msTimeout,
     testBridgeFetchAllUnreachableThrowsOffline,
+    testChatFetchNoRetryAndLongTimeout,
     testForegroundResetsBreakerAndNotifies,
     testForegroundSyncDebouncesAndListensBothEvents,
     testBridgeRouterDefaultForegroundDebounce,

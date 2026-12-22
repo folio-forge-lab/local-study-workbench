@@ -21,7 +21,7 @@ class BridgeRouterJsTests(unittest.TestCase):
             text=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(completed.returncode, 0,
                          completed.stdout + "\n" + completed.stderr)
-        self.assertIn("16/16 passed", completed.stdout)
+        self.assertIn("17/17 passed", completed.stdout)
 
 
 if __name__ == "__main__":

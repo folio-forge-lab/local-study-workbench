@@ -74,7 +74,8 @@ def load_exam_ddls(workspace: Any) -> list[dict[str, Any]]:
     for item in raw:
         if not isinstance(item, dict) or not is_exam_ddl(item):
             continue
-        if str(item.get("status") or "pending").strip().lower() in ("dropped", "cancelled", "archived"):
+        if str(item.get("status") or "pending").strip().lower() in (
+                "dropped", "cancelled", "archived", "deleted"):
             continue
         rows.append(item)
     return rows
