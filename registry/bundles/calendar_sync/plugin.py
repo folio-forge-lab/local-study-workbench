@@ -534,13 +534,16 @@ def _grid_semester_keep(workspace: Workspace):
 
 
 def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
-    """学期范围内的全部待办（含已完成），按截止时间升序。"""
+    """学期范围内的全部待办（含已完成，排除 dropped/已取消/已归档），按截止时间升序。"""
     path = workspace.root / "ddls.json"
     if not path.is_file():
         return []
     keep = _grid_semester_keep(workspace)
     rows: list[dict[str, Any]] = []
     for item in load_items(path):
+        if str(item.status or "").strip().lower() in (
+                "dropped", "cancelled", "archived"):
+            continue
         if getattr(item, "due_confirmed", None) is False:
             continue
         title = str(item.title or "")
@@ -568,11 +571,17 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
             span_end = (due if due > start_dt
                         else start_dt + timedelta(minutes=30))
             day_end = span_end.strftime("%H:%M")
-        place = str(item.place or "").strip()
+        place = str(item.location or "").strip() or str(item.place or "").strip()
         rows.append({
             "id": int(item.id),
             "title": title,
             "course": str(item.course or ""),
+            "kind": str(item.kind or ""),
+            "time_precision": str(item.time_precision or ""),
+            "is_exam": bool(exam_catalog.is_exam_ddl({
+                "kind": item.kind, "title": title, "note": item.note,
+                "summary": item.summary, "source_label": item.source_label,
+                "category": item.category})),
             "place": place,
             "location": place,
             "due": str(item.due),

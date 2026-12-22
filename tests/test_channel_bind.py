@@ -174,7 +174,7 @@ class ChannelBridgeWebTests(unittest.TestCase):
         for marker in ('addEventListener("push"', "showNotification",
                        'addEventListener("notificationclick"', "deep_link",
                        "client.navigate", "clients.openWindow",
-                       "folioforge-shell-v15"):
+                       "folioforge-shell-v16"):
             self.assertIn(marker, sw)
         _status, _headers, body = self._get("/")
         html = body.decode("utf-8")

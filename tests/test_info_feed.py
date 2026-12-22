@@ -1041,7 +1041,7 @@ class FeedWiringTests(unittest.TestCase):
                      "/api/info_feed/widgets/<widget_id>",
                      "/api/info_feed/widgets/<widget_id>/refresh"):
             self.assertIn(path, paths)
-        self.assertEqual(manifest["version"], "1.3.2")
+        self.assertEqual(manifest["version"], "1.3.3")
         self.assertEqual(manifest["gateway_commands"][0]["name"], "feed")
         self.assertTrue((BUNDLE / "academic_calendar.example.json").is_file())
         self.assertTrue((BUNDLE / "widgets.example.json").is_file())

@@ -285,9 +285,12 @@ def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
         else:
             time_precision = "date_only"
 
-        # 地点：DDL place 优先，其次从 DDL 备注抽教室，再退回 sprint/meta 可选字段。
-        place = str((primary or {}).get("place") or "").strip()
+        # 地点：location 优先，其次 DDL place，再退回 sprint/meta 可选字段。
+        place = str((primary or {}).get("location") or "").strip()
         place_source = "ddl" if place else ""
+        if not place:
+            place = str((primary or {}).get("place") or "").strip()
+            place_source = "ddl" if place else ""
         if not place and primary is not None:
             rooms = _extract_rooms(primary.get("note"))
             if rooms:
@@ -311,21 +314,39 @@ def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
         todo_ids = sorted(int(item.get("id") or 0) for item in events if item.get("id"))
         todo_status = str((primary or {}).get("status") or "") if primary else ""
         days_left = (datetime.strptime(date, "%Y-%m-%d").date() - now.date()).days
+        primary_id = int((primary or {}).get("id") or 0)
+        primary_title = str((primary or {}).get("title") or meta_exam.get("title")
+                            or "期末考试")
+        primary_notes = str((primary or {}).get("note") or "")
+        primary_summary = str((primary or {}).get("summary") or "")
+        source_excerpt = (primary_notes or primary_summary).strip()
+        if len(source_excerpt) > 600:
+            source_excerpt = source_excerpt[:600] + "…"
         rows.append({
             "slug": slug,
             "name": binding.display_name or slug,
+            "course": binding.display_name or slug,
+            "id": primary_id,
+            "title": primary_title,
+            "ddl_kind": str((primary or {}).get("kind") or "") if primary else "",
+            "status": todo_status,
             "review_mode": mode,
             "kind": str(meta_exam.get("kind") or "final"),
             "date": date,
             "start_time": start_time,
             "end_time": end_time,
+            "start_at": str((primary or {}).get("start_at") or ""),
+            "end_at": str((primary or {}).get("due") or ""),
             "time_text": time_text,
             "time_status": time_status,
             "time_precision": time_precision,
             "time_source": time_source,
             "time_source_label": source_label,
             "place": place,
+            "location": place,
             "place_source": place_source,
+            "notes": primary_notes,
+            "source_excerpt": source_excerpt,
             "form": form,
             "days_left": days_left,
             "in_todo": bool(events),

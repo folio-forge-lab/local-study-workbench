@@ -138,8 +138,8 @@ def _require_id(ddl_id: Any) -> int:
 
 
 def add_ddl(path: str | Path, *, course: str, title: str, due: str,
-            kind: str = "", place: str = "", link: str = "", note: str = "",
-            source_label: str = "", time_precision: str = "",
+            kind: str = "", place: str = "", location: str = "", link: str = "",
+            note: str = "", source_label: str = "", time_precision: str = "",
             repeat: str = "", semester: str = "", priority: str = "",
             start_at: str = "", now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
@@ -160,6 +160,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             status="pending",
             kind=str(kind or "").strip(),
             place=str(place or "").strip(),
+            location=str(location or "").strip(),
             link=str(link or "").strip(),
             note=str(note or "").strip(),
             source_label=str(source_label or "").strip(),
@@ -178,7 +179,7 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
 def update_ddl(path: str | Path, ddl_id: Any,
                **fields: Any) -> dict[str, Any]:
     allowed = {"course", "title", "due", "start_at", "status", "kind", "place",
-               "link", "note", "source_label", "time_precision",
+               "location", "link", "note", "source_label", "time_precision",
                "completed_at", "completed_by", "repeat", "semester",
                "priority"}
     unknown = set(fields) - allowed
@@ -257,6 +258,7 @@ def complete_ddl(path: str | Path, ddl_id: Any, *, by: str = "manual",
                 status="pending",
                 kind=item.kind,
                 place=item.place,
+                location=item.location,
                 link=item.link,
                 note=item.note,
                 source_label=item.source_label or "repeat",

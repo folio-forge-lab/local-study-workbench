@@ -169,7 +169,7 @@
 | `layout` | str | `"courses/<course_slug>"` | 布局标识，固定值 |
 | `upstream_policy` | str | `"read_only"` | 固定 `read_only`，写入端必须遵守 |
 | `sync_dir` | str | `""` | 可选；成功编译后把最新速查表 PDF 原子复制到该目录（相对工作区根） |
-| `llm` | obj | 关闭 | 可选 LLM：`{enabled, mode:"http"\|"cli", persona, confirm_writes, history_turns, history_ttl_min, http:{...}, cli:{command[],timeout}}`；旧版 `{enabled,command[],timeout}` 自动迁移到 `cli` 模式；`complete_messages(..., attachments=...)` 支持图片/文件多模态（HTTP 转 `image_url` data URL，CLI 追加 `--attachment <path>`）（见 6.1.2） |
+| `llm` | obj | 关闭 | 可选 LLM：`{enabled, mode:"http"\|"cli", persona, confirm_writes, allow_light_write_without_confirm, history_turns, history_ttl_min, max_tool_steps, http:{base_url,api_key,model,primary_model,fallback_models,temperature,timeout,headers}, cli:{command[],timeout}}`；旧版 `{enabled,command[],timeout}` 自动迁移到 `cli` 模式；`complete_messages(..., attachments=...)` 支持图片/文件多模态（HTTP 转 `image_url` data URL，CLI 追加 `--attachment <path>`）（见 6.1.2） |
 | `assistant` | obj | — | 可选：`{mail_hook}` 网页助手邮件钩子（模块名或 `.py` 路径；也可用环境变量 `STUDY_WORKBENCH_MAIL_HOOK` 或显式注入；见 6.1.4） |
 | `plugins` | obj | — | 可选：`{extra_dirs:[...]}` 工作区内附加插件目录（相对路径，越界忽略；见 7.1） |
 | `ddl` | obj | — | 可选：`{submit_webhook}` DDL 卡片外部投递钩子（只允许本机回环，见 6.1.3） |
@@ -1566,19 +1566,51 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   原文/图片/输入包含明确时间段（如 `15:00-15:40`、`14:00～16:30`）时必须同时
   提取 `start_at` 与 `due`，单截止节点仅写 `due`、`start_at` 置空；
   确认摘要与执行回执必须包含完整开始与结束时间；
-- 待办只读工具 `ddl_list(args: status?=pending|done|all, bucket?, kind?, keyword?, course?, limit?=20, offset?=0)`：
-  默认 `status=pending`（仅未完成，按 `start_at`/`due` 时间升序）；`status=done`
-  查已完成，`status=all` 返回全部且 pending 优先、各自按时间升序；`kind` 支持
-  `event` / `exam`（考试事件）/ 原始 kind 精确匹配，`keyword` 在课程/标题/备注/
+- 待办只读工具 `ddl_list(args: status?=pending|done|dropped|all, bucket?, kind?, keyword?, course?, id?, limit?=20, offset?=0)`：
+  默认 `status=pending`（仅未完成，按 `start_at`/`due` 时间升序）且默认列表不返回
+  `dropped/cancelled/archived`（仅显式 `status=all`/`dropped` 或指定 `id` 才返回）；
+  `status=done` 查已完成，`status=all` 返回全部且 pending 优先；`kind` 支持
+  `task` / `event` / `exam` / 原始 kind 精确匹配；`course` 按 NFKC/去空白/全半角括号/
+  大小写归一后的课程键匹配（`高等数学 A（一）` 与 `高等数学A(一)` 视为同一门课）；
+  显式传 `id` 等价于 `ddl_get` 精确直查并绕过过滤；`keyword` 在课程/标题/备注/
   地点/来源中不区分大小写检索；`limit` 默认 20、上限 100。返回
-  `total / returned / shown / offset / limit / next_offset / has_more / truncated / items`
-  （`items` 仅当前页），截断时文本回执显式给出下一页 `offset` 提示，不再静默截在前 15
-  条旧已完成项上。`_summarize` 同步透传分页字段。
+  `total / returned / shown / offset / limit / next_offset / has_more / truncated / matched_ids / items`
+  （`items` 仅当前页，且带 `id/course/kind/status/title/start_at/due/end_at/
+  time_precision/location/notes/source_excerpt`）。`_summarize` 同步透传分页字段。
+- 按 `#id` 精确直查工具 `ddl_get(args: id)`：只读单条、绕过默认过滤与分页，返回
+  `id/course/kind/status/title/start_at/due/end_at/time_precision/location/notes/
+  source_excerpt` 及完整条目；纯 `#数字` 输入由确定性快路径直接调用 `ddl_get`。
+- 确定性考场工具 `resolve_exam_room(args: ddl_id)`：读取本地私有 `student_id`
+  （`workspace.json.assistant.student_id` 或环境 `STUDY_STUDENT_ID`，由外部桥接注入）
+  与公告正文，解析 `≤/≥/</>`、`A-B`/`A~B`、`其余/其他` 规则，返回
+  `{status, location, matched_rule, confidence, ddl_id, ...}`；未配置学号返回
+  `no_student_id`、规则冲突返回 `ambiguous`，不猜且不回显学号原文。
+- 写操作分级：单条已精确命中的 `ddl_update` 仅改 `title`/`location`/`note`
+  （`location` 需 `resolve_exam_room` high 置信度或用户原话）及 `memory_note_add`
+  为 `L1_auto`（`llm.allow_light_write_without_confirm` 默认 true）——免 60 秒确认、
+  写入前写 `state/assistant_l1_undo.json` 快照、回执含完整字段旧值→新值 diff 与
+  `undo_id`，`撤回/undo`/`/undo` 快路径一键回滚；删除、`status=dropped`、批量、
+  修改 `start_at/due/course`、低置信度地点、通知/邮件/课表等一律 `L2_confirm`（60 秒
+  确认摘要与 `已执行：` 回执均带实际字段 diff）。开关也支持 `llm.allow_light_write_without_confirm=false`
+  全局回到全量确认。`state/assistant_memory.md`（模板 `assistant_memory.example.md`）
+  每次调用只读注入，`memory_note_add` 追加非敏感偏好/课程别名（拒绝学号/密码/Cookie）。
+- `/api/chat` 支持 `ui_context`（`{tab,view,filters:{status,course,kind},
+  selected_ddl_id,visible_ddl_ids,page}`）与 `debug_trace`；会话在
+  `state/agent_sessions.json` 内持久化 `active_entities(last_ddl_id/last_course/
+  last_action_id)` 与 `tool_log`（含 `matched_ids/status/error/result_count/undo_id/
+  write_tier`）；每轮脱敏轨迹写 `state/assistant_tool_trace.jsonl`（`turn_id/entry/
+  user_query_preview/route/model/fallback_used/latency_ms/tokens/tool_name/
+  sanitized_args/result_count/matched_ids/status/error/write_tier/undo_id/
+  step_parse_error/raw_mode`）；`按学号填/查 #id [的]考场/地点` 走确定性快路径
+  `ddl_get → resolve_exam_room`（high 置信度且与当前 `location` 相同则 0ms 幂等回执
+  「DDL #id 地点已为 XX（已按学号规则核对），无需修改」，不调用 LLM；未配置学号/歧义
+  如实返回状态）；模型在无工具 error 记录时声称工具失败/未连接会被守卫拦截并补做提示。
 - 只读工具 `exam_list（args: upcoming?）`：合并各课程 `course_meta.json.exam`、
   `sprint/sprint_summary.json.exam` 与 `ddls.json` `kind=event` 考试事件，按
-  NFKC/去空白归一后的课程名去重，返回 `total / in_todo_count / missing_todo / exams[]`；
-  每行含 `slug,name,date,start_time,end_time,time_text,time_status,time_precision,
-  time_source,time_source_label,place,place_source,form,days_left,in_todo,todo_ids,
+  NFKC/去空白归一后的课程名去重，返回 `total / in_todo_count / missing_todo / matched_ids / exams[]`；
+  每行含 `id,course,kind,ddl_kind,status,title,slug,name,date,start_time,end_time,
+  start_at,end_at,time_text,time_status,time_precision,time_source,time_source_label,
+  location,place,place_source,notes,source_excerpt,form,days_left,in_todo,todo_ids,
   todo_status`。`in_todo=true` 表示 ddls 已有同课程考试事件（pending 或 completed），
   `missing_todo` 仅列未在待办课程。`AGENT_SYSTEM` 要求涉及考试/待考/加入待办时先查
   `exam_list` + `ddl_list(status="pending")`，禁止只凭前 15 条已完成作业下结论；
@@ -1587,7 +1619,7 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
 - `calendar_sync`：构建 `schedule.ics` 时，若同课程已有**实际输出的 pending DDL
   考试事件**，则跳过该课程的全年 `exam-<slug>@folioforge.calendar_sync` 全天事件
   （每门课最多 1 条）；当该 DDL 考试条目完成后回退输出全天 `exam-*`，避免课程从日历消失。
-  示例：`calendar_sync` 1.2.6，`study_pack` 1.1.6（Recall / 模考快捷深链
+  示例：`calendar_sync` 1.2.7，`study_pack` 1.1.6（Recall / 模考快捷深链
   `openRecallCourse(slug)` / `openExamCourse(slug)`）。
 - 工具清单 = 原生只读/写入动作 + 已启用插件指令（清单项可标
   `"write": false` 按只读处理）+ info_feed 的 `academic_calendar`
@@ -2524,7 +2556,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 | 二进制准备 | 优先 `PATH` 中的 `cloudflared`；缓存文件启动前执行 `--version` 校验，非零退出或损坏则删除重下；缺失时从官方 GitHub Release 下载到 `state/device_bridge/`（已忽略提交），下载字节数与总量通过状态接口回报给前端 |
 | 代理 | 下载与隧道子进程优先读取 `HTTPS_PROXY`/`HTTP_PROXY` 等环境变量，未设置时读取 Windows 当前用户 `Internet Settings` 的 `ProxyEnable`/`ProxyServer`；子进程注入缺失的 `HTTPS_PROXY`/`HTTP_PROXY`，并为本机 origin 补充 `NO_PROXY` |
 | 安全边界 | `local_only` 路由只允许回环且拒绝 `Forwarded` / `X-Forwarded-*` / `CF-Connecting-IP` / `CF-Ray` / `CF-Visitor` 等转发头，避免隧道用户获得本机管理权限；隧道只公开 8765，8766 始终只监听本机 |
-| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v15`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
+| PWA | `GET /manifest.webmanifest`、`GET /sw.js`：独立窗口主题 `#f5f7fb`，含待办 / 笔记快捷方式；应用壳缓存 `folioforge-shell-v16`；`/api/*`、`/ws/*` 永不缓存；离线导航返回 `/offline-diag` 自诊断卡片；仅安全上下文注册；SSE 22 秒无心跳降级为 3s→10s 自适应短轮询；`push` 事件显示通知，`notificationclick` 按 `deep_link` / 按钮 `url` 聚焦或打开工作台页面 |
 | 通道绑定与锁屏通知 | 工作台设置页「生成通道绑定码」调用 `POST /api/bridge/bind-code`（仅本机）；文件格式与私有消息网关 `channels.bind` 一致：`secret` + `codes[{hash=sha256(secret:code), expires_at, used_at, source}]` + `whitelist`；任意通道 `/bind <6位码>` 校验通过后把 `sender_id` 写入白名单。`POST /api/bridge/web-push/subscribe` 保存订阅；同目录 `pwa_inbox.json` 承载 `silent` 优先级消息 |
 | 顶栏配对入口与设置面板 | 顶栏 `#pairing-toggle`（紧邻 `#service-status`）在桌面与 `.layout-mobile` 均保持可见；点击调用 `openPairingModal()` 以 `showModal("手机访问 / 配对码")` 展示多链路二维码、逐条链路 `/api/bridge/ping` 实时状态与一键复制链接（不是「系统健康监控」抽屉）。「设置」弹窗的「多端伴侣 · 手机访问 / 配对码」区域与插件配置抽屉（`settings.js`）均渲染二维码与「生成通道绑定码」按钮（`settings-bind-code` / `data-db-bind-code`） |
 | 移动端 | `< 768px` 自动启用单列卡片流与底部五入口导航；可视化日历改用按天分组的单列日程卡，桌面周网格保留；顶栏、底栏、抽屉、聊天与全屏阅读器使用 `env(safe-area-inset-*)`；弹窗、监控侧栏、笔记目录与更多入口使用底部抽屉；可见按钮 / 表单触控高度不小于 44px；桌面宽屏布局不受影响 |
@@ -2545,6 +2577,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-21 | 1.40 | 助手升级与 DDL `location`：`DdlItem`/planner/同步契约新增可选 `location`（空串默认、旧数据兼容；`sync_ddls`/`info_feed` 不覆盖已确认非空值）；`ddl_get(id)` 与 `ddl_list(id=)` 精确直查、课程归一化 helper、默认不返回 `dropped`；`resolve_exam_room(ddl_id)` 用本地私有学号确定性解析阈值/区间/其余考场规则；`exam_list`/`ddl_get` 统一返回 `id/course/kind/status/title/start_at/end_at/time_precision/location/notes/source_excerpt`；L1 轻量写（单条 `title/location/note`、`memory_note_add`）免确认 + undo 栈 + 完整 diff 回执，其余 L2 60 秒确认；`/api/chat` 接收 `ui_context`、会话持久化 `active_entities`/`tool_log`、有界工具循环、`assistant_memory.md`、脱敏 `assistant_tool_trace.jsonl`、`primary_model`/`fallback_models` 分层回退；事务与监控状态文案 `未完成` + 类型筛选（`task/event/exam` 纯考试）+ 列表/日历双视图筛选 + 行内地点与 `时间待定/结束待定` 精度提示；`calendar_sync` 1.2.7、`info_feed` 1.3.3、应用壳 `folioforge-shell-v16` |
 | 2026-12-21 | 1.39 | 考试清单归口与助手 DDL 分页：新增 `src/common/exams.py` 统一合并 `ddls.json` 考试事件（`kind=event`）/ `sprint_summary.json.exam` / `course_meta.json.exam`（NFKC/去空白归一课程名去重）；`/api/overview` 的 `exams[]` 补齐 `start_time/end_time/time_text/time_status/time_precision/time_source/time_source_label/place/place_source/form/in_todo/todo_ids/todo_status/review/links`，概览卡片取消 `.slice(0,3)` 硬截断并改为紧凑双行（课程/日期时段/地点形式/倒计时 + 复习摘要与 PDF/Recall/模考快捷入口）；`ddl_list` 新增 `status`（pending/done/all，默认 pending 按时间升序）、`kind`、`keyword`、`limit`（默认 20，上限 100）、`offset`，返回 `total/returned/offset/limit/next_offset/has_more` 并在文本中给出翻页提示；新增只读工具 `exam_list`（含 `in_todo/todo_ids/todo_status/missing_todo`）与 `AGENT_SYSTEM` 考试查询/禁止只看前 15 条已完成作业/幂等规则；`_ddl_add` 对同课程同日期考试事件返回 `skipped=true` 不重复写盘；`calendar_sync` 输出 `.ics` 时同课程已有实际输出的 pending DDL 考试事件则不再重复输出全天 `exam-*`（completed 时回退全天事件兜底）；`study_pack` 1.1.6、`calendar_sync` 1.2.6 |
 | 2026-12-21 | 1.38 | 三档考试范围闸门 `exam_scope`（`core` / `prereq` / `excluded`）+ 可选 `scope_verify`：`QuestionItem` 模型读写保留并对 `ExamView` 题目行透出 `exam_scope`；`exam_stats` 题目计数、`/api/exam` 题目索引与 `create_paper`/`select_questions` 默认仅抽 `core`（未标注旧题按 core 兼容），`excluded` 永远过滤；动作 `exam.paper` 与 CLI `python -m src.exam paper` 新增 `include_prereq` / `--include-prereq` 显式拉入 `prereq`；试卷 `filters.include_prereq` 与题行 `exam_scope` 落盘；考试页工具栏新增「含先导题」勾选；`study_pack` 1.1.5 |
 | 2026-12-21 | 1.37 | 知识砖分层 `tier`：`archive_detail` 归档砖块保留在 library / 看板 / 笔记与全局检索中，但从每日冲刺队列、`/api/sprint?course=`、`/api/recall` 与掌握度分母（含 `/api/overview` 砖块统计）排除；`GET /api/recall` 与 `GET /api/board` 砖块行透出 `tier`，看板按讲次热力图仍统计全部砖块；`study_pack` 1.1.4 |

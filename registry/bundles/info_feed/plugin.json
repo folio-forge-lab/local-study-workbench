@@ -1,7 +1,7 @@
 {
   "id": "info_feed",
   "name": "资讯与公告聚合（Info Feed）",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "host_api": "1.6",
   "description": "把校园公告、院系通知、RSS 订阅与常用网页汇总到一条时间轴：按来源分组、支持关键词搜索、标为已读，并可一键转成待办；内置校历与常用信息快捷入口，所有数据仅保存在本机。",
   "default_enabled": false,

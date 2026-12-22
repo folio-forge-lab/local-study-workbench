@@ -92,7 +92,64 @@
     return ddl.time ? "截止 " + ddl.time : "";
   }
   function ddlPlace(ddl){
-    return String((ddl && (ddl.place || ddl.location)) || "").trim();
+    return String((ddl && (ddl.location || ddl.place)) || "").trim();
+  }
+  function hostFilter(){
+    try{ return (F.affairsFilter && F.affairsFilter()) || {}; }catch(err){ return {}; }
+  }
+  function normCourse(value){
+    let text = String(value || "");
+    try{ text = text.normalize("NFKC"); }catch(err){}
+    return text.replace(/\s+/g, "")
+      .replace(/[()（）\[\]【】\-_/·.,，。:：]+/g, "").toLowerCase();
+  }
+  function ddlKindIsEvent(ddl){
+    const kind = String((ddl && ddl.kind) || "").trim().toLowerCase();
+    return kind === "event" || kind === "exam" || kind === "活动";
+  }
+  function ddlIsExam(ddl){
+    if(!ddl) return false;
+    if(ddl.is_exam) return true;
+    if(!ddlKindIsEvent(ddl)) return false;
+    const text = [ddl.title, ddl.note, ddl.summary, ddl.source_label, ddl.category]
+      .map(value => String(value || "")).join(" ");
+    return ["考试", "期末", "期中", "补考", "缓考", "机试", "机考", "笔试", "考核"]
+      .some(marker => text.includes(marker)) || /exam/i.test(text);
+  }
+  function ddlMatchesFilter(ddl){
+    const filter = hostFilter();
+    if(filter.course && normCourse(ddl.course) !== normCourse(filter.course)) return false;
+    const kind = String(filter.kind || "").trim().toLowerCase();
+    if(kind === "task") return !ddlKindIsEvent(ddl);
+    if(kind === "event") return ddlKindIsEvent(ddl);
+    if(kind === "exam") return ddlIsExam(ddl);
+    return true;
+  }
+  function applyFilters(data){
+    if(!data) return data;
+    const filter = hostFilter();
+    const hasCourse = Boolean(filter.course);
+    const clone = JSON.parse(JSON.stringify(data));
+    const filterDay = day => {
+      if(!day || typeof day !== "object") return;
+      if(Array.isArray(day.ddls)) day.ddls = day.ddls.filter(ddlMatchesFilter);
+      if(hasCourse){
+        if(Array.isArray(day.exams)){
+          day.exams = day.exams.filter(exam =>
+            normCourse(exam.name || exam.course || "") === normCourse(filter.course));
+        }
+        if(Array.isArray(day.courses)){
+          day.courses = day.courses.filter(course =>
+            normCourse(course.title || "") === normCourse(filter.course));
+        }
+      }
+      if(day.ddl_count !== undefined) day.ddl_count = (day.ddls || []).length;
+      if(day.exam_count !== undefined) day.exam_count = (day.exams || []).length;
+      if(day.course_count !== undefined) day.course_count = (day.courses || []).length;
+    };
+    if(clone.week && Array.isArray(clone.week.days)) clone.week.days.forEach(filterDay);
+    if(clone.month && Array.isArray(clone.month.days)) clone.month.days.forEach(filterDay);
+    return clone;
   }
   function ddlMetaText(ddl){
     return [ddlWhenText(ddl), ddlPlace(ddl)].filter(Boolean).join(" · ");
@@ -169,7 +226,7 @@
     BUSY = true;
     try{
       const data = await apiGrid();
-      GRID = data;
+      GRID = applyFilters(data);
       if(MODE === "week" && GRID.week) WEEK = GRID.week.number;
       if(MODE === "month" && GRID.month){
         MONTH = GRID.month.year + "-" + pad2(GRID.month.month);
@@ -855,6 +912,9 @@
   document.addEventListener("folioforge:ddl-changed", event => {
     const source = event && event.detail ? event.detail.source : "";
     if(source === PLUGIN_ID) return;
+    if(ROOT && document.body.contains(ROOT)) reload();
+  });
+  document.addEventListener("folioforge:affairs-filter-changed", () => {
     if(ROOT && document.body.contains(ROOT)) reload();
   });
 

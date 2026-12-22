@@ -15,11 +15,15 @@ from ..common.locking import FileLock
 
 BACKUP_DIR_REL = Path("state") / "backups"
 UNDO_FILE_REL = Path("state") / "assistant_undo.json"
+L1_UNDO_FILE_REL = Path("state") / "assistant_l1_undo.json"
 MEMORY_FILE_REL = Path("state") / "assistant_memory.json"
+ASSISTANT_MEMORY_MD_REL = Path("state") / "assistant_memory.md"
 BACKUP_RETENTION = 10
+L1_UNDO_RETENTION = 20
 MEMORY_MAX_ENTRIES = 20
 MEMORY_MAX_CHARS = 2000
 MEMORY_ENTRY_MAX_CHARS = 300
+ASSISTANT_MEMORY_MD_MAX_CHARS = 4000
 
 _DEFAULT_SNAPSHOTS = {
     "timetable": {"schema_version": "1.0", "semesters": {}},
@@ -127,6 +131,126 @@ def resolve_backup_path(root: str | Path, name: str) -> Path:
     if not path.is_file():
         raise ValueError("备份快照不存在。")
     return path
+
+
+# ------------------------------------------------------ L1 轻量写撤销栈 ----
+def _l1_undo_path(root: str | Path) -> Path:
+    return Path(root) / L1_UNDO_FILE_REL
+
+
+def _load_l1_undo(root: str | Path) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(_l1_undo_path(root).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    stack = payload.get("stack") if isinstance(payload, dict) else None
+    return [dict(item) for item in stack or [] if isinstance(item, dict)]
+
+
+def _save_l1_undo(root: str | Path, stack: list[dict[str, Any]]) -> None:
+    path = _l1_undo_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(path, {
+        "schema_version": "1.0",
+        "updated_at": _now_iso(),
+        "stack": stack[-L1_UNDO_RETENTION:],
+    })
+
+
+def push_l1_undo(root: str | Path, *, kind: str, action: str = "",
+                 summary: str = "", **payload: Any) -> dict[str, Any]:
+    """记录一次 L1 轻量可逆修改（后进先出，最多保留 20 条）。"""
+    path = _l1_undo_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "undo_id": "undo-" + secrets.token_hex(6),
+        "kind": str(kind or "ddl"),
+        "action": str(action or ""),
+        "summary": str(summary or "")[:240],
+        "at": _now_iso(),
+        **payload,
+    }
+    with FileLock(str(path) + ".lock", tag="assistant-l1-undo", timeout=10.0):
+        stack = _load_l1_undo(root)
+        stack.append(record)
+        _save_l1_undo(root, stack)
+    return record
+
+
+def peek_l1_undo(root: str | Path) -> dict[str, Any] | None:
+    stack = _load_l1_undo(root)
+    return stack[-1] if stack else None
+
+
+def pop_l1_undo(root: str | Path) -> dict[str, Any] | None:
+    path = _l1_undo_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", tag="assistant-l1-undo", timeout=10.0):
+        stack = _load_l1_undo(root)
+        if not stack:
+            return None
+        record = stack.pop()
+        _save_l1_undo(root, stack)
+    return record
+
+
+# ------------------------------------------------ assistant_memory.md ----
+def assistant_memory_md_path(root: str | Path) -> Path:
+    return Path(root) / ASSISTANT_MEMORY_MD_REL
+
+
+def load_assistant_memory_md(root: str | Path) -> str:
+    """只读读取可选 assistant_memory.md（缺失/损坏一律返回空串）。"""
+    try:
+        text = assistant_memory_md_path(root).read_text(encoding="utf-8-sig")
+    except OSError:
+        return ""
+    return str(text or "").strip()[:ASSISTANT_MEMORY_MD_MAX_CHARS]
+
+
+def _reject_sensitive_memory(text: str) -> None:
+    value = str(text or "")
+    if re.search(r"(?i)(password|passwd|pwd|cookie|token|secret|api[ _-]?key)"
+                 r"\s*[:=：]", value):
+        raise ValueError("记忆内容疑似包含凭据/密钥，已拒绝写入。")
+    if re.search(r"(?i)(密码|口令|令牌|学号\s*[:=：]?\s*\d{6,}|\b\d{10,}\b)", value):
+        raise ValueError("记忆内容疑似包含学号/密码等敏感信息，已拒绝写入。")
+    import os
+    sid = str(os.environ.get("STUDY_STUDENT_ID") or "").strip()
+    if sid and sid in value:
+        raise ValueError("记忆内容包含学号，已拒绝写入。")
+
+
+def append_assistant_memory_md(root: str | Path, text: str) -> dict[str, Any]:
+    """L1 级「记住：……」追加写入；返回可撤回的前后内容快照。"""
+    value = " ".join(str(text or "").split()).strip()
+    if not value:
+        raise ValueError("记忆内容不能为空。")
+    if len(value) > 300:
+        raise ValueError("单条记忆最多 300 字。")
+    _reject_sensitive_memory(value)
+    path = assistant_memory_md_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", tag="assistant-memory-md", timeout=10.0):
+        before = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+        if len(before) + len(value) + 4 > ASSISTANT_MEMORY_MD_MAX_CHARS:
+            raise ValueError("assistant_memory.md 已达长度上限（%d 字），请先手动精简。"
+                             % ASSISTANT_MEMORY_MD_MAX_CHARS)
+        line = "- " + value
+        after = (before.rstrip("\n") + "\n" + line + "\n") if before.strip() else line + "\n"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(after, encoding="utf-8", newline="\n")
+        os.replace(tmp, path)
+    return {"path": "state/assistant_memory.md", "line": line,
+            "before": before, "after": after}
+
+
+def restore_assistant_memory_md(root: str | Path, content: str) -> None:
+    path = assistant_memory_md_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(str(content or ""), encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
 
 
 # ------------------------------------------------------------ 长期记忆 ----

@@ -2213,7 +2213,8 @@ let AI_STATUS = {llm_enabled: false, llm_mode: "", assistant_tools: []};
 let DDL_SUBMIT_ENABLED = false;
 let PARSE_TIMER = null;
 let AFFAIRS_VIEW = "list";
-let AFFAIRS_FILTER = {status: "pending", course: ""};
+let AFFAIRS_FILTER = {status: "pending", course: "", kind: ""};
+let SELECTED_DDL_ID = null;
 let AFFAIRS_DATA = null;
 let CALENDAR_RENDERERS = {};
 let CALENDAR_SCRIPT = null;
@@ -2419,6 +2420,47 @@ const DDL_PRECISION_LABELS = {
 function ddlPrecisionLabel(precision){
   const key = String(precision || "").trim().toLowerCase();
   return DDL_PRECISION_LABELS[key] || String(precision || "");
+}
+function ddlPrecisionHint(item){
+  const key = String((item && item.time_precision) || "").trim().toLowerCase();
+  if(key === "exact") return "";
+  const due = String((item && item.due) || "").trim();
+  const start = String((item && item.start_at) || "").trim();
+  if(key === "period") return "结束待定";
+  if(key === "date_only" || key === "fallback") return "时间待定";
+  if(!key){
+    if(/:/.test(due) && !start) return "结束待定";
+    return "时间待定";
+  }
+  return "时间待定";
+}
+function ddlKindIsEvent(item){
+  const kind = String((item && item.kind) || "").trim().toLowerCase();
+  return kind === "event" || kind === "exam" || kind === "活动";
+}
+const DDL_EXAM_MARKERS = ["考试", "期末", "期中", "补考", "缓考", "机试", "机考", "笔试", "考核"];
+function ddlIsExam(item){
+  if(!item) return false;
+  if(item.is_exam) return true;
+  if(!ddlKindIsEvent(item)) return false;
+  const text = [item.title, item.note, item.summary, item.source_label, item.category]
+    .map(v=>String(v || "")).join(" ");
+  return DDL_EXAM_MARKERS.some(marker => text.includes(marker)) || /exam/i.test(text);
+}
+function normCourseName(value){
+  let text = String(value || "");
+  try{ text = text.normalize("NFKC"); }catch(e){}
+  return text.replace(/\s+/g, "")
+    .replace(/[()（）\[\]【】\-_/·.,，。:：]+/g, "").toLowerCase();
+}
+function ddlMatchesAffairsFilter(item){
+  const filter = AFFAIRS_FILTER || {};
+  if(filter.course && normCourseName(item.course) !== normCourseName(filter.course)) return false;
+  const kind = String(filter.kind || "").trim().toLowerCase();
+  if(kind === "task") return !ddlKindIsEvent(item);
+  if(kind === "event") return ddlKindIsEvent(item);
+  if(kind === "exam") return ddlIsExam(item);
+  return true;
 }
 function joinDdlMoment(dateText, timeText){
   const date = String(dateText || "").trim();
@@ -5869,12 +5911,14 @@ $("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 /* ---------- 事务与监控 ---------- */
 function renderDdl(d, tone){
   const isEvent = d.kind === "event" || d.kind === "exam";
+  const placeText = String(d.location || d.place || "").trim();
+  const precisionHint = ddlPrecisionHint(d);
   const rows = [
-    ["空间", d.course], ["类型", ddlKindLabel(d.kind)], ["地点", d.place],
+    ["空间", d.course], ["类型", ddlKindLabel(d.kind)], ["地点", placeText],
     ["开始时间", d.start_at ? fmtWhen(d.start_at) : ""],
     ["结束 / 截止", d.due ? fmtWhen(d.due) : ""],
     ["来源", d.source_label || d.source], ["发布时间", d.published_at],
-    ["时间精度", ddlPrecisionLabel(d.time_precision)],
+    ["时间精度", ddlPrecisionLabel(d.time_precision) + (precisionHint ? " · " + precisionHint : "")],
     ["重复周期", d.repeat ? (REPEAT_LABELS[d.repeat] || d.repeat) : ""],
     ["截止确认", d.due_confirmed === true ? "已确认" : (d.due_confirmed === false ? "待确认" : "")],
     ["完成时间", d.completed_at], ["完成人", d.completed_by],
@@ -5904,7 +5948,8 @@ function renderDdl(d, tone){
       ${statusBadge}
       ${d.repeat?badge("violet",REPEAT_LABELS[d.repeat]||d.repeat):""}
       <span class="d-title">${esc(d.title)}</span>
-      <span class="d-due">${esc(fmtDdlWindow(d))}</span>
+      <span class="d-due">${esc(fmtDdlWindow(d))}${precisionHint?`<span class="d-precision-hint">（${esc(precisionHint)}）</span>`:""}</span>
+      ${placeText?`<span class="d-place">@${esc(placeText)}</span>`:""}
       <span class="meta">#${d.id}${d.course?" · "+esc(d.course):""}</span>
     </summary>
     <div class="d-body">
@@ -5943,22 +5988,40 @@ function renderAffairsList(data){
         <button class="btn small" data-empty="demo">加载演示数据</button>
         <button class="btn small" data-empty="today">回到概览</button>
       </div></div>`;
-  const courses = Array.from(new Set([...pending, ...completed]
-    .map(item => String(item.course || "").trim()).filter(Boolean))).sort();
-  if(AFFAIRS_FILTER.course && !courses.includes(AFFAIRS_FILTER.course)){
+  const courseMap = new Map();
+  [...pending, ...completed].forEach(item => {
+    const name = String(item.course || "").trim();
+    if(!name) return;
+    const key = normCourseName(name);
+    if(!courseMap.has(key)) courseMap.set(key, name);
+  });
+  const courses = Array.from(courseMap.values()).sort();
+  if(AFFAIRS_FILTER.course && !courses.some(name =>
+      normCourseName(name) === normCourseName(AFFAIRS_FILTER.course))){
     AFFAIRS_FILTER.course = "";
   }
-  const match = item => !AFFAIRS_FILTER.course ||
-    String(item.course || "").trim() === AFFAIRS_FILTER.course;
+  const match = item => ddlMatchesAffairsFilter(item);
   const pendingRows = pending.filter(match);
   const completedRows = completed.filter(match);
   const status = AFFAIRS_FILTER.status;
-  const statusPills = [["pending","待办"],["completed","已完成"],["all","全部"]]
+  const statusPills = [["pending","未完成"],["completed","已完成"],["all","全部"]]
     .map(([key,label])=>`<button type="button" data-ddl-status="${key}"
       class="${status === key ? "active" : ""}">${label}</button>`).join("");
   const courseOptions = [`<option value="">全部课程</option>`].concat(
     courses.map(name=>`<option value="${esc(name)}"
-      ${AFFAIRS_FILTER.course === name ? "selected" : ""}>${esc(name)}</option>`)).join("");
+      ${normCourseName(AFFAIRS_FILTER.course) === normCourseName(name) ? "selected" : ""}>${esc(name)}</option>`)).join("");
+  const kindFilter = String(AFFAIRS_FILTER.kind || "");
+  const kindOptions = [["", "全部类型"], ["task", "仅任务 (task)"],
+    ["event", "仅日程·考试 (event)"], ["exam", "纯考试"]]
+    .map(([key,label])=>`<option value="${key}"
+      ${kindFilter === key ? "selected" : ""}>${label}</option>`).join("");
+  const notifyFilterChanged = ()=>{
+    try{
+      document.dispatchEvent(new CustomEvent("folioforge:affairs-filter-changed",
+        {detail: {status: AFFAIRS_FILTER.status, course: AFFAIRS_FILTER.course,
+                  kind: AFFAIRS_FILTER.kind}}));
+    }catch(e){}
+  };
   let content = "";
   if(!hasDdls){
     content = `<div class="empty ddl-empty-tip">还没有待办。点上方「+ 添加待办」，
@@ -5989,6 +6052,7 @@ function renderAffairsList(data){
       <div class="ddl-filter-bar">
         <div class="seg status" id="ddl-status-filter">${statusPills}</div>
         <select id="ddl-course-filter" title="按课程筛选">${courseOptions}</select>
+        <select id="ddl-kind-filter" title="按类型筛选">${kindOptions}</select>
         <span class="spacer"></span>
         <span class="hint">按截止时间排序</span>
       </div>
@@ -5998,6 +6062,7 @@ function renderAffairsList(data){
     btn.onclick = ()=>{
       AFFAIRS_FILTER.status = btn.dataset.ddlStatus;
       renderAffairsList(LAST_AFFAIRS || data);
+      notifyFilterChanged();
     };
   });
   const courseSelect = box.querySelector("#ddl-course-filter");
@@ -6005,8 +6070,25 @@ function renderAffairsList(data){
     courseSelect.onchange = ()=>{
       AFFAIRS_FILTER.course = courseSelect.value;
       renderAffairsList(LAST_AFFAIRS || data);
+      notifyFilterChanged();
     };
   }
+  const kindSelect = box.querySelector("#ddl-kind-filter");
+  if(kindSelect){
+    kindSelect.onchange = ()=>{
+      AFFAIRS_FILTER.kind = kindSelect.value;
+      renderAffairsList(LAST_AFFAIRS || data);
+      notifyFilterChanged();
+    };
+  }
+  box.querySelectorAll("details.ddl-card").forEach(card=>{
+    card.addEventListener("toggle", ()=>{
+      if(card.open) SELECTED_DDL_ID = String(card.dataset.ddlId || "");
+    });
+    card.addEventListener("click", ()=>{
+      SELECTED_DDL_ID = String(card.dataset.ddlId || "");
+    });
+  });
   markCompleteButtons(box, ()=>loadAffairs());
   markReopenButtons(box, ()=>loadAffairs());
   box.querySelectorAll("[data-ddl-edit]").forEach(btn=>{
@@ -6477,6 +6559,7 @@ function findDdlRecord(id){
 }
 function openDdlEdit(ddlId){
   if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+  SELECTED_DDL_ID = String(ddlId || "");
   const d = findDdlRecord(ddlId);
   if(!d){ toast("未找到该待办，请刷新后重试"); return; }
   const rows = (SPACES||[]).length ? SPACES
@@ -6496,6 +6579,9 @@ function openDdlEdit(ddlId){
       <section>
         <div class="field"><label>标题</label>
           <input id="ddl-edit-title" value="${esc(d.title || "")}"></div>
+        <div class="field"><label>地点 / 考场（可选）</label>
+          <input id="ddl-edit-location" value="${esc(d.location || d.place || "")}"
+            placeholder="例如：二教301"></div>
         ${ddlTimeFieldsHtml("ddl-edit", {
           startDate: start.date, startTime: start.time,
           endDate: end.date, endTime: end.time,
@@ -6530,6 +6616,7 @@ function openDdlEdit(ddlId){
       await action("ddl.update", {
         id: Number(d.id),
         title,
+        location: $("#ddl-edit-location").value.trim(),
         course: $("#ddl-edit-course").value,
         start_at: times.start_at,
         due: times.due,
@@ -7489,6 +7576,30 @@ async function loadChat(options){
     return true;
   }catch(err){ /* 聊天历史读取失败不打扰主界面 */ return false; }
 }
+function collectUiContext(){
+  const active = document.querySelector("#tabs .tab.active");
+  const activeTab = active && active.dataset ? (active.dataset.tab || "") : "";
+  const visible = [];
+  document.querySelectorAll("#affairs-body details.ddl-card[data-ddl-id], #calendar-mount [data-ddl-id]")
+    .forEach(el=>{
+      const id = Number(el.dataset ? el.dataset.ddlId : 0);
+      if(Number.isFinite(id) && id > 0 && !visible.includes(id)) visible.push(id);
+    });
+  const filters = (typeof AFFAIRS_FILTER !== "undefined" && AFFAIRS_FILTER) ? {
+    status: AFFAIRS_FILTER.status || "",
+    course: AFFAIRS_FILTER.course || "",
+    kind: AFFAIRS_FILTER.kind || "",
+  } : {};
+  return {
+    tab: activeTab,
+    view: (typeof AFFAIRS_VIEW !== "undefined") ? AFFAIRS_VIEW : "",
+    filters: filters,
+    selected_ddl_id: (typeof SELECTED_DDL_ID !== "undefined" && SELECTED_DDL_ID)
+      ? Number(SELECTED_DDL_ID) : null,
+    visible_ddl_ids: visible.slice(0, 20),
+    page: String(location.hash || ""),
+  };
+}
 async function sendChatMessage(message){
   const rawText = String(message||"").trim();
   const pendingAttachments = CHAT_ATTACHMENTS.map(item=>Object.assign({}, item));
@@ -7512,7 +7623,7 @@ async function sendChatMessage(message){
   try{
     const request = api("/api/chat",{method:"POST",
       body:JSON.stringify({message:displayText, client_id:CLIENT_ID,
-        attachment_ids})});
+        attachment_ids, ui_context:collectUiContext()})});
     const timeoutPromise = new Promise((_, reject)=>{
       timer = setTimeout(()=>reject(new Error("请求超时")), CHAT_REQUEST_TIMEOUT_MS);
     });
@@ -7575,6 +7686,8 @@ window.FolioForge = {
   askAssistant,
   withSemester: semesterized, readOnly: READ_ONLY,
   affairsView: ()=>AFFAIRS_VIEW,
+  affairsFilter: ()=>Object.assign({}, AFFAIRS_FILTER),
+  selectedDdlId: ()=>SELECTED_DDL_ID,
   refreshOverview: ()=>loadToday(),
   spaces: ()=>SPACES,
   overview: ()=>LAST_OVERVIEW,

@@ -50,12 +50,16 @@ DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "mode": "cli",
     "persona": "",
     "confirm_writes": True,
+    "allow_light_write_without_confirm": True,
     "history_turns": DEFAULT_HISTORY_TURNS,
     "history_ttl_min": DEFAULT_HISTORY_TTL_MIN,
+    "max_tool_steps": 6,
     "http": {
         "base_url": "",
         "api_key": "",
         "model": "",
+        "primary_model": "",
+        "fallback_models": [],
         "temperature": 0.7,
         "timeout": DEFAULT_TIMEOUT,
         "headers": {},
@@ -150,20 +154,42 @@ def normalize_llm_config(raw: Any) -> dict[str, Any]:
     mode = str(raw.get("mode") or "").strip().lower()
     if mode not in ("cli", "http"):
         mode = "http" if base_url else "cli"
+    model = _clean_text(http_raw.get("model"), 200)
+    primary_model = (_clean_text(http_raw.get("primary_model"), 200)
+                     or _clean_text(raw.get("primary_model"), 200)
+                     or model)
+    fallback_raw = http_raw.get("fallback_models")
+    if fallback_raw is None:
+        fallback_raw = raw.get("fallback_models")
+    fallback_models: list[str] = []
+    if isinstance(fallback_raw, str):
+        fallback_raw = [part for part in fallback_raw.replace(";", ",").split(",")]
+    if isinstance(fallback_raw, (list, tuple)):
+        for item in fallback_raw:
+            name = _clean_text(item, 200)
+            if name and name != primary_model and name not in fallback_models:
+                fallback_models.append(name)
+            if len(fallback_models) >= 8:
+                break
 
     return {
         "enabled": _bool(raw.get("enabled"), False),
         "mode": mode,
         "persona": _clean_text(raw.get("persona"), 1200),
         "confirm_writes": _bool(raw.get("confirm_writes"), True),
+        "allow_light_write_without_confirm": _bool(
+            raw.get("allow_light_write_without_confirm"), True),
         "history_turns": _clamp_int(raw.get("history_turns"),
                                     DEFAULT_HISTORY_TURNS, 1, 40),
         "history_ttl_min": _clamp_int(raw.get("history_ttl_min"),
                                       DEFAULT_HISTORY_TTL_MIN, 5, 24 * 60),
+        "max_tool_steps": _clamp_int(raw.get("max_tool_steps"), 6, 1, 12),
         "http": {
             "base_url": base_url,
             "api_key": _clean_text(http_raw.get("api_key"), 500),
-            "model": _clean_text(http_raw.get("model"), 200),
+            "model": model,
+            "primary_model": primary_model,
+            "fallback_models": fallback_models,
             "temperature": _clamp_float(http_raw.get("temperature"), 0.7, 0.0, 2.0),
             "timeout": _clamp_float(http_raw.get("timeout"), DEFAULT_TIMEOUT, 5.0, 600.0),
             "headers": headers,
@@ -255,16 +281,30 @@ class HttpChatLLM:
             raise LLMError("HTTP 模式缺少 base_url")
         self.base_url = base_url
         self.model = str(http.get("model") or "").strip()
+        self.primary_model = str(
+            http.get("primary_model") or self.model or "").strip()
+        self.fallback_models = [
+            str(item).strip() for item in (http.get("fallback_models") or [])
+            if str(item or "").strip()]
         self.api_key = str(http.get("api_key") or "").strip()
         self.temperature = float(http.get("temperature") or 0.7)
         self.timeout = float(http.get("timeout") or DEFAULT_TIMEOUT)
         self.headers = dict(http.get("headers") or {})
         self.endpoint = (base_url if base_url.endswith("/chat/completions")
                          else base_url + "/chat/completions")
+        self.last_meta: dict[str, Any] = {}
+
+    def _model_chain(self) -> list[str]:
+        chain: list[str] = []
+        for name in [self.primary_model, *self.fallback_models]:
+            if name and name not in chain:
+                chain.append(name)
+        return chain
 
     def _payload(self, messages: list[dict[str, Any]],
                  system: str = "",
-                 attachments: list[str] | None = None) -> dict[str, Any]:
+                 attachments: list[str] | None = None,
+                 model: str | None = None) -> dict[str, Any]:
         image_items = []
         for raw in attachments or []:
             path = Path(str(raw or ""))
@@ -296,18 +336,17 @@ class HttpChatLLM:
                                        "text": str(row.get("content") or "")}]
                     row["content"].extend(image_items)
                     break
-        if self.model:
-            body: dict[str, Any] = {"model": self.model, "messages": rows}
+        chosen = self.model if model is None else model
+        if chosen:
+            body: dict[str, Any] = {"model": chosen, "messages": rows}
         else:
             body = {"messages": rows}
         body["temperature"] = self.temperature
         return body
 
-    def complete_messages(self, messages: list[dict[str, Any]], *,
-                          system: str = "",
-                          attachments: list[str] | None = None) -> str:
-        body = json.dumps(self._payload(messages, system, attachments),
-                          ensure_ascii=False).encode("utf-8")
+    def _complete_once(self, body_dict: dict[str, Any]
+                       ) -> tuple[str, dict[str, Any]]:
+        body = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         headers.update(self.headers)
         if self.api_key:
@@ -347,7 +386,49 @@ class HttpChatLLM:
         text = str(content or "").strip()
         if not text:
             raise LLMError("HTTP 响应内容为空")
-        return text
+        return text, data if isinstance(data, dict) else {}
+
+    def complete_messages(self, messages: list[dict[str, Any]], *,
+                          system: str = "",
+                          attachments: list[str] | None = None) -> str:
+        chain = self._model_chain() or [self.model]
+        started = time.monotonic()
+        errors: list[str] = []
+        last_error: LLMError | None = None
+        for index, model in enumerate(chain):
+            body = self._payload(messages, system, attachments, model=model)
+            try:
+                text, data = self._complete_once(body)
+            except LLMError as exc:
+                last_error = exc
+                errors.append("%s: %s" % (model or "default", exc))
+                continue
+            usage = data.get("usage") if isinstance(data, dict) else {}
+            actual = str(data.get("model") or model or "") \
+                if isinstance(data, dict) else (model or "")
+            self.last_meta = {
+                "model": actual,
+                "fallback_used": index > 0,
+                "fallback_chain": chain[:index + 1],
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "tokens": (usage.get("total_tokens")
+                           if isinstance(usage, dict) else None),
+                "prompt_tokens": (usage.get("prompt_tokens")
+                                  if isinstance(usage, dict) else None),
+                "completion_tokens": (usage.get("completion_tokens")
+                                      if isinstance(usage, dict) else None),
+                "error": "",
+            }
+            return text
+        self.last_meta = {
+            "model": chain[-1] if chain else "",
+            "fallback_used": len(chain) > 1,
+            "fallback_chain": chain,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "tokens": None,
+            "error": "; ".join(errors)[:300],
+        }
+        raise last_error or LLMError("HTTP 请求失败")
 
     def complete(self, prompt: str, *, system: str = "") -> str:
         return self.complete_messages([{"role": "user", "content": prompt}],
@@ -357,6 +438,7 @@ class HttpChatLLM:
 # ------------------------------------------------------------- CLI 模式 ----
 class CliChatLLM:
     mode = "cli"
+    META_PREFIX = "__LLM_META__ "
 
     def __init__(self, config: dict[str, Any]) -> None:
         cli = config.get("cli") if isinstance(config.get("cli"), dict) else {}
@@ -365,6 +447,25 @@ class CliChatLLM:
             raise LLMError("CLI 模式缺少 command")
         self.command = command
         self.timeout = float(cli.get("timeout") or DEFAULT_TIMEOUT)
+        self.last_meta: dict[str, Any] = {}
+
+    def _parse_meta(self, stderr_text: str, started: float) -> dict[str, Any]:
+        meta: dict[str, Any] = {}
+        for line in str(stderr_text or "").splitlines():
+            text = line.strip()
+            if text.startswith(self.META_PREFIX):
+                try:
+                    data = json.loads(text[len(self.META_PREFIX):])
+                except ValueError:
+                    continue
+                if isinstance(data, dict):
+                    meta = data
+        meta.setdefault("model", str(meta.get("model") or "cli"))
+        meta.setdefault("fallback_used", bool(meta.get("fallback_used")))
+        meta.setdefault("latency_ms", int((time.monotonic() - started) * 1000))
+        meta.setdefault("tokens", None)
+        meta.setdefault("error", "")
+        return meta
 
     def complete_messages(self, messages: list[dict[str, Any]], *,
                           system: str = "",
@@ -391,6 +492,7 @@ class CliChatLLM:
             text = str(path or "").strip()
             if text:
                 argv += ["--attachment", text]
+        started = time.monotonic()
         try:
             completed = subprocess.run(
                 argv,
@@ -401,15 +503,27 @@ class CliChatLLM:
                 **silent_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
+            self.last_meta = {
+                "model": "cli", "fallback_used": False,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "tokens": None, "error": "timeout"}
             raise LLMError(f"CLI 命令超时（{self.timeout:.0f} 秒）") from exc
         except OSError as exc:
+            self.last_meta = {
+                "model": "cli", "fallback_used": False,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "tokens": None, "error": f"launch_failed: {exc}"[:200]}
             raise LLMError(f"CLI 命令无法启动：{exc}") from exc
+        stderr_text = decode_bytes(completed.stderr)
+        self.last_meta = self._parse_meta(stderr_text, started)
         if completed.returncode != 0:
-            detail = decode_bytes(completed.stderr).strip()[:300]
+            detail = stderr_text.strip()[:300]
+            self.last_meta["error"] = detail or "nonzero_exit"
             raise LLMError(
                 f"CLI 命令返回码 {completed.returncode}：{detail or '无错误输出'}")
         text = decode_bytes(completed.stdout).strip()
         if not text:
+            self.last_meta["error"] = "empty_output"
             raise LLMError("CLI 命令没有输出")
         return text
 
@@ -463,13 +577,22 @@ def test_llm(raw: Any, *, prompt: str = "这是一次连通性测试，请只回
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
                 "error": f"{type(exc).__name__}: {exc}"[:400]}
     display = {"mode": config.get("mode") or ""}
+    meta = getattr(client, "last_meta", None) or {}
     if config["mode"] == "http":
-        display["model"] = config["http"]["model"]
+        display["model"] = (meta.get("model") if isinstance(meta, dict) else "")
+        if not display["model"]:
+            display["model"] = config["http"]["model"]
+        if isinstance(meta, dict) and meta:
+            display["fallback_used"] = bool(meta.get("fallback_used"))
+            display["tokens"] = meta.get("tokens")
         display["base_url"] = config["http"]["base_url"]
     else:
         display["command"] = " ".join(
             Path(token).name if " " not in token else token
             for token in config["cli"]["command"][:4])
+        if isinstance(meta, dict) and meta:
+            display["model"] = str(meta.get("model") or "")
+            display["fallback_used"] = bool(meta.get("fallback_used"))
     return {
         "ok": True,
         "mode": config.get("mode") or "",

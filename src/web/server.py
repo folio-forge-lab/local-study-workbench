@@ -1408,7 +1408,10 @@ class WebHandler(BaseHTTPRequestHandler):
                     session=self._chat_session(payload.get("client_id")),
                     attachment_ids=raw_ids if isinstance(raw_ids, list)
                     else [],
-                    mail_hook=self.server.mail_hook))
+                    mail_hook=self.server.mail_hook,
+                    ui_context=payload.get("ui_context")
+                    if isinstance(payload.get("ui_context"), dict) else None,
+                    debug_trace=bool(payload.get("debug_trace"))))
             elif path == "/api/v1/onboarding/demo/load":
                 self._json(load_demo(workspace, kind=payload.get("kind")))
             elif path == "/api/v1/onboarding/demo/clear":

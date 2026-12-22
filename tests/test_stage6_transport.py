@@ -142,7 +142,7 @@ class Stage6TransportTests(unittest.TestCase):
         status, headers, body = self._get("/sw.js")
         self.assertEqual(status, 200)
         sw = body.decode("utf-8")
-        self.assertIn("folioforge-shell-v15", sw)
+        self.assertIn("folioforge-shell-v16", sw)
         self.assertIn('caches.match("/")', sw)
         self.assertIn('request.mode === "navigate"', sw)
         self.assertIn("event.waitUntil(network", sw)

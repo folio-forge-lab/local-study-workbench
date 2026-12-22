@@ -54,7 +54,7 @@ FolioForge 面向日常生活、项目和个人学习，不绑定学校、教学
 | --- | --- |
 | 概览 | 顶部 KPI 胶囊条 + 响应式双栏驾驶舱：左侧「今日课表 → 近期紧急 DDL」，右侧「复习冲刺 → 近期考试 → 后台健康简报」；启用的插件会把自己的卡片放到这里 |
 | 空间与资料 | 新建生活 / 项目 / 工作 / 学习空间，按类型和年份收资料，内嵌预览 PDF / Markdown |
-| 事务与监控 | `📋 列表视图`：左待办主区（状态 / 课程筛选）+ 右吸顶监控侧栏（同步摘要、最新事件、折叠的课表与简报）；`📅 日历视图`：由 calendar_sync 插件挂载周 / 月可视化日历，教学周翻页、课程分色、DDL 与考试分层；另含智能解析、周期课表与 `.ics` 导出 |
+| 事务与监控 | `📋 列表视图`：左待办主区（状态筛选 `未完成/已完成/全部` + 课程 + 类型筛选 `全部类型 / 仅任务 (task) / 仅日程·考试 (event) / 纯考试`，行内显示地点 `location` 与 `时间待定/结束待定` 精度提示，卡片与编辑表单可改 `location`）+ 右吸顶监控侧栏（同步摘要、最新事件、折叠的课表与简报）；`📅 日历视图`：由 calendar_sync 插件挂载周 / 月可视化日历，教学周翻页、课程分色、DDL 与考试分层，并与列表共享课程/类型筛选；另含智能解析、周期课表与 `.ics` 导出 |
 
 顶栏提供**学期切换器**与教学周徽标：冲刺、DDL、热力图、模拟考默认只展示当前
 活跃学期；切到历史学期自动进入只读查阅，`搜索` 按钮支持跨学期全局检索。
@@ -285,7 +285,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 快捷子视图 | 顶部快捷胶囊可进入两种通用子视图（带 `< 返回资讯` 面包屑与更新时间）：`slot_grid` 场所时段网格（区域下拉、7 日日期栏、1–N 时段网格、当前时段蓝色高亮、单一可配置筛选框，文案与 `now/rest` 语义由数据侧下发）与 `occupancy_list` 场所实时负载（日期栏、筛选面板、状态卡片与人数 / 容量进度条）；支持可选本地 webhook 按需刷新（60 秒冷却） | `GET/POST /api/info_feed/widgets/<widget_id>`、`POST /api/info_feed/widgets/<widget_id>/refresh` |
 | 投递记录 | 顶部快捷栏内置「投递记录」只读面板：展示外部 Bot 推送的 `总记录 / 待发 / 已发 / 丢弃` 状态胶囊与最近投递卡片（来源、时间、标题、详情），`dropped` 高亮并显示原因，便于排障 | `GET/POST /api/info_feed/delivery-queue` |
 | 一键加待办 | 经 `host_api.add_ddl` 写入工作台待办（标题、起止/截止、`kind`、`time_precision`、完整摘要、原文链接、课程），并广播 `ddl.added` 联动日历订阅；写入后按钮变为「已转 DDL」并持久化去重；若工作台已有同课程 / 标题 / 截止的待办则直接关联不重复创建 | `POST /api/info_feed/add-ddl` |
-| 待办时间段与关联资料 | 待办卡片同时有 `start_at`/`due` 时显示 `MM-DD HH:MM–HH:MM`（跨日 `MM-DD HH:MM–MM-DD HH:MM`）；详情透传 `kind` 与 `time_precision` 中文标签（`exact` / `date_only` / `period` / `fallback`）；「关联资料」按总复习 / CheatSheet / 真题 / 习题 / 复习 / 最新讲义优先级选取并限制条数，考试 / 命题范围类最多 4 份并默认折叠，不再按最早日期平铺全部讲义 | `GET /api/affairs`、事务与监控 |
+| 待办时间段与关联资料 | 待办卡片同时有 `start_at`/`due` 时显示 `MM-DD HH:MM–HH:MM`（跨日 `MM-DD HH:MM–MM-DD HH:MM`）；详情透传 `kind`、`time_precision` 中文标签（`exact` / `date_only` / `period` / `fallback`）与独立可选 `location`（地点/考场；兼容回退 `place`），非 `exact` 时在列表时间旁标注 `时间待定` / `结束待定`；列表卡片、展开元数据网格与「编辑」表单均展示并支持修改 `location`；「关联资料」按总复习 / CheatSheet / 真题 / 习题 / 复习 / 最新讲义优先级选取并限制条数，考试 / 命题范围类最多 4 份并默认折叠，不再按最早日期平铺全部讲义 | `GET /api/affairs`、事务与监控 |
 | 本地同步 | 外部脚本可整体更新目录（分组 / 信源 / quick_links）或推送条目（按 id 合并或替换）；目录同步保留已启用的 `notify` 通知分组并为新增默认信源自动订阅；`quick_links` 新增 `widget` 类型（`widget_id` 指向快捷视图） | `POST /api/info_feed/catalog`、`POST /api/info_feed/sync` |
 | 微信 / 网关 | `/feed <标题> \| <链接>` 把单篇转发写入第一条 `local_push` 信源，重复条目按 id 去重 | `POST /api/bot/command` |
 | 独立存储 | `<工作区>/state/feed_catalog.json`、`feed_items.json`、`feed_subscriptions.json`、`feed_added.json`、`feed_read.json`、`academic_calendar.json`、`delivery_queue.json`、`feed_widgets/`；停用不删数据 | `state/` |
@@ -310,7 +310,7 @@ python -m src.gateway --data-dir ./my-workbench --serve --port 8766
 | 固定域名隧道优先 | 检测到 `WORKBENCH_TUNNEL_NAMED`（或本地 state 配置）为有效 HTTPS 地址时，`/api/bridge/ping` 返回 `quick_tunnel_suppressed: true` 并注入 `tunnel_named` 端点；`/api/device-bridge/tunnel/start` 默认跳过 trycloudflare 临时隧道自动拉起（若已有运行中的临时隧道会停掉），避免触发 429 限流并节省后台进程；仅未配置有效 HTTPS 固定域名时才允许手动拉起 quick tunnel | `plugins/device_bridge/plugin.py` |
 | 链路熔断与离线 Outbox | 429 冷却 120 秒，连续超时按 `min(60s, 5s × 失败次数)` 退避并自动切换次优链路；非幂等写操作自动携带 `Idempotency-Key`（服务端 10 分钟幂等重放缓存防重）；全部链路不可达时快捷记录/标记已读等写操作进入 IndexedDB Outbox，提示「已离线暂存」，恢复后按序回放；切回前台或联网瞬间重置熔断并拉取增量数据 | `src/web/bridge_router.js`、`src/web/page.py` |
 | 前台唤醒瞬时同步 | 全局生命周期监听 `document` 的 `visibilitychange`（`visible`）与 `window` 的 `online`，采用 4 秒前缘防抖（首次立即触发，突发切屏 / 切网合并为一次尾随同步）；立即并行触发轻量健康探针 `GET /api/health`、`GET /api/info_feed?summary=1` 未读角标 / 最新未读拉取、`GET /api/daemons/heartbeats` 守护心跳刷新、`GET /api/study/weakness_summary` 考前速查卡片刷新，以及 `BridgeRouter` 熔断复位、Outbox 回放与 SSE 重连 | `src/web/bridge_router.js`（`createForegroundSync`）、`src/web/page.py` |
-| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（`/api/today` 今日概览 / 课表 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）在页面脚本顶层同步水合 0ms 渲染；`@media (max-width:768px)` 纯 CSS 首帧隐藏桌面顶栏模块导航并显示底部导航；`Promise.allSettled` 完全并行刷新健康 / 资讯 / 心跳 / 薄弱点 / 今日聚合接口；Service Worker 导航 Cache-First + 后台静默更新（`folioforge-shell-v15`）；后端文本响应 >1KB 自动 Gzip；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py`、`src/web/server.py`、`registry/bundles/device_bridge/plugin.py` |
+| 移动端首屏极速加载 | 公网 HTTPS 域名（如 `*.ts.net`）加载时将 `window.location.origin` 锁定为唯一首选链路并立即激活，跳过局域网与 `100.64.0.0/10` 前置探测；仅当前 origin 网络级失败时才并行竞速备用链路（单链路 1200ms）；HTTP 401/403/429 与网络故障隔离，不计入熔断；首页 localStorage 快照（`/api/today` 今日概览 / 课表 / 紧急 DDL / 资讯未读 / 守护心跳 / 考前速查）在页面脚本顶层同步水合 0ms 渲染；`@media (max-width:768px)` 纯 CSS 首帧隐藏桌面顶栏模块导航并显示底部导航；`Promise.allSettled` 完全并行刷新健康 / 资讯 / 心跳 / 薄弱点 / 今日聚合接口；Service Worker 导航 Cache-First + 后台静默更新（`folioforge-shell-v16`）；后端文本响应 >1KB 自动 Gzip；薄弱点空态只显示一次 | `src/web/bridge_router.js`、`src/web/page.py`、`src/web/server.py`、`registry/bundles/device_bridge/plugin.py` |
 | 离线自诊断 | Service Worker 拦截离线导航并展示可视化诊断卡片：区分「局域网/Tailscale 未通（检查手机代理是否将 100.64.0.0/10 设为直连）」「公网隧道触发 429 限流」「PC 服务未启动/已休眠」，并显示每条链路探测结果与待回放队列条数 | `/sw.js`（缓存 `/offline-diag`） |
 | 临时公网隧道 | 仅在未配置有效 HTTPS 固定域名隧道时手动开启 Cloudflare Quick Tunnel（`cloudflared tunnel --url http://127.0.0.1:8765 --protocol http2 --edge-ip-version 4`）；启动前用 `--version` 校验缓存二进制，失效时自动删除重下；下载与子进程自动读取 `HTTPS_PROXY`/`HTTP_PROXY` 或 Windows 当前用户系统代理；解析 `https://*.trycloudflare.com` 并生成带 Token 的二维码；失败时透传最后 5 行 stderr 日志；30 分钟无设备心跳自动关闭，Web 进程退出回收子进程；配置了 `WORKBENCH_TUNNEL_NAMED`（有效 HTTPS）时自动跳过拉起 | `POST /api/device-bridge/tunnel/start|stop`、`GET /api/device-bridge/tunnel/status`（仅本机） |
 | 访问预检 | 检测 8765 是否已绑定局域网、当前活动网络的 Windows 网络类别（Private/Public）与防火墙是否放行当前子网和 Tailscale 到 8765/8766；黄色横幅提供「一键放行」 | `GET /api/device-bridge/preflight`、`POST /api/device-bridge/fix-firewall`（仅本机） |
@@ -644,11 +644,31 @@ curl -s http://localhost:8766/api/bot/command \
     返回 `mail_unavailable`；
 - LLM 双模式与向后兼容：`llm.mode=http` 走标准 OpenAI 兼容
   `POST {base_url}/chat/completions`（云端 API 或本地 Ollama 均可），
+  `http.primary_model` + `http.fallback_models`（或顶层同名键）支持通用模型分层回退，
+  实际命中模型 / `fallback_used` / token 用量写入 `state/assistant_tool_trace.jsonl`；
   `complete_messages(..., attachments=...)` 将图片附件转为 `image_url` data URL；
   `llm.mode=cli` 把完整提示词经 stdin 交给任意命令，或在命令模板里写
   `{prompt}` 占位符，命令后追加 `--attachment <path>` 传递图片/文件；源码不写死
-  任何具体 CLI 工具名。旧版
-  `{enabled, command, timeout}` 会自动迁移到 `cli` 模式，缺失字段回填默认值；
+  任何具体 CLI 工具名（`llm_cli_bridge.py` 通过 stderr `__LLM_META__` 回报 qodercn/codex 归属）。
+  旧版 `{enabled, command, timeout}` 会自动迁移到 `cli` 模式，缺失字段回填默认值；
+- 助手升级（2026-12-21）：`/api/chat` 接收前端 `ui_context`（tab/view/filters/
+  `selected_ddl_id`/`visible_ddl_ids`）并可带 `debug_trace` 返回当轮脱敏 trace；
+  会话 `state/agent_sessions.json` 持久化最近 12 轮消息、`tool_log` 与
+  `active_entities(last_ddl_id/last_course/last_action_id)`（按会话隔离）；
+  `state/assistant_memory.md`（模板 `assistant_memory.example.md`）只读注入，
+  `memory_note_add` 为 L1 自动追加、`撤回/undo` 快路径回滚；新增只读工具
+  `ddl_get(id)`、`resolve_exam_room(ddl_id)`、`ddl_list` 支持显式 `id` 且课程名按
+  NFKC/去空白/括号归一化匹配、默认不返回 `dropped`；自然语言进入有界工具循环
+  （`llm.max_tool_steps` 默认 6、`tool_loop_timeout_sec` 默认 75 秒）；写分级：
+  单条已精确命中的 `title/location/note`（地点需 `resolve_exam_room` high 置信度或
+  用户原话）及 `memory_note_add` 为 L1 自动执行并登记 `state/assistant_l1_undo.json`
+  （`撤回/undo` 回滚、写入前快照、回执含完整字段 diff）；删除 / `status=dropped` /
+  批量 / 改起止时间或课程 / 低置信度地点 / 通知邮件等仍走 60 秒确认并带 diff；
+  开关 `llm.allow_light_write_without_confirm`（默认 true）；`exam_list` 与 `ddl_get`
+  统一返回 `id/course/kind/status/title/start_at/end_at/time_precision/location/
+  notes/source_excerpt`；`ui_context` 缺省 #id 时优先用 `selected_ddl_id` /
+  `active_entities.last_ddl_id`，多候选先澄清；未拿到写工具成功/待确认回执前
+  禁止声称已修改/已删除/已精简；脱敏结构化轨迹落盘 `state/assistant_tool_trace.jsonl`；
 - 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
   可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
   读取 / 保存配置（回显时 API Key 打码）；

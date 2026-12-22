@@ -1382,12 +1382,14 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
                 "start_at": start_at, "time_precision": time_precision,
                 "title": item["title"]}
     api = host_api or host_api_for(workspace.root)
+    location = str(item.get("location") or "").strip()
     if api is not None and hasattr(api, "add_ddl"):
         row = api.add_ddl(title=item["title"], due=due, note=note,
                           link=link, course=item.get("course") or "",
                           semester=workspace.semester_id,
                           source_label="info_feed", start_at=start_at,
-                          kind=kind, time_precision=time_precision)
+                          kind=kind, time_precision=time_precision,
+                          location=location)
     else:
         from src.planner.ddl import add_ddl
         row = add_ddl(Path(workspace.root) / "ddls.json",
@@ -1395,7 +1397,8 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
                       title=item["title"], due=due, note=note, link=link,
                       semester=workspace.semester_id,
                       source_label="info_feed", start_at=start_at,
-                      kind=kind, time_precision=time_precision)
+                      kind=kind, time_precision=time_precision,
+                      location=location)
     ddl_id = int(row.get("id") or 0)
     entry = {"ddl_id": ddl_id, "added_at": _stamp(now)}
     if auto:

@@ -824,8 +824,7 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
     }
 
     def norm(text: Any) -> str:
-        return re.sub(r"[\s（）()【】\[\]_\-·.]+", "",
-                      str(text or "")).casefold()
+        return exam_catalog.normalize_course_key(text)
 
     alias: dict[str, str] = {}
     for binding in workspace.courses:
@@ -841,6 +840,7 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
         row["attachments"] = selected
         row["attachments_total"] = total
         row["attachments_collapsed"] = total > len(selected)
+        row["is_exam"] = bool(exam_catalog.is_exam_ddl(row))
         return row
 
     for key in buckets:
@@ -1259,6 +1259,8 @@ def run_action(workspace: Workspace, action: str,
             str(args.get("status") or ""),
             str(args.get("source_id") or ""))
     if action == "ddl.add":
+        note = (str(args.get("note")) if args.get("note") is not None
+                else str(args.get("notes") or ""))
         item = add_ddl(
             workspace.root / "ddls.json",
             course=str(args.get("course") or ""),
@@ -1267,7 +1269,8 @@ def run_action(workspace: Workspace, action: str,
             start_at=str(args.get("start_at") or ""),
             kind=str(args.get("kind") or ""),
             place=str(args.get("place") or ""),
-            note=str(args.get("note") or ""),
+            location=str(args.get("location") or ""),
+            note=note,
             repeat=str(args.get("repeat") or ""),
             priority=str(args.get("priority") or ""),
             semester=str(args.get("semester")
@@ -1275,12 +1278,35 @@ def run_action(workspace: Workspace, action: str,
             source_label=str(args.get("source_label") or "web"))
         notify("ddl.added", item)
         return {"ok": True, "item": item}
+    if action == "ddl.get":
+        raw_id = args.get("id") if args.get("id") not in (None, "") \
+            else args.get("ddl_id")
+        try:
+            target = int(str(raw_id).strip().lstrip("#＃"))
+        except (TypeError, ValueError):
+            raise WebError("ddl.get 需要整数 id。") from None
+        from ..planner.ddl import load_items
+        rows = [item.to_dict() for item in load_items(
+            workspace.root / "ddls.json")]
+        item = next((row for row in rows
+                     if int(row.get("id") or 0) == target), None)
+        if item is None:
+            raise WebError(f"未找到 DDL #{target}。")
+        view = dict(item)
+        view["end_at"] = str(item.get("due") or "")
+        view["notes"] = str(item.get("note") or "")
+        view["location"] = (str(item.get("location") or "").strip()
+                            or str(item.get("place") or "").strip())
+        return {"ok": True, "item": view, **view}
     if action == "ddl.update":
         fields = {key: args[key] for key in (
             "course", "title", "due", "start_at", "status", "kind", "place",
-            "link", "note", "source_label", "time_precision", "repeat",
-            "priority")
+            "location", "link", "note", "source_label", "time_precision",
+            "repeat", "priority")
             if key in args and args[key] is not None}
+        if "note" not in fields and "notes" in args \
+                and args["notes"] is not None:
+            fields["note"] = args["notes"]
         if not fields:
             raise WebError("没有可更新的字段。")
         item = update_ddl(workspace.root / "ddls.json", args.get("id"),
@@ -2191,6 +2217,14 @@ def assistant_tools(workspace: Workspace, registry=None) -> list[dict[str, Any]]
         {"id": "exam_list", "label": "考试清单", "usage": "助手只读工具",
          "summary": "合并课程元数据、冲刺摘要与 DDL 考试事件，标出是否已在待办",
          "kind": "read", "plugin_id": ""},
+        {"id": "ddl_get", "label": "按 #id 精确直查",
+         "usage": "助手只读工具 ddl_get(id)",
+         "summary": "按 #id 精确查询单条 DDL（绕过 kind/status/分页过滤，返回 location/time_precision/正文摘要）",
+         "kind": "read", "plugin_id": ""},
+        {"id": "resolve_exam_room", "label": "按学号解析考场",
+         "usage": "助手只读工具 resolve_exam_room(ddl_id)",
+         "summary": "读取本地私有学号与公告正文，按阈值/区间/其余规则确定性解析考场（不猜、不回显学号）",
+         "kind": "read", "plugin_id": ""},
     ]
     enabled: set[str] = set()
     if registry is not None:
@@ -2343,7 +2377,9 @@ def _post_json(url: str, payload: dict[str, Any], *, token: str = "",
 def chat(workspace: Workspace, message: str,
          session: str = "web",
          attachment_ids: list[Any] | None = None,
-         mail_hook: Any = None) -> dict[str, Any]:
+         mail_hook: Any = None,
+         ui_context: dict[str, Any] | None = None,
+         debug_trace: bool = False) -> dict[str, Any]:
     """网页助手：仅显式配置网关地址时转发，其余始终使用本工作区本地路由。"""
     text = str(message or "").strip()
     if not text:
@@ -2351,13 +2387,18 @@ def chat(workspace: Workspace, message: str,
     session = session or "web"
     ids = ([str(item).strip() for item in attachment_ids if str(item).strip()]
            if isinstance(attachment_ids, (list, tuple)) else [])
+    ui_context = ui_context if isinstance(ui_context, dict) else None
     response: dict[str, Any] | None = None
     gateway_base = _gateway_base(workspace.root)
     if gateway_base:
         try:
-            remote_payload = {"text": text, "session": session}
+            remote_payload: dict[str, Any] = {"text": text, "session": session}
             if ids:
                 remote_payload["attachment_ids"] = ids
+            if ui_context:
+                remote_payload["ui_context"] = ui_context
+            if debug_trace:
+                remote_payload["debug_trace"] = True
             remote = _post_json(
                 gateway_base + "/api/bot/command",
                 remote_payload,
@@ -2372,6 +2413,10 @@ def chat(workspace: Workspace, message: str,
         local_payload: dict[str, Any] = {"text": text, "session": session}
         if ids:
             local_payload["attachment_ids"] = ids
+        if ui_context:
+            local_payload["ui_context"] = ui_context
+        if debug_trace:
+            local_payload["debug_trace"] = True
         response = CommandRouter(workspace, mail_hook=mail_hook).handle(
             local_payload)
     reply = str(response.get("message") or "（无回复）")
@@ -2385,6 +2430,7 @@ def chat(workspace: Workspace, message: str,
             "mail_draft": mail_draft,
             "attachment_ids": ids,
             "session": response.get("session") or session,
+            "trace": response.get("trace"),
             "history": load_chat(workspace.root, session)[-20:]}
 
 

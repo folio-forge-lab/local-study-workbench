@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shlex
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -50,6 +51,8 @@ from ..plugins import PluginRegistry
 from ..plugins.health import collect_health
 from . import assistant as assistant_ops
 from . import assistant_state
+from . import exam_room
+from . import tool_trace
 from .agent import AgentEngine, sanitize_session_id
 
 CONFIRM_WORDS = {"确认", "确定", "confirm", "yes", "y", "是", "好", "ok",
@@ -58,14 +61,25 @@ MAIL_CONFIRM_WORDS = CONFIRM_WORDS | {"发送"}
 STRICT_CONFIRM_WORDS = {"确认", "确定", "confirm"}
 CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了", "不用了"}
 STRICT_CANCEL_WORDS = {"取消", "放弃", "cancel"}
+UNDO_WORDS = {"撤回", "undone", "undo", "撤销", "回滚"}
 WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify", "plugin_command",
                  "timetable_add", "timetable_update", "timetable_delete",
                  "course_archive", "course_restore", "memory_add",
-                 "memory_delete", "undo_last"}
+                 "memory_delete", "memory_note_add", "undo_last"}
+LIGHT_WRITE_FIELDS = {"title", "location", "note", "notes"}
+DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived"}
+_EXACT_ID_QUERY_RE = re.compile(
+    r"^\s*(?:查(?:一下|看|询)?|看(?:一下|看)?|查看|查询)?\s*[#＃]\s*(\d+)\s*"
+    r"(?:这条|那条|的详情|详情)?\s*$")
+_STUDENT_ROOM_FAST_RE = re.compile(
+    r"^\s*(?:请)?按学号\s*(?:填写|填|查询|查|核对|解析|更新|改)(?:一下)?\s*"
+    r"(?:[#＃]\s*(\d+)\s*(?:这?条|那?条)?\s*(?:的)?\s*(?:考场|地点)"
+    r"|(?:考场|地点)\s*[#＃]\s*(\d+))\s*[。.!！?？]?\s*$")
 TIMETABLE_ACTIONS = {"timetable_add", "timetable_update", "timetable_delete"}
 READ_ACTIONS = {"status", "today", "timetable", "brick_search",
-                "brick_detail", "ddl_list", "exam_list", "memory_list",
+                "brick_detail", "ddl_list", "ddl_get", "exam_list",
+                "resolve_exam_room", "memory_list",
                 "mock_paper", "mock_hint", "help"}
 ALL_ACTIONS = WRITE_ACTIONS | READ_ACTIONS
 STUDY_ACTIONS = {"brick_search", "brick_detail", "brick_mark",
@@ -245,6 +259,29 @@ class CommandRouter:
             return self._with_session(self._slash(raw, request_id, session_id),
                                       session_id)
 
+        ui_context = payload.get("ui_context")
+        if not isinstance(ui_context, dict):
+            ui_context = {}
+        debug_trace = bool(payload.get("debug_trace"))
+
+        # 确定性快路径：裸撤回 / 纯 #id 查询不经过模型。
+        if word in UNDO_WORDS and self._load_pending(session_id) is None:
+            return self._with_session(
+                self._undo_light_or_last(request_id, raw),
+                session_id)
+        exact = _EXACT_ID_QUERY_RE.match(raw)
+        if exact:
+            return self._with_session(
+                self._exact_id_query(int(exact.group(1)), request_id, raw),
+                session_id)
+        room_fast = _STUDENT_ROOM_FAST_RE.match(raw)
+        if room_fast:
+            room_id = int(room_fast.group(1) or room_fast.group(2))
+            return self._with_session(
+                self._student_room_fast_path(room_id, request_id, raw,
+                                             session_id),
+                session_id)
+
         if self.llm is None or self.agent is None:
             return self._with_session(self._response(
                 True, raw,
@@ -257,7 +294,8 @@ class CommandRouter:
 
         response = self.agent.respond(
             raw, session_id=session_id, request_id=request_id,
-            attachments=attachments, mail_draft=active_draft)
+            attachments=attachments, mail_draft=active_draft,
+            ui_context=ui_context, debug_trace=debug_trace)
         if mail_updated is not None and not response.get("mail_draft"):
             response["mail_draft"] = mail_updated
             result = response.get("result")
@@ -315,6 +353,8 @@ class CommandRouter:
                 return self._response(True, text, self.help_text(),
                                       {"help": True},
                                       request_id=request_id)
+            if name in ("undo", "撤回", "撤销"):
+                return self._undo_light_or_last(request_id, text)
             if name == "status":
                 return self._pack("status", self._execute("status", {}),
                                   text, request_id)
@@ -539,6 +579,12 @@ class CommandRouter:
                 return self._brick_search(args)
             if action == "brick_detail":
                 return self._brick_detail(args)
+            if action == "ddl_get":
+                return self._ddl_get(args)
+            if action == "resolve_exam_room":
+                return self._resolve_exam_room(args)
+            if action == "memory_note_add":
+                return self._memory_note_add(args)
             if action == "brick_mark":
                 return self._brick_mark(args)
             if action == "mock_paper":
@@ -959,8 +1005,370 @@ class CommandRouter:
         return True, f"提示 {level}/3：{hint}", {
             "course": binding.course_slug, **result}, None
 
+    @staticmethod
+    def _ddl_view(item: dict[str, Any]) -> dict[str, Any]:
+        out = dict(item or {})
+        due = str(out.get("due") or "").strip()
+        notes = str(out.get("note") or "")
+        location = (str(out.get("location") or "").strip()
+                    or str(out.get("place") or "").strip())
+        excerpt = (notes or str(out.get("summary") or "")).strip()
+        if len(excerpt) > 600:
+            excerpt = excerpt[:600] + "…"
+        out["due"] = due
+        out["end_at"] = due
+        out["notes"] = notes
+        out["note"] = notes
+        out["location"] = location
+        out["source_excerpt"] = excerpt
+        return out
+
+    def _ddl_snapshot(self, ddl_id: Any) -> dict[str, Any] | None:
+        try:
+            target = int(str(ddl_id).strip().lstrip("#＃"))
+        except (TypeError, ValueError):
+            return None
+        try:
+            rows = list_ddls(self.workspace.root / "ddls.json", bucket="all",
+                             now=self.now_provider())
+        except Exception:  # noqa: BLE001 - 读失败按未命中处理
+            return None
+        return next((row for row in rows
+                     if int(row.get("id") or 0) == target), None)
+
+    @staticmethod
+    def _ddl_diff_lines(before: dict[str, Any] | None,
+                        fields: dict[str, Any],
+                        after: dict[str, Any] | None = None
+                        ) -> list[str]:
+        if not isinstance(before, dict):
+            return []
+        after = after if isinstance(after, dict) else {}
+
+        def fmt(value: Any) -> str:
+            text = str(value if value is not None else "").strip()
+            return text if text else "(空)"
+
+        lines: list[str] = []
+        ordered = (("title", "标题"), ("location", "地点"), ("place", "地点"),
+                   ("start_at", "开始时间"), ("due", "结束时间"),
+                   ("status", "状态"), ("course", "课程归属"), ("kind", "类型"),
+                   ("time_precision", "时间精度"), ("note", "备注"))
+        handled_loc = False
+        for field, label in ordered:
+            if field == "place" and ("location" in fields or handled_loc):
+                continue
+            if field == "place" and "place" not in fields:
+                continue
+            if field not in fields:
+                continue
+            new_raw = fields.get(field)
+            if new_raw is None:
+                continue
+            if field in ("location", "place"):
+                if handled_loc:
+                    continue
+                handled_loc = True
+                old_raw = (before.get("location")
+                           or before.get("place") or "")
+            else:
+                old_raw = before.get(field)
+            if field == "note":
+                old_raw = before.get("note") or ""
+            if str(old_raw or "").strip() == str(new_raw or "").strip():
+                continue
+            lines.append("%s：%s → %s" % (label, fmt(old_raw), fmt(new_raw)))
+        if "status" not in fields and after:
+            old_status = str(before.get("status") or "").strip()
+            new_status = str(after.get("status") or "").strip()
+            if old_status and new_status and old_status != new_status:
+                lines.append("状态：%s → %s" % (fmt(old_status), fmt(new_status)))
+        return lines
+
+    @staticmethod
+    def _format_ddl_detail(item: dict[str, Any]) -> str:
+        lines = ["DDL #%s" % item.get("id", "")]
+        if item.get("title"):
+            lines.append("标题：%s" % item.get("title"))
+        if item.get("course"):
+            lines.append("课程：%s" % item.get("course"))
+        if item.get("kind"):
+            lines.append("类型：%s" % item.get("kind"))
+        if item.get("status"):
+            lines.append("状态：%s" % item.get("status"))
+        window = CommandRouter._ddl_window_phrase(item)
+        if window:
+            lines.append(window)
+        if item.get("time_precision"):
+            lines.append("时间精度：%s" % item.get("time_precision"))
+        if item.get("location"):
+            lines.append("地点：%s" % item.get("location"))
+        excerpt = str(item.get("source_excerpt") or "").strip()
+        if excerpt:
+            lines.append("正文摘要：%s" % excerpt.replace("\n", " ")[:300])
+        return "；".join(lines)
+
+    def _ddl_get(self, args: dict[str, Any]
+                 ) -> tuple[bool, str, dict[str, Any], dict[str, str] | None]:
+        raw_id = args.get("id")
+        if raw_id in (None, ""):
+            raw_id = args.get("ddl_id")
+        if raw_id in (None, ""):
+            return False, "请提供要查询的 DDL 编号（id）。", {
+                "code": "bad_argv"}, {
+                "code": "bad_argv", "message": "missing id"}
+        text = str(raw_id).strip().lstrip("#＃").strip()
+        try:
+            target = int(text)
+        except (TypeError, ValueError):
+            return False, "DDL 编号必须是整数：%r" % (raw_id,), {
+                "code": "bad_argv"}, {
+                "code": "bad_argv", "message": "bad id"}
+        rows = list_ddls(self.workspace.root / "ddls.json", bucket="all",
+                         now=self.now_provider())
+        raw = next((row for row in rows
+                    if int(row.get("id") or 0) == target), None)
+        if raw is None:
+            message = "未找到 DDL #%d。" % target
+            error = {"code": "not_found", "message": message}
+            return False, message, {
+                "code": "not_found", "id": target, "matched_ids": []}, error
+        view = self._ddl_view(raw)
+        result = dict(view)
+        result.update({"item": view, "matched_ids": [target], "count": 1})
+        return True, self._format_ddl_detail(view), result, None
+
+    def _exact_id_query(self, ddl_id: int, request_id: str,
+                        raw: str) -> dict[str, Any]:
+        started = time.monotonic()
+        ok, message, result, error = self._execute("ddl_get", {"id": ddl_id})
+        payload = dict(result or {})
+        payload.update({"mode": "fast_path", "tool": "ddl_get",
+                        "tool_ok": bool(ok), "tools": ["ddl_get"]})
+        tool_trace.append_trace(self.workspace.root, {
+            "entry": "web", "user_query_preview": raw,
+            "route": "fast_path", "model": "none",
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "tool_name": "ddl_get", "sanitized_args": {"id": ddl_id},
+            "result_count": 1 if ok else 0,
+            "matched_ids": payload.get("matched_ids") or [],
+            "status": "ok" if ok else "error",
+            "error": "" if ok else message,
+            "write_tier": "read_only"})
+        response = self._response(ok, raw, message, payload, error,
+                                  request_id=request_id)
+        response["intent"] = "ddl_get"
+        return response
+
+    def _student_room_fast_path(self, ddl_id: int, request_id: str,
+                                raw: str, session_id: str = "default"
+                                ) -> dict[str, Any]:
+        """确定性快路径：按学号填/查 #id 的考场（ddl_get → resolve_exam_room）。
+
+        high 置信度且与当前 location 相同 → 幂等回执不写盘；不同/为空 → 按 L1/L2
+        开关更新；未配置学号或规则歧义 → 如实返回解析状态，不猜。
+        """
+        turn_id = tool_trace.new_turn_id()
+        started = time.monotonic()
+
+        def trace(tool: str, args: dict[str, Any], *, result_count: int = 0,
+                  status: str = "ok", error: str = "",
+                  write_tier: str = "read_only", undo_id: str = "",
+                  matched_ids: list[int] | None = None) -> None:
+            tool_trace.append_trace(self.workspace.root, {
+                "turn_id": turn_id, "entry": "web",
+                "user_query_preview": raw, "route": "fast_path",
+                "model": "none", "fallback_used": False,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "tool_name": tool, "sanitized_args": args,
+                "result_count": result_count,
+                "matched_ids": matched_ids if matched_ids is not None else [],
+                "status": status, "error": error,
+                "write_tier": write_tier, "undo_id": undo_id,
+                "step_parse_error": "", "raw_mode": "fast_path"})
+
+        ok_get, msg_get, res_get, err_get = self._execute(
+            "ddl_get", {"id": ddl_id})
+        view = (res_get or {}).get("item") if isinstance(res_get, dict) else {}
+        view = view if isinstance(view, dict) else {}
+        trace("ddl_get", {"id": ddl_id}, result_count=1 if ok_get else 0,
+              status="ok" if ok_get else "error",
+              error="" if ok_get else msg_get,
+              matched_ids=[ddl_id] if ok_get else [])
+        if not ok_get:
+            payload = dict(res_get or {})
+            payload.update({"mode": "fast_path", "tool": "ddl_get",
+                            "tool_ok": False, "tools": ["ddl_get"],
+                            "matched_ids": []})
+            response = self._response(False, raw, msg_get, payload, err_get,
+                                      request_id=request_id)
+            response["intent"] = "ddl_get"
+            return response
+        current_location = str(view.get("location") or "").strip()
+
+        ok_room, msg_room, res_room, err_room = self._execute(
+            "resolve_exam_room", {"ddl_id": ddl_id})
+        res_room = res_room if isinstance(res_room, dict) else {}
+        trace("resolve_exam_room", {"ddl_id": ddl_id},
+              result_count=1 if ok_room else 0,
+              status="ok" if ok_room else "error",
+              error="" if ok_room else msg_room, matched_ids=[ddl_id])
+        if not ok_room:
+            reply = "未修改 DDL #%d 地点：%s" % (
+                ddl_id, msg_room or "按学号解析考场失败。")
+            payload = dict(res_room)
+            payload.update({
+                "mode": "fast_path", "tool": "resolve_exam_room",
+                "tool_ok": False, "tools": ["ddl_get", "resolve_exam_room"],
+                "matched_ids": [ddl_id], "noop": True,
+                "resolve_status": str(res_room.get("status") or ""),
+                "location": ""})
+            response = self._response(
+                True, raw, reply, payload, err_room,
+                request_id=request_id)
+            response["intent"] = "resolve_exam_room"
+            return response
+        resolved = str(res_room.get("location") or "").strip()
+        confidence = str(res_room.get("confidence") or "")
+        if confidence != "high" or not resolved:
+            reply = "未修改 DDL #%d 地点：按学号规则未能以高置信度确定考场。" % ddl_id
+            payload = dict(res_room)
+            payload.update({
+                "mode": "fast_path", "tool": "resolve_exam_room",
+                "tool_ok": False, "tools": ["ddl_get", "resolve_exam_room"],
+                "matched_ids": [ddl_id], "noop": True,
+                "resolve_status": str(res_room.get("status") or "")})
+            response = self._response(True, raw, reply, payload, None,
+                                      request_id=request_id)
+            response["intent"] = "resolve_exam_room"
+            return response
+        if resolved == current_location:
+            reply = ("DDL #%d 地点已为 %s（已按学号规则核对），无需修改"
+                     % (ddl_id, resolved))
+            payload = {
+                "mode": "fast_path", "tool": "resolve_exam_room",
+                "tool_ok": True,
+                "tools": ["ddl_get", "resolve_exam_room"],
+                "matched_ids": [ddl_id], "noop": True,
+                "no_change": True, "ddl_id": ddl_id,
+                "location": resolved, "confidence": confidence,
+                "matched_rule": str(res_room.get("matched_rule") or "")}
+            response = self._response(True, raw, reply, payload, None,
+                                      request_id=request_id)
+            response["intent"] = "resolve_exam_room"
+            return response
+
+        update_args = {"id": ddl_id, "location": resolved}
+        verified = {int(ddl_id): resolved}
+        tier = self.classify_write_tier(
+            "ddl_update", update_args, user_text=raw,
+            verified_locations=verified)
+        if tier == "L1_auto":
+            outcome = self.run_light_write(
+                "ddl_update", update_args, user_text=raw,
+                verified_locations=verified)
+            if outcome is not None:
+                ok_upd, msg_upd, res_upd, err_upd, undo_id = outcome
+                res_upd = res_upd if isinstance(res_upd, dict) else {}
+                trace("ddl_update", update_args,
+                      result_count=1 if ok_upd else 0,
+                      status="ok" if ok_upd else "error",
+                      error="" if ok_upd else msg_upd,
+                      write_tier="L1_auto", undo_id=undo_id or "",
+                      matched_ids=[ddl_id])
+                reply = msg_upd if ok_upd else ("执行失败：" + msg_upd)
+                payload = {
+                    "mode": "fast_path", "tool": "ddl_update",
+                    "tool_ok": bool(ok_upd),
+                    "tools": ["ddl_get", "resolve_exam_room", "ddl_update"],
+                    "write_tier": "L1_auto",
+                    "undo_id": undo_id or "",
+                    "diff": res_upd.get("diff") or [],
+                    "ddl_id": ddl_id, "location": resolved,
+                    "confidence": confidence,
+                    "matched_rule": str(res_room.get("matched_rule") or ""),
+                    "matched_ids": [ddl_id]}
+                response = self._response(
+                    bool(ok_upd), raw, reply, payload, err_upd,
+                    request_id=request_id)
+                response["intent"] = "ddl_update"
+                return response
+
+        summary = self._confirm_detail("ddl_update", update_args)
+        if not summary:
+            summary = self._ensure_ddl_summary(
+                "ddl_update", update_args,
+                self._summarize("ddl_update", update_args))
+        pending = self._create_pending(
+            "ddl_update", update_args, summary, session_id)
+        trace("ddl_update", update_args, result_count=0,
+              status="pending_confirm", write_tier="L2_confirm",
+              matched_ids=[ddl_id])
+        reply = ("先跟你确认一下：%s\n回复「确认 / 发吧 / 行」在 %d 秒内执行，"
+                 "回复「取消」放弃。"
+                 % (summary, self.confirmation_ttl_sec))
+        payload = {
+            "handled": True, "mode": "confirm", "intent": "ddl_update",
+            "tool": "ddl_update", "tool_ok": True,
+            "write_tier": "L2_confirm", "pending": pending.get("id"),
+            "tools": ["ddl_get", "resolve_exam_room", "ddl_update"],
+            "ddl_id": ddl_id, "location": resolved,
+            "confidence": confidence,
+            "matched_rule": str(res_room.get("matched_rule") or ""),
+            "matched_ids": [ddl_id]}
+        response = self._response(
+            True, raw, reply, payload, None,
+            confirm={"id": pending.get("id"), "summary": summary,
+                     "expires_at": pending.get("expires_at")},
+            request_id=request_id)
+        response["intent"] = "confirm"
+        return response
+
+    def _resolve_exam_room(self, args: dict[str, Any]
+                           ) -> tuple[bool, str, dict[str, Any],
+                                      dict[str, str] | None]:
+        ddl_id = args.get("ddl_id")
+        if ddl_id in (None, ""):
+            ddl_id = args.get("id")
+        result = exam_room.resolve_exam_room(self.workspace, ddl_id)
+        ok = bool(result.get("ok"))
+        message = str(result.get("message") or "")
+        if ok and result.get("location"):
+            message = ("按学号规则解析考场：%s（置信度 %s；规则：%s）" % (
+                result["location"], result.get("confidence") or "",
+                str(result.get("matched_rule") or "")[:120]))
+        error = None if ok else {
+            "code": str(result.get("status") or "unresolved"),
+            "message": message}
+        return ok, message, result, error
+
+    def _memory_note_add(self, args: dict[str, Any]
+                         ) -> tuple[bool, str, dict[str, Any],
+                                    dict[str, str] | None]:
+        added = assistant_state.append_assistant_memory_md(
+            self.workspace.root, str(args.get("text") or ""))
+        return True, "已记住：%s" % added["line"], {
+            "item": {"line": added["line"]},
+            "path": added["path"]}, None
+
     def _ddl_list(self, args: dict[str, Any]
                   ) -> tuple[bool, str, dict[str, Any], None]:
+        explicit_id = args.get("id")
+        if explicit_id in (None, ""):
+            explicit_id = args.get("ddl_id")
+        if explicit_id not in (None, ""):
+            ok, message, result, error = self._ddl_get({"id": explicit_id})
+            if not ok:
+                return False, message, result, error
+            view = result["item"]
+            return True, message, {
+                "bucket": "all", "status": "exact_id",
+                "course": "", "kind": "", "keyword": "",
+                "total": 1, "returned": 1, "shown": 1,
+                "offset": 0, "limit": 1, "next_offset": None,
+                "has_more": False, "truncated": False,
+                "matched_ids": [view["id"]],
+                "items": [view]}, None
         raw_bucket = str(args.get("bucket") or "").strip().lower()
         raw_status = str(args.get("status") or "").strip().lower()
         status_alias = {
@@ -968,14 +1376,16 @@ class CommandRouter:
             "pending": "pending", "open": "pending", "todo": "pending",
             "done": "completed", "completed": "completed",
             "complete": "completed", "finished": "completed",
+            "dropped": "dropped", "drop": "dropped",
+            "discarded": "dropped",
         }
         if raw_status not in status_alias:
             return False, (f"不支持的 status：{raw_status!r}"
-                           "（可选 pending/done/all）"), {
+                           "（可选 pending/done/dropped/all）"), {
                 "code": "bad_argv"}, None
         status = status_alias[raw_status]
         bucket = raw_bucket or ("pending" if status in ("", "pending") else "all")
-        if status in ("completed", "all"):
+        if status in ("completed", "all", "dropped"):
             bucket = "all"
         if bucket not in ("all", "pending", "overdue", "24h", "7d"):
             return False, (f"不支持的 bucket：{bucket!r}"
@@ -990,22 +1400,34 @@ class CommandRouter:
         elif status == "completed":
             items = [item for item in items
                      if str(item.get("status") or "").lower() == "completed"]
+        elif status == "dropped":
+            items = [item for item in items
+                     if str(item.get("status") or "").lower() == "dropped"]
+        elif status != "all":
+            # 默认列表不返回 dropped/cancelled/archived（仅 status=all/dropped
+            # 或指定 #id 才可见）。
+            items = [item for item in items
+                     if str(item.get("status") or "").lower()
+                     not in DDL_HIDDEN_BY_DEFAULT]
 
         course = str(args.get("course") or "").strip()
         if course:
-            needles = {course.casefold()}
+            key = exam_catalog.normalize_course_key(course)
+            needles = {key} if key else set()
             try:
                 binding = self.workspace.binding_any(course)
             except Exception:  # noqa: BLE001 - 课程别名解析失败不影响过滤
                 binding = None
             if binding is not None:
-                for alias in (binding.course_slug, binding.display_name):
-                    text = str(alias or "").strip()
-                    if text:
-                        needles.add(text.casefold())
+                for alias in (binding.course_slug, binding.display_name,
+                              getattr(binding, "prefix", "")):
+                    alias_key = exam_catalog.normalize_course_key(alias)
+                    if alias_key:
+                        needles.add(alias_key)
 
             def matches(item: dict[str, Any]) -> bool:
-                value = str(item.get("course") or "").strip().casefold()
+                value = exam_catalog.normalize_course_key(
+                    item.get("course"))
                 return bool(value) and any(
                     value == needle or needle in value or value in needle
                     for needle in needles)
@@ -1017,11 +1439,16 @@ class CommandRouter:
             kind_key = kind_raw.casefold()
             if kind_key in ("exam", "考试", "考试事件"):
                 items = [item for item in items
-                         if str(item.get("kind") or "").casefold() == "event"
+                         if str(item.get("kind") or "").casefold()
+                         in ("event", "exam")
                          and exam_catalog.is_exam_ddl(item)]
             elif kind_key == "活动":
                 items = [item for item in items
                          if str(item.get("kind") or "").casefold() == "event"]
+            elif kind_key in ("task", "任务"):
+                items = [item for item in items
+                         if str(item.get("kind") or "").casefold()
+                         not in ("event", "exam", "活动")]
             else:
                 items = [item for item in items
                          if str(item.get("kind") or "").casefold() == kind_key]
@@ -1033,7 +1460,7 @@ class CommandRouter:
             def haystack(item: dict[str, Any]) -> str:
                 return " ".join(str(item.get(key) or "") for key in (
                     "course", "title", "note", "summary", "place",
-                    "source_label", "link")).casefold()
+                    "location", "source_label", "link")).casefold()
 
             items = [item for item in items if needle in haystack(item)]
 
@@ -1057,7 +1484,7 @@ class CommandRouter:
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
         total = len(items)
-        page = items[offset:offset + limit]
+        page = [self._ddl_view(item) for item in items[offset:offset + limit]]
         returned = len(page)
         next_offset = offset + returned if offset + returned < total else None
         effective_status = status or ("all" if bucket == "all" else "pending")
@@ -1080,8 +1507,8 @@ class CommandRouter:
             extra = []
             if item.get("kind"):
                 extra.append(f"kind={item.get('kind')}")
-            if item.get("place"):
-                extra.append(f"地点={item.get('place')}")
+            if item.get("location"):
+                extra.append(f"地点={item.get('location')}")
             tail = (" · " + " · ".join(extra)) if extra else ""
             lines.append(f"- #{item['id']} [{item['status']}] "
                          f"{item['title']} · {window}{tail}")
@@ -1098,6 +1525,7 @@ class CommandRouter:
             "offset": offset, "limit": limit, "next_offset": next_offset,
             "has_more": next_offset is not None,
             "truncated": next_offset is not None,
+            "matched_ids": [int(item.get("id") or 0) for item in page],
             "items": page}, None
 
     def _exam_list(self, args: dict[str, Any]
@@ -1118,7 +1546,8 @@ class CommandRouter:
                 todo = "未在待办"
             time_text = row.get("time_text") or "时段待通知"
             meta = " · ".join(part for part in (
-                row.get("place"), row.get("form")) if part) or "地点/形式待通知"
+                row.get("location") or row.get("place"), row.get("form"))
+                if part) or "地点/形式待通知"
             lines.append(
                 f"- {row['name']}｜{row['date']} {time_text}｜{meta}｜{todo}"
                 f"｜来源：{row.get('time_source_label') or '未知'}")
@@ -1127,10 +1556,13 @@ class CommandRouter:
                    f"未在待办 {len(missing)} 场")
         summary += ("（" + "、".join(missing) + "）") if missing else "。"
         lines.append(summary)
+        matched_ids = sorted({int(row.get("id") or 0) for row in rows
+                              if int(row.get("id") or 0) > 0})
         return True, "\n".join(lines), {
             "total": len(rows),
             "in_todo_count": len(rows) - len(missing),
             "missing_todo": missing,
+            "matched_ids": matched_ids,
             "exams": rows}, None
 
     def _timetable(self, args: dict[str, Any]
@@ -1240,9 +1672,12 @@ class CommandRouter:
         course = str(args.get("course") or "").strip()
         kind = str(args.get("kind") or "").strip()
         source_label = str(args.get("source_label") or "gateway")
+        location = str(args.get("location") or "").strip()
+        note = str(args.get("note") if args.get("note") is not None
+                   else (args.get("notes") or ""))
         candidate = {
             "course": course, "title": title, "kind": kind,
-            "note": str(args.get("note") or ""),
+            "note": note,
             "summary": str(args.get("summary") or ""),
             "source_label": source_label,
             "category": str(args.get("category") or ""),
@@ -1277,8 +1712,9 @@ class CommandRouter:
             due=due, start_at=str(args.get("start_at") or ""),
             kind=kind,
             place=str(args.get("place") or ""),
+            location=location,
             link=str(args.get("link") or ""),
-            note=str(args.get("note") or ""),
+            note=note,
             repeat=str(args.get("repeat") or ""),
             time_precision=str(args.get("time_precision") or ""),
             semester=self.workspace.semester_id,
@@ -1286,38 +1722,92 @@ class CommandRouter:
         self._notify("ddl.added", item)
         window = self._ddl_window_phrase(item) or item["due"]
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {window}", {
-            "item": item}, None
+            "item": self._ddl_view(item)}, None
 
     def _ddl_update(self, args: dict[str, Any]
                     ) -> tuple[bool, str, dict[str, Any], None]:
+        items = args.get("items")
+        ids = args.get("ids")
+        if isinstance(items, list) and items:
+            entries = [item for item in items if isinstance(item, dict)]
+        elif isinstance(ids, list) and ids:
+            shared = {key: value for key, value in args.items()
+                      if key not in ("ids", "items", "updates", "batch")}
+            entries = [dict(shared, id=item) for item in ids
+                       if str(item).strip().lstrip("#＃").isdigit()]
+        else:
+            entries = []
+        if entries:
+            all_ok = True
+            diff_lines: list[str] = []
+            updated_items: list[dict[str, Any]] = []
+            last_error = None
+            for entry in entries:
+                sub_args = {key: value for key, value in entry.items()
+                            if key not in ("id", "ddl_id")}
+                sub_id = entry.get("id", entry.get("ddl_id"))
+                ok_i, msg_i, res_i, err_i = self._ddl_update(
+                    dict(sub_args, id=sub_id))
+                all_ok = all_ok and ok_i
+                if err_i and last_error is None:
+                    last_error = err_i
+                diff_lines.extend(res_i.get("diff") or [])
+                if res_i.get("item"):
+                    updated_items.append(res_i["item"])
+            diff_text = ("；" + "；".join(diff_lines)) if diff_lines else ""
+            message = ("已批量更新 %d 条 DDL%s" % (len(updated_items), diff_text)
+                       if all_ok else "批量更新部分失败。")
+            return all_ok, message, {
+                "items": updated_items, "diff": diff_lines,
+                "batch": True}, last_error
         ddl_id = args.get("id")
+        if ddl_id in (None, ""):
+            ddl_id = args.get("ddl_id")
         fields = {key: args[key] for key in (
             "course", "title", "due", "start_at", "status", "kind", "place",
-            "link", "note", "source_label", "time_precision", "repeat")
-            if key in args and args[key] is not None}
+            "location", "link", "note", "source_label", "time_precision",
+            "repeat") if key in args and args[key] is not None}
+        if "note" not in fields and "notes" in args and args["notes"] is not None:
+            fields["note"] = args["notes"]
         if not fields:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
+        before = self._ddl_snapshot(ddl_id)
         item = update_ddl(self.workspace.root / "ddls.json", ddl_id, **fields)
         self._notify("ddl.updated", item)
+        diff = self._ddl_diff_lines(before, fields, item)
         window = self._ddl_window_phrase(item)
         suffix = (" · " + window) if window else ""
-        return True, f"已更新 DDL #{item['id']}{suffix}", {"item": item}, None
+        diff_text = ("；" + "；".join(diff)) if diff else ""
+        return True, f"已更新 DDL #{item['id']}{suffix}{diff_text}", {
+            "item": self._ddl_view(item), "diff": diff,
+            "before": before or {}}, None
 
     def _ddl_complete(self, args: dict[str, Any]
                       ) -> tuple[bool, str, dict[str, Any], None]:
+        before = self._ddl_snapshot(args.get("id"))
         item = complete_ddl(
             self.workspace.root / "ddls.json", args.get("id"),
             by=str(args.get("by") or "gateway"), now=self.now_provider())
         self._notify("ddl.completed", item)
+        diff = self._ddl_diff_lines(before, {}, item)
+        diff_text = ("；" + "；".join(diff)) if diff else ""
         return True, (f"已完成 DDL #{item['id']}：{item['title']}"
-                      f"（{item['completed_at']}）"), {"item": item}, None
+                      f"（{item['completed_at']}）{diff_text}"), {
+            "item": self._ddl_view(item), "diff": diff}, None
 
     def _ddl_delete(self, args: dict[str, Any]
                     ) -> tuple[bool, str, dict[str, Any], None]:
+        before = self._ddl_snapshot(args.get("id"))
         item = delete_ddl(self.workspace.root / "ddls.json", args.get("id"))
         self._notify("ddl.deleted", item)
-        return True, f"已删除 DDL #{item['id']}：{item['title']}", {
-            "item": item}, None
+        diff = []
+        if isinstance(before, dict):
+            diff = self._ddl_diff_lines(
+                before, {"status": "已删除(deleted)"},
+                {"status": "已删除(deleted)"})
+        diff_text = ("；" + "；".join(diff)) if diff else ""
+        return True, f"已删除 DDL #{item['id']}：{item['title']}{diff_text}", {
+            "item": item, "diff": diff}, None
 
     # ------------------------------------------------------ 课表写操作 ----
     def _semester_timetable_entries(self) -> list[dict[str, Any]]:
@@ -1721,9 +2211,252 @@ class CommandRouter:
         return True, "已删除长期记忆 %s：「%s」" % (
             item["id"], item["text"]), {"item": item}, None
 
+    # ------------------------------------------------------ 写权限分级 ----
+    def allow_light_write(self) -> bool:
+        cfg = self.llm_config if isinstance(self.llm_config, dict) else {}
+        if isinstance(cfg, dict) and "allow_light_write_without_confirm" in cfg:
+            return bool(cfg.get("allow_light_write_without_confirm"))
+        return True
+
+    def classify_write_tier(self, action: str, args: dict[str, Any], *,
+                            user_text: str = "",
+                            verified_locations: dict[int, str] | None = None
+                            ) -> str:
+        """L1_auto：单条已精确命中的轻量可逆编辑；其余写操作一律 L2_confirm。"""
+        if action == "memory_note_add":
+            return "L1_auto" if self.allow_light_write() else "L2_confirm"
+        if action != "ddl_update" or not self.allow_light_write():
+            return "L2_confirm"
+        if not isinstance(args, dict):
+            return "L2_confirm"
+        if any(key in args for key in ("ids", "items", "batch", "updates")):
+            return "L2_confirm"
+        raw_id = args.get("id")
+        if raw_id in (None, ""):
+            raw_id = args.get("ddl_id")
+        if raw_id in (None, ""):
+            return "L2_confirm"
+        try:
+            ddl_id = int(str(raw_id).strip().lstrip("#＃"))
+        except (TypeError, ValueError):
+            return "L2_confirm"
+        fields = set(args.keys()) - {"id", "ddl_id"}
+        if "notes" in fields:
+            fields.add("note")
+            fields.discard("notes")
+        if not fields or not fields <= LIGHT_WRITE_FIELDS:
+            return "L2_confirm"
+        before = self._ddl_snapshot(ddl_id)
+        if before is None:
+            return "L2_confirm"
+        if "location" in fields:
+            location = str(args.get("location") or "").strip()
+            if not location:
+                return "L2_confirm"
+            verified = str((verified_locations or {}).get(ddl_id) or "").strip()
+            if not (verified and verified == location) \
+                    and location not in str(user_text or ""):
+                return "L2_confirm"
+        return "L1_auto"
+
+    def run_light_write(self, action: str, args: dict[str, Any], *,
+                        user_text: str = "",
+                        verified_locations: dict[int, str] | None = None
+                        ) -> tuple[bool, str, dict[str, Any],
+                                   dict[str, str] | None, str] | None:
+        """执行 L1 轻量写并登记撤销快照；不满足 L1 准入时返回 None。"""
+        tier = self.classify_write_tier(
+            action, args, user_text=user_text,
+            verified_locations=verified_locations)
+        if tier != "L1_auto":
+            return None
+        if action == "memory_note_add":
+            try:
+                added = assistant_state.append_assistant_memory_md(
+                    self.workspace.root, str(args.get("text") or ""))
+            except ValueError as exc:
+                error = {"code": "memory_rejected", "message": str(exc)}
+                return False, "记忆未写入：%s" % exc, {
+                    "code": "memory_rejected"}, error, ""
+            record = assistant_state.push_l1_undo(
+                self.workspace.root, kind="memory_md",
+                action="memory_note_add",
+                summary="记住：%s" % added["line"],
+                before=added["before"], after=added["after"])
+            message = ("已记住：%s（可回复「撤回」撤销；undo_id=%s）"
+                       % (added["line"], record["undo_id"]))
+            return True, message, {
+                "item": {"line": added["line"]},
+                "path": added["path"],
+                "write_tier": "L1_auto",
+                "undo_id": record["undo_id"]}, None, record["undo_id"]
+        if action != "ddl_update":
+            return None
+        raw_id = args.get("id")
+        if raw_id in (None, ""):
+            raw_id = args.get("ddl_id")
+        ddl_id = int(str(raw_id).strip().lstrip("#＃"))
+        before = self._ddl_snapshot(ddl_id) or {}
+        snapshot_before: dict[str, Any] = {}
+        snapshot_after: dict[str, Any] = {}
+        if "title" in args:
+            snapshot_before["title"] = str(before.get("title") or "")
+            snapshot_after["title"] = str(args.get("title") or "")
+        if "location" in args:
+            snapshot_before["location"] = (
+                str(before.get("location") or "").strip()
+                or str(before.get("place") or "").strip())
+            snapshot_after["location"] = str(args.get("location") or "")
+        note_value = (args.get("note") if args.get("note") is not None
+                      else args.get("notes"))
+        if note_value is not None:
+            snapshot_before["note"] = str(before.get("note") or "")
+            snapshot_after["note"] = str(note_value)
+        ok, message, result, error = self._execute("ddl_update", args)
+        if not ok:
+            return ok, message, result, error, ""
+        diff = result.get("diff") or []
+        record = assistant_state.push_l1_undo(
+            self.workspace.root, kind="ddl", action="ddl_update",
+            summary=message[:200], ddl_id=ddl_id,
+            before=snapshot_before, after=snapshot_after)
+        undo_id = record["undo_id"]
+        result["undo_id"] = undo_id
+        result["write_tier"] = "L1_auto"
+        receipt = "已执行：%s（可回复「撤回」回滚，undo_id=%s）" % (
+            message, undo_id)
+        result["diff"] = diff
+        return True, receipt, result, None, undo_id
+
+    def _revert_l1_record(self, record: dict[str, Any]
+                          ) -> tuple[bool, str, dict[str, Any],
+                                     dict[str, str] | None]:
+        kind = str(record.get("kind") or "")
+        undo_id = str(record.get("undo_id") or "")
+        if kind == "ddl":
+            ddl_id = int(record.get("ddl_id") or 0)
+            before = record.get("before") \
+                if isinstance(record.get("before"), dict) else {}
+            fields = {key: before[key] for key in (
+                "title", "location", "note") if key in before}
+            if not fields:
+                return False, "撤销快照为空，未执行撤回。", {
+                    "code": "empty_undo"}, None
+            ok, message, result, error = self._execute(
+                "ddl_update", {"id": ddl_id, **fields})
+            diff = result.get("diff") or []
+            detail = "；".join(diff) if diff else message
+            reply = "已撤回修改（undo_id=%s）：%s" % (undo_id, detail)
+            return ok, reply, {
+                "undo_id": undo_id, "item": result.get("item"),
+                "diff": diff, "reverted": before,
+                "write_tier": "L1_auto"}, error
+        if kind == "memory_md":
+            assistant_state.restore_assistant_memory_md(
+                self.workspace.root, str(record.get("before") or ""))
+            return True, "已撤回上次「记住」追加（undo_id=%s）。" % undo_id, {
+                "undo_id": undo_id, "reverted": True,
+                "write_tier": "L1_auto"}, None
+        return False, "撤销记录类型不受支持。", {
+            "code": "bad_undo_kind"}, None
+
+    def _undo_light_or_last(self, request_id: str,
+                            raw: str) -> dict[str, Any]:
+        record = assistant_state.pop_l1_undo(self.workspace.root)
+        if record is not None:
+            ok, message, result, error = self._revert_l1_record(record)
+            response = self._response(ok, raw, message, result, error,
+                                      request_id=request_id)
+            response["intent"] = "undo_l1"
+            tool_trace.append_trace(self.workspace.root, {
+                "entry": "web", "user_query_preview": raw,
+                "route": "fast_path", "model": "none",
+                "tool_name": "undo_l1",
+                "sanitized_args": {"undo_id": record.get("undo_id") or "",
+                                   "kind": record.get("kind") or ""},
+                "result_count": 1 if ok else 0,
+                "matched_ids": [record.get("ddl_id")]
+                if record.get("ddl_id") else [],
+                "status": "ok" if ok else "error",
+                "error": "" if ok else message,
+                "write_tier": "L1_auto",
+                "undo_id": str(record.get("undo_id") or "")})
+            return response
+        ok, message, result, error = self._undo_last()
+        tool_trace.append_trace(self.workspace.root, {
+            "entry": "web", "user_query_preview": raw,
+            "route": "fast_path", "model": "none",
+            "tool_name": "undo_last", "sanitized_args": {},
+            "result_count": 1 if ok else 0, "matched_ids": [],
+            "status": "ok" if ok else "error",
+            "error": "" if ok else message, "write_tier": "read_only"})
+        return self._response(ok, raw, message, result, error,
+                              request_id=request_id)
+
     # ------------------------------------------------------ 撤销保护 ----
     def _confirm_detail(self, action: str, args: dict[str, Any]) -> str:
         try:
+            if action == "ddl_update":
+                items = args.get("items")
+                ids = args.get("ids")
+                if isinstance(items, list) or isinstance(ids, list):
+                    targets = []
+                    if isinstance(items, list):
+                        targets = [item for item in items
+                                   if isinstance(item, dict)]
+                    elif isinstance(ids, list):
+                        shared = {key: value for key, value in args.items()
+                                  if key not in ("ids", "items", "updates",
+                                                 "batch")}
+                        targets = [dict(shared, id=item) for item in ids]
+                    lines = []
+                    for entry in targets[:5]:
+                        sub_id = entry.get("id", entry.get("ddl_id"))
+                        before = self._ddl_snapshot(sub_id)
+                        sub_fields = {key: value for key, value in entry.items()
+                                      if key not in ("id", "ddl_id")}
+                        lines.extend(self._ddl_diff_lines(before, sub_fields))
+                    return ("批量更新 %d 条 DDL：%s" % (
+                        len(targets), "；".join(lines) or "字段更新"))[:380]
+                before = self._ddl_snapshot(
+                    args.get("id") if args.get("id") not in (None, "")
+                    else args.get("ddl_id"))
+                fields = {key: args[key] for key in (
+                    "course", "title", "due", "start_at", "status", "kind",
+                    "place", "location", "note", "source_label",
+                    "time_precision", "repeat")
+                    if key in args and args[key] is not None}
+                if "note" not in fields and "notes" in args \
+                        and args["notes"] is not None:
+                    fields["note"] = args["notes"]
+                if isinstance(before, dict):
+                    diff = self._ddl_diff_lines(before, fields)
+                    if diff:
+                        return ("更新待办 #%s：%s" % (
+                            before.get("id", args.get("id", "")),
+                            "；".join(diff)))[:380]
+                return ""
+            if action == "ddl_complete":
+                before = self._ddl_snapshot(args.get("id"))
+                if isinstance(before, dict):
+                    diff = self._ddl_diff_lines(
+                        before, {}, {"status": "completed"})
+                    return ("完成待办 #%s：%s" % (
+                        before.get("id", args.get("id", "")),
+                        "；".join(diff) or "状态：%s → completed"
+                        % (before.get("status") or "")))[:380]
+                return ""
+            if action == "ddl_delete":
+                before = self._ddl_snapshot(args.get("id"))
+                if isinstance(before, dict):
+                    lines = ["删除待办 #%s「%s」" % (
+                        before.get("id", args.get("id", "")),
+                        before.get("title") or "")]
+                    lines.extend(self._ddl_diff_lines(
+                        before, {"status": "已删除(deleted)"},
+                        {"status": "已删除(deleted)"}))
+                    return "；".join(lines)[:380]
+                return ""
             if action in TIMETABLE_ACTIONS:
                 return self._timetable_confirm_summary(action, args)
             if action in ("course_archive", "course_restore"):
@@ -1747,6 +2480,11 @@ class CommandRouter:
                             item["id"], item["text"])
                 return ""
             if action == "undo_last":
+                l1 = assistant_state.peek_l1_undo(self.workspace.root)
+                if l1:
+                    return ("撤销最近一次助手修改：%s（undo_id=%s）"
+                            % (l1.get("summary") or l1.get("action") or "",
+                               l1.get("undo_id") or ""))
                 last = assistant_state.load_last_undo(self.workspace.root)
                 if not last:
                     return "撤销最近一次助手修改（当前没有可撤销的快照）"
@@ -1760,6 +2498,10 @@ class CommandRouter:
         return ""
 
     def _undo_last(self) -> tuple[bool, str, dict[str, Any], None]:
+        l1 = assistant_state.pop_l1_undo(self.workspace.root)
+        if l1 is not None:
+            ok, message, result, error = self._revert_l1_record(l1)
+            return ok, message, result, error
         record = assistant_state.load_last_undo(self.workspace.root)
         if not record:
             return False, "没有可撤销的助手修改记录。", {
@@ -2066,8 +2808,17 @@ class CommandRouter:
         mapping = {
             "status": "status",
             "list_ddls": "ddl_list",
+            "ddl_list": "ddl_list",
+            "ddl_get": "ddl_get",
+            "get_ddl": "ddl_get",
+            "exam_list": "exam_list",
+            "resolve_exam_room": "resolve_exam_room",
             "add_ddl": "ddl_add",
+            "ddl_add": "ddl_add",
+            "ddl_update": "ddl_update",
             "complete_ddl": "ddl_complete",
+            "ddl_complete": "ddl_complete",
+            "ddl_delete": "ddl_delete",
             "queue_notify": "queue_notify",
         }
         if name == "refresh_sessions":

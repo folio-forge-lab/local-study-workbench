@@ -1,7 +1,7 @@
 {
   "id": "calendar_sync",
   "name": "日历同步（Calendar Sync）",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "host_api": "1.6",
   "description": "把课表、待办与考试日程生成日历订阅：支持订阅链接与单次下载，课程与待办变更后自动同步，并内置可视化的周 / 月日历视图。",
   "default_enabled": false,

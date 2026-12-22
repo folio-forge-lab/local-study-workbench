@@ -696,6 +696,8 @@ class DdlItem:
     source: str = ""
     kind: str = ""
     place: str = ""
+    # 独立地点/考场字段（空串 = 未填；兼容旧数据只填 place 的条目）。
+    location: str = ""
     link: str = ""
     published_at: str = ""
     due_confirmed: bool | None = None
@@ -735,6 +737,7 @@ class DdlItem:
             source=_text(src.get("source")),
             kind=_text(src.get("kind")),
             place=_text(src.get("place")),
+            location=_text(src.get("location")),
             link=_text(src.get("link")),
             published_at=_text(src.get("published_at")),
             due_confirmed=_bool_or_none(src.get("due_confirmed")),
@@ -798,6 +801,7 @@ class DdlItem:
             "source": self.source,
             "kind": self.kind,
             "place": self.place,
+            "location": self.location,
             "link": self.link,
             "published_at": self.published_at,
             "due_confirmed": self.due_confirmed,
