@@ -7112,13 +7112,29 @@ function appendChatConfirm(log, confirm){
 }
 const CHAT_THINKING_TEXT = "正在思考主人的问题喵......";
 const CHAT_REQUEST_TIMEOUT_MS = 120000;
+const CHAT_STATUS_POLL_MS = 2000;
+const CHAT_STATUS_POLL_MAX_MS = 900000;
+const CHAT_PENDING_KEY = "folioforge_chat_pending_v1";
 let CHAT_SENDING = false;
 let CHAT_ATTACHMENTS = [];
 let CHAT_UPLOADING = 0;
 let MAIL_DRAFT_STATE = null;
 let MAIL_DRAFT_BUSY = false;
+let CHAT_PULL_WAKE = null;
 function normalizeChatSendText(text){
   return String(text == null ? "" : text).trim() || "请查看附件";
+}
+function newChatMessageId(){
+  try{
+    if(typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+      return "msg-" + crypto.randomUUID();
+  }catch(err){ /* 非安全上下文回退时间戳 + 随机串 */ }
+  return "msg-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+function chatStatusPath(messageId, clientId){
+  const sid = String(clientId || "");
+  return "/api/chat/status?message_id=" + encodeURIComponent(String(messageId || "")) +
+    (sid ? ("&client_id=" + encodeURIComponent(sid)) : "");
 }
 function chatAttachmentPreviewItem(item){
   const name = String((item && item.name) || "附件");
@@ -7558,6 +7574,146 @@ function replaceChatPlaceholderError(placeholder, message){
   }
   if(log) log.scrollTop = log.scrollHeight;
 }
+function savePendingChat(messageId){
+  try{
+    localStorage.setItem(CHAT_PENDING_KEY,
+      JSON.stringify({id: String(messageId || ""), at: Date.now()}));
+  }catch(err){ /* 隐私模式禁用存储时忽略 */ }
+}
+function readPendingChat(){
+  try{
+    const raw = localStorage.getItem(CHAT_PENDING_KEY);
+    if(!raw) return null;
+    const obj = JSON.parse(raw);
+    if(!obj || !obj.id) return null;
+    if(Date.now() - Number(obj.at || 0) > CHAT_STATUS_POLL_MAX_MS){
+      localStorage.removeItem(CHAT_PENDING_KEY);
+      return null;
+    }
+    return {id: String(obj.id), at: Number(obj.at || 0)};
+  }catch(err){ return null; }
+}
+function clearPendingChat(messageId){
+  try{
+    if(!messageId){ localStorage.removeItem(CHAT_PENDING_KEY); return; }
+    const current = readPendingChat();
+    if(!current || current.id === String(messageId))
+      localStorage.removeItem(CHAT_PENDING_KEY);
+  }catch(err){ /* ignore */ }
+}
+function wakeChatPull(){
+  const fn = CHAT_PULL_WAKE;
+  CHAT_PULL_WAKE = null;
+  if(typeof fn === "function"){
+    try{ fn(); }catch(err){}
+  }
+}
+function sleepChatPoll(ms){
+  return new Promise(resolve=>{
+    let done = false;
+    const finish = ()=>{
+      if(done) return;
+      done = true;
+      try{ clearTimeout(timer); }catch(err){}
+      if(CHAT_PULL_WAKE === finish) CHAT_PULL_WAKE = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(200, Number(ms) || CHAT_STATUS_POLL_MS));
+    CHAT_PULL_WAKE = finish;
+  });
+}
+async function fetchChatStatus(messageId){
+  return api(chatStatusPath(messageId, CLIENT_ID), {timeoutMs: 15000});
+}
+async function waitForChatResult(messageId, options){
+  options = options || {};
+  const deadline = Date.now() + Math.max(1000, Number(options.maxMs) || CHAT_STATUS_POLL_MAX_MS);
+  let lastError = null;
+  let sawStatus = false;
+  while(true){
+    let status = null;
+    try{
+      status = await fetchChatStatus(messageId);
+      sawStatus = true;
+    }catch(err){
+      lastError = err;
+      if(Date.now() >= deadline){
+        throw new Error(sawStatus ? "处理仍在后台进行，请稍后刷新查看"
+          : "网络异常或服务暂不可用");
+      }
+      await sleepChatPoll((typeof navigator !== "undefined" && navigator.onLine === false)
+        ? 5000 : CHAT_STATUS_POLL_MS);
+      continue;
+    }
+    const state = String((status && status.status) || "");
+    if(state === "done" && status.result) return status.result;
+    if(state === "error"){
+      const info = status.error || {};
+      throw new Error(typeof info === "string" ? info
+        : (info.message || "对话处理失败"));
+    }
+    if(state === "missing"){
+      if(!sawStatus && lastError) throw lastError;
+      throw new Error("未找到这条消息的处理结果");
+    }
+    if(Date.now() >= deadline){
+      throw new Error("处理仍在后台进行，请稍后刷新查看");
+    }
+    await sleepChatPoll(CHAT_STATUS_POLL_MS);
+  }
+}
+async function finishChatSuccess(data, placeholder, pendingAttachments){
+  data = data || {};
+  const loaded = await loadChat({fromSend: true});
+  if(!loaded && placeholder && placeholder.parentNode){
+    placeholder.classList.remove("chat-thinking");
+    placeholder.classList.add("chat-assistant-reply");
+    placeholder.textContent = String(data.reply || "").trim() || "（无回复）";
+    renderMath(placeholder);
+  }
+  if(data.mail_draft) renderMailDraftCard(data.mail_draft);
+  if(data.confirm) appendChatConfirm($("#chat-log"), data.confirm);
+  if(data.response && data.response.result && data.response.result.guidance){
+    const tip = document.createElement("div");
+    tip.className = "bubble assistant";
+    tip.innerHTML = `<button class="btn small" data-open-settings="1">去设置里启用 AI 助手</button>`;
+    tip.querySelector("[data-open-settings]").onclick = ()=>{
+      chatPanel.classList.remove("open");
+      $("#settings-toggle").click();
+    };
+    const logEl = $("#chat-log");
+    if(logEl){
+      logEl.appendChild(tip);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+  if(loaded) revokeChatAttachmentUrls(pendingAttachments);
+}
+async function resumePendingChatPull(){
+  if(CHAT_SENDING) return false;
+  const pending = readPendingChat();
+  if(!pending) return false;
+  setChatSending(true);
+  let placeholder = null;
+  try{
+    const log = $("#chat-log");
+    if(log && chatPanel && chatPanel.classList.contains("open")){
+      placeholder = appendChatThinking(log);
+      log.scrollTop = log.scrollHeight;
+    }
+    const data = await waitForChatResult(pending.id,
+      {maxMs: CHAT_STATUS_POLL_MAX_MS});
+    clearPendingChat(pending.id);
+    await finishChatSuccess(data, placeholder, []);
+    return true;
+  }catch(err){
+    clearPendingChat(pending.id);
+    if(placeholder) replaceChatPlaceholderError(placeholder, chatErrorBubbleText(err));
+    return false;
+  }finally{
+    setChatSending(false);
+  }
+}
 async function loadChat(options){
   options = options || {};
   if(CHAT_SENDING && !options.fromSend) return false;
@@ -7608,6 +7764,7 @@ async function sendChatMessage(message){
   if(!rawText && !attachment_ids.length) return;
   if(CHAT_UPLOADING){ toast("附件上传中，请稍候"); return; }
   const displayText = normalizeChatSendText(rawText);
+  const messageId = newChatMessageId();
   setChatSending(true);
   let timer = null;
   let placeholder = null;
@@ -7621,39 +7778,36 @@ async function sendChatMessage(message){
       placeholder = appendChatThinking(log);
       log.scrollTop = log.scrollHeight;
     }
+    savePendingChat(messageId);
     const request = api("/api/chat",{method:"POST", timeoutMs:CHAT_REQUEST_TIMEOUT_MS,
       body:JSON.stringify({message:displayText, client_id:CLIENT_ID,
-        attachment_ids, ui_context:collectUiContext()})});
+        message_id:messageId, attachment_ids, ui_context:collectUiContext()})});
     const timeoutPromise = new Promise((_, reject)=>{
       timer = setTimeout(()=>reject(new Error("请求超时")), CHAT_REQUEST_TIMEOUT_MS);
     });
-    const data = await Promise.race([request, timeoutPromise]);
-    if(timer){ clearTimeout(timer); timer = null; }
-    const loaded = await loadChat({fromSend: true});
-    if(!loaded && placeholder && placeholder.parentNode){
-      placeholder.classList.remove("chat-thinking");
-      placeholder.classList.add("chat-assistant-reply");
-      placeholder.textContent = String(data.reply || "").trim() || "（无回复）";
-      renderMath(placeholder);
+    let data = null;
+    let requestError = null;
+    try{
+      data = await Promise.race([request, timeoutPromise]);
+    }catch(reqErr){
+      requestError = reqErr;
+      data = null;
     }
-    if(data.mail_draft) renderMailDraftCard(data.mail_draft);
-    if(data.confirm) appendChatConfirm($("#chat-log"), data.confirm);
-    if(data.response && data.response.result && data.response.result.guidance){
-      const tip = document.createElement("div");
-      tip.className = "bubble assistant";
-      tip.innerHTML = `<button class="btn small" data-open-settings="1">去设置里启用 AI 助手</button>`;
-      tip.querySelector("[data-open-settings]").onclick = ()=>{
-        chatPanel.classList.remove("open");
-        $("#settings-toggle").click();
-      };
-      const logEl = $("#chat-log");
-      if(logEl){
-        logEl.appendChild(tip);
-        logEl.scrollTop = logEl.scrollHeight;
+    if(timer){ clearTimeout(timer); timer = null; }
+    if(!data || data.pending){
+      // 断线 / 切网 / 超时 / 服务端仍在处理：按原消息 ID 拉回，绝不重发 POST。
+      try{
+        data = await waitForChatResult(messageId,
+          {maxMs: CHAT_STATUS_POLL_MAX_MS});
+      }catch(pullErr){
+        const missing = pullErr && pullErr.message === "未找到这条消息的处理结果";
+        throw ((missing && requestError) ? requestError : pullErr) || pullErr;
       }
     }
-    if(loaded) revokeChatAttachmentUrls(pendingAttachments);
+    clearPendingChat(messageId);
+    await finishChatSuccess(data, placeholder, pendingAttachments);
   }catch(err){
+    clearPendingChat(messageId);
     const logEl = $("#chat-log");
     if(logEl) logEl.scrollTop = logEl.scrollHeight;
     replaceChatPlaceholderError(placeholder, chatErrorBubbleText(err));
@@ -7967,6 +8121,8 @@ if(window.BridgeRouterCore){
   window.FOLIOFORGE_BRIDGE = BRIDGE;
   BRIDGE.onForeground(info=>{
     deviceEventRetries = 0;
+    wakeChatPull();
+    Promise.resolve(resumePendingChatPull()).catch(()=>{});
     if(info && info.online && deviceBridgeEnabled()){
       deviceSseDegraded = false;
       connectDeviceEvents({force: true});
@@ -8002,6 +8158,8 @@ function deviceBridgeEnabled(){
 async function devicePollTick(){
   if(!deviceBridgeEnabled()){ stopDevicePolling(); return; }
   if(document.visibilityState === "hidden") return;
+  wakeChatPull();
+  Promise.resolve(resumePendingChatPull()).catch(()=>{});
   try{ await Promise.resolve(loadToday()).catch(()=>{}); }catch(err){}
   if(LAST_AFFAIRS){ try{ await Promise.resolve(loadAffairs()).catch(()=>{}); }catch(err){} }
   try{
@@ -8131,6 +8289,7 @@ function connectDeviceEvents(options){
     });
     source.addEventListener("chat_changed", ()=>{
       beat();
+      wakeChatPull();
       if(chatPanel.classList.contains("open")) loadChat();
     });
     source.addEventListener("delivery_changed", ()=>{
@@ -8247,12 +8406,14 @@ async function refreshInfoFeedUnread(reason){
 function runForegroundInstantSync(reason){
   // 切回前台先用本地快照 0ms 渲染，再并行刷新健康 / 资讯未读 / 守护心跳 / 考前速查 / 概览课表 DDL 与链路复位回放。
   hydrateHomeFromCache();
+  wakeChatPull();
   const tasks = [
     checkService(),
     refreshInfoFeedUnread(reason),
     loadDaemonHeartbeats(),
     loadWeaknessSummary(),
-    refreshTodayCore()
+    refreshTodayCore(),
+    resumePendingChatPull()
   ].map(task=>Promise.resolve(task).catch(()=>null));
   if(BRIDGE && typeof BRIDGE.handleForeground === "function"){
     tasks.push(Promise.resolve().then(()=>BRIDGE.handleForeground(reason)).catch(()=>null));
@@ -8360,6 +8521,7 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   hydrateHomeFromCache();
   await Promise.allSettled([coldFast, loadHealth()]);
   loadChat(); bindEmptyActions(document);
+  Promise.resolve(resumePendingChatPull()).catch(()=>{});
   refreshImportSpaceSelect(); bindImportHub();
   let initial = (location.hash||"").replace("#","").split("/")[0];
   if(initial === "ddl") initial = "affairs";

@@ -108,6 +108,9 @@ CORS_PING_HEADERS = {
 }
 IDEMPOTENCY_TTL_SEC = 600
 IDEMPOTENCY_MAX_ENTRIES = 256
+CHAT_RESULT_TTL_SEC = 900
+CHAT_RESULT_MAX_ENTRIES = 256
+CHAT_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 BRIDGE_ROUTER_ASSET = Path(__file__).resolve().parent / "bridge_router.js"
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
@@ -202,6 +205,12 @@ def studio_status(probe: bool = True) -> dict[str, Any]:
     }
 
 
+def chat_message_id(value: Any) -> str:
+    """规范化客户端消息 ID；不合法返回空串（按旧无缓存请求处理）。"""
+    text = str(value or "").strip()
+    return text if CHAT_MESSAGE_ID_RE.match(text) else ""
+
+
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -230,6 +239,67 @@ class WebServer(ThreadingHTTPServer):
         self.weakness_summary_file = resolve_weakness_summary_file(self.data_dir)
         self._idem_lock = threading.Lock()
         self._idem_cache: dict[tuple[str, str], tuple[float, int, dict]] = {}
+        # /api/chat 短期结果缓存：按 (session, message_id) 索引，支持断线后拉回。
+        self._chat_lock = threading.Lock()
+        self._chat_results: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _prune_chat_results_locked(self) -> None:
+        cutoff = time.time() - CHAT_RESULT_TTL_SEC
+        stale = [key for key, value in self._chat_results.items()
+                 if float(value.get("updated_at") or 0) < cutoff]
+        for key in stale:
+            self._chat_results.pop(key, None)
+
+    def chat_result_get(self, session: str, message_id: str
+                        ) -> dict[str, Any] | None:
+        with self._chat_lock:
+            self._prune_chat_results_locked()
+            entry = self._chat_results.get((str(session), str(message_id)))
+            return copy.deepcopy(entry) if entry is not None else None
+
+    def chat_result_begin(self, session: str, message_id: str
+                          ) -> tuple[bool, dict[str, Any] | None]:
+        """登记 pending；已有同 ID 记录时返回 (False, 已有快照)。"""
+        key = (str(session), str(message_id))
+        now = time.time()
+        with self._chat_lock:
+            self._prune_chat_results_locked()
+            existing = self._chat_results.get(key)
+            if existing is not None:
+                return False, copy.deepcopy(existing)
+            self._chat_results[key] = {
+                "state": "pending", "created_at": now, "updated_at": now,
+                "payload": None, "error": None,
+            }
+            return True, None
+
+    def chat_result_finish(self, session: str, message_id: str, *,
+                           payload: dict[str, Any] | None = None,
+                           error: dict[str, Any] | str | None = None) -> None:
+        key = (str(session), str(message_id))
+        now = time.time()
+        with self._chat_lock:
+            self._prune_chat_results_locked()
+            if key not in self._chat_results and len(self._chat_results) >= CHAT_RESULT_MAX_ENTRIES:
+                # 超限时优先淘汰最旧的终态记录，尽量保留正在运行的 pending。
+                candidates = [k for k, v in self._chat_results.items()
+                              if v.get("state") != "pending"]
+                if not candidates:
+                    candidates = list(self._chat_results)
+                oldest = min(candidates, key=lambda item: float(
+                    self._chat_results[item].get("updated_at") or 0))
+                self._chat_results.pop(oldest, None)
+            state = "error" if error is not None else "done"
+            entry = self._chat_results.get(key)
+            if entry is None:
+                entry = {"created_at": now}
+                self._chat_results[key] = entry
+            entry.update({
+                "state": state,
+                "updated_at": now,
+                "payload": copy.deepcopy(payload) if payload is not None else None,
+                "error": copy.deepcopy(error) if error is not None else None,
+            })
 
     def _prune_idempotency_locked(self) -> None:
         cutoff = time.time() - IDEMPOTENCY_TTL_SEC
@@ -862,6 +932,39 @@ class WebHandler(BaseHTTPRequestHandler):
                                    "inline; filename*=UTF-8''"
                                    + assistant_ops.quote(
                                        meta.get("name") or ident)})
+            elif path == "/api/chat/status":
+                message_id = chat_message_id(
+                    (query.get("message_id") or [""])[0])
+                if not message_id:
+                    self._json({"ok": False, "error": {
+                        "code": "bad_request",
+                        "message": "缺少合法的 message_id"}}, status=400)
+                    return
+                session = self._chat_session(
+                    (query.get("client_id") or [""])[0])
+                snapshot = self.server.chat_result_get(session, message_id)
+                if snapshot is None:
+                    self._json({"ok": True, "status": "missing",
+                                "message_id": message_id, "session": session})
+                    return
+                state = str(snapshot.get("state") or "pending")
+                if state == "done":
+                    result = copy.deepcopy(snapshot.get("payload") or {})
+                    result["message_id"] = message_id
+                    result["replayed"] = True
+                    self._json({"ok": True, "status": "done",
+                                "message_id": message_id, "session": session,
+                                "result": result})
+                elif state == "error":
+                    self._json({"ok": True, "status": "error",
+                                "message_id": message_id, "session": session,
+                                "error": snapshot.get("error") or {
+                                    "code": "chat_failed",
+                                    "message": "对话处理失败"}})
+                else:
+                    self._json({"ok": True, "status": "pending",
+                                "pending": True, "message_id": message_id,
+                                "session": session})
             elif path == "/api/chat":
                 client_id = (query.get("client_id") or [""])[0]
                 session = self._chat_session(client_id)
@@ -1403,15 +1506,60 @@ class WebHandler(BaseHTTPRequestHandler):
                     query=parse_qs(parsed.query or "")))
             elif path == "/api/chat":
                 raw_ids = payload.get("attachment_ids")
-                self._json(data.chat(
-                    workspace, str(payload.get("message") or ""),
-                    session=self._chat_session(payload.get("client_id")),
-                    attachment_ids=raw_ids if isinstance(raw_ids, list)
-                    else [],
-                    mail_hook=self.server.mail_hook,
-                    ui_context=payload.get("ui_context")
-                    if isinstance(payload.get("ui_context"), dict) else None,
-                    debug_trace=bool(payload.get("debug_trace"))))
+                session = self._chat_session(payload.get("client_id"))
+                message_id = chat_message_id(
+                    payload.get("message_id")
+                    or payload.get("client_message_id")
+                    or payload.get("request_id"))
+                if message_id:
+                    fresh, existing = self.server.chat_result_begin(
+                        session, message_id)
+                    if not fresh and existing is not None:
+                        state = str(existing.get("state") or "pending")
+                        if state == "done":
+                            cached = copy.deepcopy(
+                                existing.get("payload") or {})
+                            cached["message_id"] = message_id
+                            cached["replayed"] = True
+                            self._json(cached)
+                            return
+                        if state == "error":
+                            self._json({
+                                "ok": False, "status": "error",
+                                "message_id": message_id,
+                                "error": existing.get("error") or {
+                                    "code": "chat_failed",
+                                    "message": "对话处理失败"}}, status=400)
+                            return
+                        self._json({"ok": True, "pending": True,
+                                    "status": "pending",
+                                    "message_id": message_id,
+                                    "session": session, "reply": ""},
+                                   status=202)
+                        return
+                try:
+                    result = data.chat(
+                        workspace, str(payload.get("message") or ""),
+                        session=session,
+                        attachment_ids=raw_ids if isinstance(raw_ids, list)
+                        else [],
+                        mail_hook=self.server.mail_hook,
+                        ui_context=payload.get("ui_context")
+                        if isinstance(payload.get("ui_context"), dict) else None,
+                        debug_trace=bool(payload.get("debug_trace")))
+                except Exception as exc:
+                    if message_id:
+                        self.server.chat_result_finish(
+                            session, message_id,
+                            error={"code": "chat_failed",
+                                   "message": str(exc)[:300]})
+                    raise
+                if message_id and isinstance(result, dict):
+                    result = dict(result)
+                    result["message_id"] = message_id
+                    self.server.chat_result_finish(
+                        session, message_id, payload=result)
+                self._json(result)
             elif path == "/api/v1/onboarding/demo/load":
                 self._json(load_demo(workspace, kind=payload.get("kind")))
             elif path == "/api/v1/onboarding/demo/clear":
