@@ -96,7 +96,13 @@ class DrillSourcesBase(unittest.TestCase):
                                        "section": "§1"}),
                 _note_row("np-2", "note_selftest", "Q1：量词顺序",
                           "ε 与 δ 的量词顺序是什么？", "ε 在前，δ 依赖 ε。",
-                          difficulty=1),
+                          difficulty=1,
+                          note_anchor={"lecture_date": "2026-09-07",
+                                       "brick_id": "2026-09-07_limits#b001",
+                                       "video_ts": "",
+                                       "source_file": "demo.md",
+                                       "lecture_stem": "2026-09-07_limits",
+                                       "section": "§1"}),
             ],
             "pending_review": [], "stats": {},
         })
@@ -523,6 +529,350 @@ class RouteWiringTests(DrillSourcesBase):
             routes.action_drill_variant_import(self.workspace, {
                 "course": self.slug, "origin_problem_id": origin,
                 "problem": "{bad json"})
+
+
+class BrickMatchingSafetyTests(DrillSourcesBase):
+    def _bricks(self):
+        unary = {"brick_id": "L15#b1", "title": "定理 8：复合函数连续性",
+                 "kind": "theorem", "kp_hints": [],
+                 "lecture_title": "极限与连续函数", "date": "2026-09-15"}
+        mv1 = {"brick_id": "L24#b1", "title": "定理 3：二元初等函数的连续性",
+               "kind": "theorem", "kp_hints": [],
+               "lecture_title": "多元函数的极限与连续性", "date": "2026-11-24"}
+        mv2 = {"brick_id": "L24#b2", "title": "例题 6：证明二元初等函数在整个平面上连续",
+               "kind": "example", "kp_hints": [],
+               "lecture_title": "多元函数的极限与连续性", "date": "2026-11-24"}
+        generic = {"brick_id": "L15#m1", "title": "解题思路 / Proof Strategy",
+                   "kind": "method", "kp_hints": ["极限", "连续"],
+                   "lecture_title": "极限与连续函数", "date": "2026-09-15"}
+        return unary, mv1, mv2, generic
+
+    def test_numbering_strip_and_multivar_filter(self):
+        unary, mv1, mv2, generic = self._bricks()
+        by_date = {"2026-09-15": [unary, generic], "2026-11-24": [mv1, mv2]}
+        problem = {
+            "problem_id": "p1", "buckets": ["极限与连续"],
+            "title": "利用初等函数的连续性及定理 3 求下列极限",
+            "latex": "$\\lim_{x\\to+\\infty}\\cos\\frac{\\sqrt{x+1}-\\sqrt{x}}{x}$",
+            "kps": [{"kp_id": "k1", "name": "二元初等函数", "lecture_date": "2026-11-24"},
+                    {"kp_id": "k2", "name": "连续函数性质", "lecture_date": "2026-09-15"}],
+        }
+        cands = drill.brick_candidates(problem, by_date, [unary, mv1, mv2, generic])
+        self.assertTrue(cands)
+        self.assertEqual(cands[0]["brick_id"], "L15#b1")
+        self.assertTrue(all(not c["brick_id"].startswith("L24") for c in cands))
+        self.assertTrue(all("解题思路" not in c["title"] for c in cands))
+        # 编号词不单独构成命中
+        self.assertNotIn("定理 3", drill._strip_brick_numbering("定理 3：二元初等函数的连续性"))
+
+    def test_multivar_problem_keeps_multivar_bricks(self):
+        unary, mv1, mv2, generic = self._bricks()
+        by_date = {"2026-09-15": [unary, generic], "2026-11-24": [mv1, mv2]}
+        problem = {"problem_id": "p2", "buckets": ["多元函数微分学"],
+                   "title": "求二元函数的偏导数", "latex": "$\\partial f/\\partial x$",
+                   "kps": [{"kp_id": "k1", "name": "二元初等函数",
+                            "lecture_date": "2026-11-24"}]}
+        cands = drill.brick_candidates(problem, by_date, [unary, mv1, mv2, generic])
+        self.assertTrue(any(c["brick_id"].startswith("L24") for c in cands))
+
+    def test_gradient_screen_prefers_answer_bearing_p1_p2(self):
+        problems = {
+            "b1": {"problem_id": "b1", "source": "bank", "tier": "exam",
+                   "buckets": ["极限与连续"], "answer_md": "解", "hints": []},
+            "n1": {"problem_id": "n1", "source": "note", "tier": "easy",
+                   "buckets": ["极限与连续"], "answer_md": "解", "hints": []},
+            "e1": {"problem_id": "e1", "source": "ext", "tier": "easy",
+                   "book_id": "advanced-math-b1", "buckets": ["极限与连续"],
+                   "answer_md": "", "hints": ["h"], "latex": "x"},
+        }
+        queue, _warnings = drill.build_gradient_queue(
+            problems, "极限与连续", 2, 1, 7, set())
+        screen = [row for row in queue if row["tier"] == "screen"]
+        self.assertEqual(len(screen), 2)
+        self.assertTrue(all(row["source"] in ("bank", "note") for row in screen))
+        self.assertTrue(all(row["answer_md"] for row in screen))
+
+    def test_calculus_topic_bucket_mapping_in_sources(self):
+        pools = drill.load_sources(self.workspace, self.slug)
+        self.assertIn("极限与连续", pools["note"]["np-1"]["buckets"])
+        bank_row = next(r for r in pools["bank"] if r["problem_id"] == "q-0001")
+        self.assertIn("极限与连续", bank_row["buckets"])
+        result = self.start(mode="gradient", bucket="极限与连续",
+                            screen=2, per_tier=1, seed=7, force=True)
+        queue = result["session"]["queue"]
+        screen = [row for row in queue if row["tier"] == "screen"]
+        self.assertTrue(screen)
+        self.assertTrue(all(row["source"] in ("bank", "note", "exercise", "selftest")
+                            and row["answer_md"] for row in screen))
+
+
+class SolutionTests(DrillSourcesBase):
+    def test_solution_prompt_fallback_when_llm_disabled(self):
+        res = drill.generate_solution(self.workspace, self.slug,
+                                      problem_id="b1-1", mode="auto")
+        self.assertEqual(res["mode"], "prompt")
+        self.assertIn("参考解答", res["prompt"])
+        self.assertIn("需自行核验", res["notice"])
+        self.assertIn("未启用", res["reason"])
+        self.assertIsNone(drill.solution_view(self.workspace, self.slug, "b1-1")["solution"])
+
+    def test_solution_generated_cached_and_parsed_dirty(self):
+        from unittest import mock
+
+        class Fake:
+            mode = "cli"
+
+            def complete(self, prompt, *, system=""):
+                return '```json\n{"solution_md":"**解**：$\\frac{1}{2}$ 完成","answer_summary":"1/2"}\n```'
+
+        with mock.patch("src.common.llm.client_for", return_value=Fake()):
+            res = drill.generate_solution(self.workspace, self.slug,
+                                          problem_id="b1-1", mode="auto")
+        self.assertEqual(res["mode"], "generated")
+        self.assertIn("\\frac", res["solution"]["solution_md"])
+        self.assertIn("需自行核验", res["solution"]["notice"])
+        cached = drill.solution_view(self.workspace, self.slug, "b1-1")["solution"]
+        self.assertEqual(cached["solution_md"], res["solution"]["solution_md"])
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertIn("b1-1", state["courses"][self.slug]["ai_solutions"])
+
+    def test_solution_rejects_problem_with_answer(self):
+        self.start(mode="note", count=1, seed=7, force=True)
+        with self.assertRaises(ValueError):
+            drill.generate_solution(self.workspace, self.slug,
+                                    problem_id="np-1", mode="auto")
+
+    def test_solution_retry_on_parse_failure_and_no_retry_on_transport(self):
+        from unittest import mock
+        from src.common.llm import LLMError
+
+        class TwoShot:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                if self.calls == 1:
+                    return "抱歉无法给出 JSON"
+                return '{"solution_md":"第二步给出完整解答正文，长度足够。"}'
+
+        fake = TwoShot()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            res = drill.generate_solution(self.workspace, self.slug,
+                                          problem_id="b1-1", mode="auto")
+        self.assertEqual(res["mode"], "generated")
+        self.assertEqual(fake.calls, 2)
+
+        class FailClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                raise LLMError("CLI 桥接超时")
+
+        fail = FailClient()
+        with mock.patch("src.common.llm.client_for", return_value=fail):
+            res2 = drill.generate_solution(self.workspace, self.slug,
+                                           problem_id="b1-1", mode="auto")
+        self.assertEqual(res2["mode"], "prompt")
+        self.assertEqual(fail.calls, 1)
+        self.assertIn("超时", res2["reason"])
+
+    def test_variant_parser_pure_frac_not_corrupted(self):
+        data = drill._parse_variant_json('{"stem_md":"$\\frac12$","answer_md":"a"}')
+        self.assertIn("\\frac", data["stem_md"])
+        self.assertNotIn("\x0c", data["stem_md"])
+
+    def test_stale_session_candidates_auto_repaired(self):
+        self.start(mode="note", count=1, seed=7, force=True)
+        state_file = self.wb / "plugin_data" / "study_pack" / "drill_state.json"
+        state = load_json(state_file)
+        session = state["courses"][self.slug]["session"]
+        session["queue"][0]["candidates"] = [{
+            "brick_id": "WRONG#b1", "title": "定理 3：二元初等函数的连续性",
+            "kind": "theorem"}]
+        save_json(state_file, state)
+        view = drill.get_session(self.workspace, self.slug)
+        ids = [c["brick_id"] for c in view["session"]["queue"][0]["candidates"]]
+        self.assertNotIn("WRONG#b1", ids)
+        self.assertTrue(any(i.endswith("#b001") for i in ids))
+        state2 = load_json(state_file)
+        persisted = [c["brick_id"] for c in
+                     state2["courses"][self.slug]["session"]["queue"][0]["candidates"]]
+        self.assertNotIn("WRONG#b1", persisted)
+        kp = drill.kp_view(self.workspace, self.slug, "np-2")
+        self.assertTrue(all(b["brick_id"] != "WRONG#b1" for b in kp["bricks"]))
+        self.assertTrue(kp["bricks"])
+
+    def test_solution_routes(self):
+        query = {"course": [self.slug], "problem_id": ["b1-1"]}
+        view = routes.get_drill_solution(self.workspace, None, query)
+        self.assertTrue(view["ok"])
+        self.assertIsNone(view["solution"])
+        res = routes.action_drill_solution(self.workspace, {
+            "course": self.slug, "problem_id": "b1-1", "mode": "prompt"})
+        self.assertEqual(res["mode"], "prompt")
+
+
+class BrickMatchingV137Tests(DrillSourcesBase):
+    def test_problem_like_prefix_and_expression_overlap_prefers_counterexample(self):
+        problem = {
+            "problem_id": "p-3-2", "buckets": [],
+            "title": "2022 秋季期末 · 第 3-2 题 — 用曲线路径判别二元极限",
+            "stem_md": "判断 $$\\lim_{(x,y)\\to(0,0)}\\frac{x^2y}{x^4+y^2}$$ 是否存在，并说明理由。",
+            "kps": [],
+        }
+        bricks = [
+            {"brick_id": "B#q4", "kind": "theorem", "kp_hints": [], "date": "2026-12-02",
+             "lecture_title": "",
+             "title": "Q4（完整计算）设 $z=\\dfrac{xy}{\\sqrt{x^2+y^2}}$，求 $z_x,z_y$"},
+            {"brick_id": "B#q7", "kind": "note", "kp_hints": [], "date": "2026-12-02",
+             "lecture_title": "",
+             "title": "Q7（含参数分类讨论）设 $p,q\\ge0$，$f_{p,q}(x,y)=\\dfrac{|x|^p|y|^q}{x^2+y^2}$"},
+            {"brick_id": "B#q4b", "kind": "note", "kp_hints": [], "date": "2026-12-02",
+             "lecture_title": "",
+             "title": "Q4：判定 $f(x,y)=\\dfrac{x^4-y^2}{x^4+y^2}$ 的极限，并对 $g(x,y)=x^2y$ 求导"},
+            {"brick_id": "B#ex4", "kind": "example", "kp_hints": [], "date": "2026-12-24",
+             "lecture_title": "",
+             "title": "反例 4：$f_4(x,y)=\\dfrac{x^2y}{x^2+y^2}$（$(x,y)\\ne(0,0)$）"},
+            {"brick_id": "B#ex2", "kind": "example", "kp_hints": [], "date": "2026-12-24",
+             "lecture_title": "",
+             "title": "反例 2：$f_2(x,y)=\\dfrac{x^2y}{x^4+y^2}$（$(x,y)\\ne(0,0)$），$f_2(0,0)=0$"},
+        ]
+        cands = drill.brick_candidates(problem, {}, bricks)
+        self.assertTrue(cands)
+        self.assertEqual(cands[0]["brick_id"], "B#ex2")
+        exprs = drill._core_math_exprs(
+            "$f_2(x,y)=\\dfrac{x^2y}{x^4+y^2}$")
+        self.assertIn("\\frac{x^2y}{x^4+y^2}", exprs)
+        self.assertIn("x^2y", exprs)
+        self.assertIn("x^4+y^2", exprs)
+        # 编号前缀剥离与题目/例题判定
+        self.assertTrue(drill.PROBLEM_LIKE_RE.match("Q4（完整计算）"))
+        self.assertTrue(drill.PROBLEM_LIKE_RE.match("反例 2：..."))
+        self.assertTrue(drill.PROBLEM_LIKE_RE.match("习题 6.5 第 3 题"))
+        self.assertNotIn("Q4", drill._strip_brick_numbering("Q4：完整计算"))
+        self.assertNotIn("反例 2", drill._strip_brick_numbering("反例 2：$x$"))
+        self.assertIn("x^2y", drill._strip_brick_numbering("反例 2：$x^2y$"))
+
+    def test_exact_title_beats_theorem_kind_bonus(self):
+        problem = {
+            "problem_id": "p-ex", "buckets": [],
+            "title": "例 1（教材例 1，印刷页 219）",
+            "stem_md": "求极限。", "kps": [],
+        }
+        bricks = [
+            {"brick_id": "B#th", "kind": "theorem", "kp_hints": [], "date": "2026-10-29",
+             "lecture_title": "",
+             "title": "定理 1（Peano 余项，教材印刷页 227）"},
+            {"brick_id": "B#ex1", "kind": "example", "kp_hints": [], "date": "2026-10-29",
+             "lecture_title": "",
+             "title": "例 1（教材例 1，印刷页 219）"},
+        ]
+        cands = drill.brick_candidates(problem, {}, bricks)
+        self.assertEqual(cands[0]["brick_id"], "B#ex1")
+
+    def test_note_anchor_date_limits_brick_pool(self):
+        problem = {
+            "problem_id": "np-x", "buckets": [],
+            "title": "Q1：核心关系辨析",
+            "stem_md": "说明正交变换与正交矩阵的关系。", "kps": [],
+            "note_anchor": {"lecture_date": "2026-12-09"},
+        }
+        by_date = {
+            "2026-12-09": [
+                {"brick_id": "L09#b1", "title": "正交变换的等价刻画", "kind": "method",
+                 "kp_hints": [], "date": "2026-12-09", "lecture_title": "正交变换"}],
+            "2026-09-07": [
+                {"brick_id": "L01#b1", "title": "线性方程组消元法", "kind": "method",
+                 "kp_hints": [], "date": "2026-09-07", "lecture_title": "线性方程组"}],
+        }
+        cands = drill.brick_candidates(problem, by_date,
+                                       by_date["2026-12-09"] + by_date["2026-09-07"])
+        self.assertTrue(cands)
+        self.assertTrue(all(c["brick_id"].startswith("L09") for c in cands))
+
+
+class LectureOverrideTests(DrillSourcesBase):
+    def _write_override(self, overrides):
+        save_json(self.paths["knowledge_map_dir"] / "kp_lecture_overrides.json",
+                  {"schema_version": "1.0", "overrides": overrides})
+
+    def test_override_merges_into_problems_kp_view_and_coverage(self):
+        km = load_json(self.paths["kp_sources"])
+        kp_id = next(iter(km["by_kp_id"]))
+        self._write_override({
+            kp_id: {"lecture_date": "2027-01-05",
+                    "lecture_dates": ["2027-01-05", "2027-01-07"],
+                    "lecture_title": "真实讲次", "lecture_index": 29,
+                    "reason": "错位修正"}})
+        problems = drill.load_problems(self.paths["kp_sources"])
+        self.assertEqual(problems["b1-1"]["kps"][0]["lecture_date"], "2027-01-05")
+        self.start(mode="note", count=1, seed=7, force=True)
+        view = drill.kp_view(self.workspace, self.slug, "np-1")
+        self.assertEqual(view["compendium"]["lecture_date"], "2027-01-05")
+        self.assertEqual(view["compendium"]["lecture_dates"],
+                         ["2027-01-05", "2027-01-07"])
+        self.assertEqual(view["compendium"]["lecture_title"], "真实讲次")
+        self.assertEqual(view["compendium"]["override_source"],
+                         "kp_lecture_overrides.json")
+        save_json(self.paths["knowledge_map_dir"] / "coverage_report.json", {
+            "totals": {"core_kp": 1}, "zero_kps": [{"kp_id": kp_id, "name": "n"}],
+            "thin_kps": [{"kp_id": kp_id, "name": "n", "total": 1}],
+            "thin_buckets": [], "lecture_coverage": [],
+        })
+        cov = drill.coverage_view(self.workspace, self.slug)
+        self.assertEqual(cov["kp_overrides"], 1)
+        self.assertEqual(cov["zero_kps"][0]["lecture_date"], "2027-01-05")
+        self.assertEqual(cov["thin_kps"][0]["lecture_dates"],
+                         ["2027-01-05", "2027-01-07"])
+
+    def test_override_malformed_degrades_safely(self):
+        (self.paths["knowledge_map_dir"] / "kp_lecture_overrides.json").write_text(
+            "{bad json", encoding="utf-8")
+        self.assertEqual(drill.load_kp_overrides(self.paths["knowledge_map_dir"]), {})
+        self._write_override({
+            "kp-bad": {"lecture_date": "not-a-date"},
+            "kp-ok": {"lecture_dates": ["2027-02-01"]}})
+        ov = drill.load_kp_overrides(self.paths["knowledge_map_dir"])
+        self.assertNotIn("kp-bad", ov)
+        self.assertEqual(ov["kp-ok"]["lecture_date"], "2027-02-01")
+
+
+class RecallDrillUiRegressionTests(unittest.TestCase):
+    def test_recall_js_anti_spoiler_shortcuts_and_compact_layout(self):
+        js = (ROOT / "registry" / "bundles" / "study_pack" / "web"
+              / "recall.js").read_text(encoding="utf-8")
+        for token in (
+                "显示参考解答", "splitTitleSpoiler", "hasHints",
+                "data-drill-brick-select", "仅记练习 / 不写砖",
+                "drillBrickSubtitle", "drillBrickOptionLabel",
+                "收起抽屉", "data-kp-close", "data-drill-section",
+                "data-drill-keys", "onDrillKeydown", "ArrowLeft",
+                "ArrowRight", "Space", "sp-drill-actionbar",
+                "sp-drill-focus", "sp-recall-card", "syncRecallCardVisibility"):
+            self.assertIn(token, js, token)
+        self.assertNotIn("data-drill-brick-radio", js)
+        self.assertNotIn("卡壳再逐级展开提示", js)
+        # 刷题一屏顺序：题干 → 提示/解答 → 操作栏 → 回写砖下拉 → 知识点抽屉
+        start = js.index("function renderDrillProblem")
+        end = js.index("function renderDrillFinished")
+        render_js = js[start:end]
+        idx = [render_js.index(f'data-drill-section="{name}"')
+               for name in ("stem", "hints", "actions", "brick")]
+        self.assertEqual(idx, sorted(idx))
+        self.assertLess(idx[-1], render_js.index("kpDrawerShell(problem)"))
+        # 防剧透：默认答案块为空，只有 state.revealed / cachedSol 才显示
+        self.assertIn("state.revealed && hasAnswer", js)
+        self.assertIn("titleRevealed && titleInfo.spoiler", js)
+        # 快捷键在输入控件内不生效
+        self.assertIn('tag === "select"', js)
+        self.assertIn("isTypingTarget(ev.target)", js)
 
 
 if __name__ == "__main__":

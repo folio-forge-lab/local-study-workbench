@@ -410,6 +410,17 @@ def get_drill_weak(workspace: Workspace,
     return drill.weak_view(workspace, slug)
 
 
+def get_drill_solution(workspace: Workspace,
+                       payload: dict[str, Any] | None = None,
+                       query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.solution_view(
+        workspace, slug, _query_value(query, "problem_id"))
+
+
 def action_drill_start(workspace: Workspace,
                        args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
@@ -499,3 +510,14 @@ def action_drill_variant_import(workspace: Workspace,
         workspace, binding.course_slug,
         origin_problem_id=str(args.get("origin_problem_id") or ""),
         problem=problem)
+
+
+def action_drill_solution(workspace: Workspace,
+                          args: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.generate_solution(
+        workspace, binding.course_slug,
+        problem_id=str(args.get("problem_id") or ""),
+        mode=str(args.get("mode") or "auto"))

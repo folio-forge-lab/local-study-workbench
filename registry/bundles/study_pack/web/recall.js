@@ -36,10 +36,12 @@
   let queue = {course: "", items: [], total: 0, hasMore: false, loading: false};
   let recallShown = RECALL_BATCH;
   let DRILL = {active: false, slug: "", session: null, buckets: null,
-    resumeOffer: false, busy: false, variantBusy: false, meta: {},
+    resumeOffer: false, busy: false, variantBusy: false, solutionBusy: false, meta: {},
     setup: {mode: "gradient", bucket: "", noteBucket: "", screen: 2,
       perTier: 2, count: 6, sources: "all", includeVariants: true}};
   let KP_CACHE = {};
+  let SOLUTION_CACHE = {};
+  let SOLUTION_FETCHED = {};
   let LIB_OPEN = {};
   let LIB_Q = {};
   let LIB_WEAK = {};
@@ -212,7 +214,7 @@
         <div class="pill-row" id="sp-pills"><span class="hint">课程加载中…</span></div>
         <div id="sp-sprint"><div class="empty">加载中…</div></div>
       </div>
-      <div class="card">
+      <div class="card" id="sp-recall-card">
         <div class="card-hd"><h2>复习队列</h2><span class="badge">到期优先</span></div>
         <div id="sp-recall"><div class="empty">加载中…</div></div>
       </div>`;
@@ -364,9 +366,22 @@
     const style = document.createElement("style");
     style.id = "sp-drill-style";
     style.textContent = `
-      .sp-drill-progress{height:6px;background:var(--soft);border-radius:3px;margin:8px 0;overflow:hidden}
+      .sp-drill-progress{height:6px;background:var(--soft);border-radius:3px;margin:6px 0 4px;overflow:hidden}
       .sp-drill-progress i{display:block;height:100%;background:var(--blue);border-radius:3px;transition:width .2s}
-      .sp-drill-stem{white-space:pre-wrap;word-break:break-word;line-height:1.8;margin:6px 0}
+      .sp-drill-card{padding:9px 11px;margin:7px 0}
+      .sp-drill-focus{padding-top:8px}
+      .sp-drill-focus>.card-hd,.sp-drill-focus #sp-pills{display:none}
+      .sp-drill-stem{white-space:pre-wrap;word-break:break-word;line-height:1.82;margin:4px 0;font-size:1.04em}
+      .sp-drill-stem .katex{font-size:1.06em}
+      .sp-drill-stem .katex-display{font-size:1.1em;margin:.45em 0;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+      .sp-drill-title{font-size:12.5px;color:var(--muted);margin-bottom:2px}
+      .sp-brick-pick{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+      .sp-brick-opt{display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer;font-size:13px;line-height:1.5}
+      .sp-brick-opt input{margin-top:3px;flex:0 0 auto}
+      .sp-brick-opt .meta{display:block;font-weight:400}
+      .sp-kp-more{margin-top:4px}
+      .sp-kp-more>summary{cursor:pointer;font-size:12px;color:var(--muted,#667)}
+      .sp-ai-solution{border:1px dashed var(--violet-line,#e9d5ff);border-radius:10px;padding:8px 10px;margin-top:8px;background:#fff}
       .sp-drill-hint{padding:6px 10px;background:var(--soft);border-radius:8px;margin:6px 0;line-height:1.7}
       .sp-drill-buckets{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px;margin:8px 0}
       .sp-drill-bucket{text-align:left;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fff;cursor:pointer;font:inherit}
@@ -375,16 +390,24 @@
       .sp-drill-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0}
       .sp-drill-controls label{display:flex;align-items:center;gap:6px;font-size:13px}
       .sp-drill-controls select{min-height:30px;border:1px solid var(--line);border-radius:8px;padding:2px 6px;background:#fff;max-width:100%}
-      .sp-drill-grade{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-      .sp-drill-nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+      .sp-drill-hint-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
+      .sp-drill-hint-actions:empty{display:none}
+      .sp-drill-actionbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+      .sp-drill-grade{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+      .sp-drill-nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+      .sp-drill-keys{flex:1 1 100%;font-size:11px;line-height:1.35;color:var(--faint,#94a3b8)}
+      .sp-drill-brick-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
+      .sp-drill-brick-select{flex:1 1 220px;min-width:0;max-width:100%;min-height:32px;border:1px solid var(--line);border-radius:8px;padding:4px 8px;background:#fff;font:inherit;font-size:13px}
+      .sp-drill-brick-row .btn{flex:0 0 auto}
+      .sp-kp-close-row{display:flex;justify-content:center;margin-top:10px}
       .sp-drill-stats{display:flex;flex-wrap:wrap;gap:16px;margin:10px 0;font-size:15px}
       .sp-drill-kps{margin:4px 0;line-height:1.6}
       .sp-entry-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
       .sp-entry-actions .btn{flex:0 1 auto}
       .sp-source-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-      .sp-kp-drawer{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:#fff}
-      .sp-kp-drawer>summary{cursor:pointer;padding:8px 10px;font-weight:600;list-style-position:inside}
-      .sp-kp-body{padding:0 10px 10px}
+      .sp-kp-drawer{border:1px solid var(--line);border-radius:10px;margin:7px 0;background:#fff}
+      .sp-kp-drawer>summary{cursor:pointer;padding:7px 10px;font-weight:600;list-style-position:inside}
+      .sp-kp-body{padding:0 10px 9px}
       .sp-kp-brick{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0}
       .sp-kp-brick .md{line-height:1.75}
       .sp-kp-video{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}
@@ -406,6 +429,9 @@
         .sp-drill-buckets{grid-template-columns:1fr 1fr}
         .sp-drill-grade .btn{flex:1 1 auto}
         .sp-drill-nav .btn{flex:1 1 auto}
+        .sp-drill-actionbar{gap:6px}
+        .sp-drill-keys{font-size:10.5px}
+        .sp-drill-brick-select{flex:1 1 100%}
         .sp-entry-actions .btn{flex:1 1 46%}
         .sp-cov-grid{grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
       }
@@ -416,14 +442,85 @@
 
   function drillMathText(text){
     /* KaTeX auto-render 不跨行匹配 $...$；外部题库题干多为 $\n...\n$，升级为 $$ 块级。 */
-    return String(text || "").replace(/\$\s*\n([\s\S]*?)\n\s*\$/g,
+    const block = String(text || "").replace(/\$\s*\n([\s\S]*?)\n\s*\$/g,
       (match, inner)=>"$$" + inner + "$$");
+    /* 行内公式含 \frac/\lim/\sum/\int 时提升为 \displaystyle，提升分式与极限可读性。 */
+    const parts = block.split("$$");
+    return parts.map((seg, idx)=>{
+      if(idx % 2 === 1) return seg;
+      return seg.replace(/\$([^$\n]+)\$/g, (m, inner)=>{
+        if(/\\displaystyle/.test(inner)) return m;
+        if(/\\(frac|dfrac|lim|sum|int|prod|oint)\b/.test(inner))
+          return "$\\displaystyle " + inner + "$";
+        return m;
+      });
+    }).join("$$");
   }
 
   function drillStemHtml(problem){
     if(problem.stem_md && problem.source !== "ext" && !DRILL_BOOK[problem.book_id])
       return `<div class="md sp-drill-stem">${F.mdToHtml(problem.stem_md)}</div>`;
     return `<div class="sp-drill-stem">${esc(drillMathText(problem.latex || problem.stem_md || "（题干为空）"))}</div>`;
+  }
+
+  function splitTitleSpoiler(title){
+    const raw = String(title || "").trim();
+    if(!raw) return {main: "", spoiler: ""};
+    const m = raw.match(/^(.*?)\s*[—–]\s*(.+)$/);
+    if(m) return {main: m[1].trim(), spoiler: m[2].trim()};
+    return {main: raw, spoiler: ""};
+  }
+
+  function drillBrickNo(brick){
+    const id = String((brick && brick.brick_id) || "");
+    const m = id.match(/#(b\d+)$/i);
+    return m ? ("#" + m[1]) : (id ? "#" + id.split("#").pop() : "");
+  }
+
+  function drillLectureShort(brick){
+    let title = String((brick && brick.lecture_title) || "").trim();
+    if(!title){
+      const id = String((brick && brick.brick_id) || "").replace(/#b\d+$/i, "");
+      const parts = id.split("_");
+      title = parts.length > 1 ? parts[parts.length - 1] : id;
+    } else {
+      title = title.replace(
+        /^(?:高等数学(?:A（一）)?(?:习题)?|高数|线性代数(?:（B）)?(?:习题)?)_\d{4}-\d{2}-\d{2}_[^_]*_/,
+        "");
+      const parts = title.split("_");
+      if(parts.length > 1) title = parts[parts.length - 1];
+    }
+    title = title.replace(/^第\d+(?:[-–]\d+)?节[·\s]*/, "").trim();
+    return title.length > 24 ? title.slice(0, 24) + "…" : title;
+  }
+
+  function drillBrickSubtitle(brick){
+    return [String((brick && brick.date) || ""), drillLectureShort(brick),
+      drillBrickNo(brick)].filter(Boolean).join(" · ");
+  }
+
+  function drillPlainMath(text){
+    const symbolMap = {
+      "\\Rightarrow": "⇒", "\\Leftarrow": "⇐", "\\Leftrightarrow": "⇔",
+      "\\to": "→", "\\rightarrow": "→", "\\le": "≤", "\\leq": "≤",
+      "\\ge": "≥", "\\geq": "≥", "\\ne": "≠", "\\neq": "≠",
+      "\\times": "×", "\\cdot": "·", "\\pi": "π", "\\infty": "∞"
+    };
+    let s = String(text || "");
+    for(let i = 0; i < 2; i++){
+      s = s.replace(/\\(?:dfrac|frac)\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, "$1/$2");
+    }
+    s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, "√$1");
+    s = s.replace(/\\[a-zA-Z]+/g, m => symbolMap[m] !== undefined ? " " + symbolMap[m] + " " : " ");
+    return s.replace(/[${}]/g, "").replace(/\s+/g, " ").trim();
+  }
+
+  function drillBrickOptionLabel(brick){
+    const rawTitle = String((brick && brick.title) || (brick && brick.brick_id) || "").trim();
+    const title = drillPlainMath(rawTitle);
+    const shortTitle = title.length > 30 ? title.slice(0, 30) + "…" : title;
+    const sub = drillBrickSubtitle(brick);
+    return sub ? `${shortTitle} — ${sub}` : shortTitle;
   }
 
   function drillHeadHtml(title, extra){
@@ -550,7 +647,7 @@
   }
 
   function kpDrawerShell(problem){
-    return `<details class="sp-kp-drawer" data-kp-drawer="${esc(problem.problem_id)}">
+    return `<details class="sp-kp-drawer" data-kp-drawer="${esc(problem.problem_id)}" data-drill-section="kp">
       <summary>查看关联知识点 / 讲义依据（Top-3 知识砖完整正文）</summary>
       <div class="sp-kp-body" data-kp-body="${esc(problem.problem_id)}">
         <div class="meta">展开后加载关联知识砖、回放时间戳与讲义定位…</div>
@@ -561,7 +658,6 @@
   function kpDrawerHtml(data, slug){
     const lecture = data.lecture || {};
     const bricks = data.bricks || [];
-    const videos = data.video_refs || [];
     const comp = data.compendium || {};
     const brickHtml = bricks.map(brick=>{
       const video = brick.video || {};
@@ -570,8 +666,7 @@
       return `<div class="sp-kp-brick">
         <div class="sp-ttl">${mdInline(brick.title || brick.brick_id)}
           ${badge("slate", brick.kind || "砖块")}</div>
-        <div class="meta">${esc(brick.brick_id)} · ${esc(brick.lecture_title || "")}
-          ${brick.date ? " · " + esc(brick.date) : ""}${ts ? " · 回放 " + esc(ts) : ""}</div>
+        <div class="meta">${esc(drillBrickSubtitle(brick))}${ts ? " · 回放 " + esc(ts) : ""}</div>
         ${brick.body_md ? `<div class="md">${F.mdToHtml(brick.body_md)}</div>`
           : `<div class="meta">（该砖暂无正文）</div>`}
         ${brick.corner_cases ? `<div class="meta">易错/边界：${esc(brick.corner_cases)}</div>` : ""}
@@ -579,14 +674,6 @@
           ${replay ? `<button class="btn small" data-kp-replay="${esc(replay)}">回放定位${ts ? " " + esc(ts) : ""}</button>` : ""}
           ${brick.lecture_stem ? `<button class="btn small ghost" data-kp-lecture="${esc(slug)}|${esc(brick.lecture_stem)}">讲义原文</button>` : ""}
         </div>
-      </div>`;
-    }).join("");
-    const videoHtml = videos.map(ref=>{
-      const url = mediaUrl(slug, ref.video_file, ref.start_sec);
-      return `<div class="sp-kp-video">
-        <span class="meta">${esc(ref.timestamp || fmtClock(ref.start_sec))} · ${esc(ref.lecture || "")}</span>
-        ${url ? `<button class="btn small" data-kp-replay="${esc(url)}">听原声</button>` : ""}
-        ${ref.snippet ? `<span class="hint">${esc(ref.snippet)}</span>` : ""}
       </div>`;
     }).join("");
     const compHtml = comp.lecture_title
@@ -602,13 +689,13 @@
     const search = data.search || {};
     return `${anchorHtml}${compHtml}
       ${brickHtml || `<div class="empty">未找到关联知识砖；可用看板全局搜索。</div>`}
-      ${videoHtml}
       ${data.pitfall_md ? `<div class="sec-title">考前暗示与易错点</div><div class="md">${F.mdToHtml(data.pitfall_md)}</div>` : ""}
       <div class="sp-kp-video">
         ${(data.cheatsheet || {}).exists ? `<button class="btn small" data-kp-cheatsheet="${esc(slug)}">精简 CheatSheet</button>` : ""}
         ${lecture.stem ? `<button class="btn small ghost" data-kp-lecture="${esc(slug)}|${esc(lecture.stem)}">本题讲义原文</button>` : ""}
         <button class="btn small ghost" data-kp-search="${esc(search.query || "")}">看板全局搜索</button>
-      </div>`;
+      </div>
+      <div class="sp-kp-close-row"><button class="btn small ghost" data-kp-close>收起抽屉</button></div>`;
   }
 
   async function loadKpDrawer(panel, box, drawer){
@@ -650,6 +737,40 @@
         F.toast("在看板搜索框输入：" + (btn.dataset.kpSearch || "考点关键词"));
       };
     });
+    body.querySelectorAll("[data-kp-close]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const drawer = btn.closest("details[data-kp-drawer]");
+        if(drawer) drawer.open = false;
+      };
+    });
+  }
+
+  function relevantKps(problem){
+    const text = String((problem.title || "") + " " + (problem.stem_md || problem.latex || "")).toLowerCase();
+    const seen = new Set();
+    const rows = [];
+    (problem.kps || []).forEach(kp=>{
+      const raw = String((kp && kp.name) || "").trim();
+      if(!raw) return;
+      const plain = raw.replace(/\$[^$]*\$/g, " ").replace(/[\\{}^_]/g, " ");
+      const key = plain.replace(/\s+/g, "").toLowerCase();
+      if(!key || seen.has(key)) return;
+      seen.add(key);
+      let score = 0;
+      if(text.includes(raw.toLowerCase())) score += 20;
+      const terms = plain.match(/[\u4e00-\u9fff]{2,}|[A-Za-z]{3,}/g) || [];
+      terms.forEach(t=>{
+        const tl = t.toLowerCase();
+        if(tl && text.includes(tl)) score += Math.min(t.length, 6);
+      });
+      rows.push({name: raw, score: score});
+    });
+    rows.sort((a, b)=>b.score - a.score);
+    const top = rows.filter(r=>r.score > 0).slice(0, 3);
+    const chosen = top.length ? top : rows.slice(0, 2);
+    const chosenSet = new Set(chosen.map(r=>r.name));
+    const rest = rows.filter(r=>!chosenSet.has(r.name)).map(r=>r.name);
+    return {chosen: chosen.map(r=>r.name), rest: rest, total: rows.length};
   }
 
   function renderDrillProblem(box){
@@ -659,72 +780,125 @@
     const total = session.queue.length;
     const pct = Math.round(session.pos / total * 100);
     const tier = DRILL_TIER[problem.tier] || problem.tier;
-    const kpNames = (problem.kps || []).map(kp=>kp.name).filter(Boolean);
-    const kpText = kpNames.slice(0, 4).join("、") + (kpNames.length > 4 ? ` 等 ${kpNames.length} 个考点` : "");
+    const kpInfo = relevantKps(problem);
+    const kpHtml = kpInfo.chosen.length
+      ? `<div class="meta sp-drill-kps">关联考点：${esc(kpInfo.chosen.join("、"))}${kpInfo.total > kpInfo.chosen.length ? `（共 ${kpInfo.total} 个）` : ""}
+          ${kpInfo.rest.length ? `<details class="sp-kp-more"><summary>展开其余 ${kpInfo.rest.length} 个关联考点</summary>
+            <div class="meta" style="margin-top:4px">${esc(kpInfo.rest.join("、"))}</div></details>` : ""}</div>`
+      : "";
     const hints = problem.hints || [];
     const used = Math.min(Number(state.hints_used || 0), hints.length);
+    const hasHints = hints.length > 0;
+    const hasAnswer = !!(problem.answer_md && String(problem.answer_md).trim());
+    const solKey = DRILL.slug + "|" + problem.problem_id;
+    const cachedSol = SOLUTION_CACHE[solKey] || null;
+    const showAiSolution = !hasAnswer;
+    const titleInfo = splitTitleSpoiler(problem.title);
+    const titleRevealed = !!state.revealed || (showAiSolution && !!cachedSol);
+    const titleHtml = (titleInfo.main || titleInfo.spoiler)
+      ? `<div class="sp-drill-title" data-drill-title>${esc(drillMathText(titleInfo.main))}${titleRevealed && titleInfo.spoiler ? " — " + esc(drillMathText(titleInfo.spoiler)) : ""}</div>`
+      : "";
     const hintsHtml = hints.slice(0, used).map((hint, i)=>
       `<div class="sp-drill-hint"><span class="meta">提示 ${i + 1}/${hints.length}</span><br>${esc(drillMathText(hint))}</div>`).join("");
-    const answerHtml = (state.revealed && problem.answer_md)
-      ? `<div class="sec-title" style="margin-top:8px">参考解答</div><div class="md">${F.mdToHtml(problem.answer_md)}</div>` : "";
+    const answerHtml = (state.revealed && hasAnswer)
+      ? `<div class="sec-title" style="margin-top:8px">参考解答</div><div class="md sp-drill-answer">${F.mdToHtml(problem.answer_md)}</div>` : "";
     const pitfallHtml = (state.revealed && problem.pitfall_md)
       ? `<div class="sec-title" style="margin-top:8px">考前暗示与易错点</div><div class="md">${F.mdToHtml(problem.pitfall_md)}</div>` : "";
+    const solHtml = (showAiSolution && cachedSol)
+      ? `<div class="sp-ai-solution">
+          <div class="sp-ai-notice">${badge("violet", "AI 生成参考解答")} ${esc(cachedSol.notice || "AI 生成参考解答，需自行核验。")}
+            <span class="meta"> · ${esc(String(cachedSol.generated_at || "").slice(0, 16).replace("T", " "))}${cachedSol.backend ? " · " + esc(cachedSol.backend) : ""}</span></div>
+          <div class="md">${F.mdToHtml(cachedSol.solution_md || "")}</div></div>`
+      : "";
+    const showNextHint = hasHints && used < hints.length;
+    const showRevealAnswer = hasAnswer && !state.revealed;
+    const showRevealHintChain = !hasAnswer && hasHints && !state.revealed && used < hints.length;
+    const hintsTitleHtml = hasHints
+      ? `<div class="sec-title">渐进提示 ${used}/${hints.length}</div>
+        ${hintsHtml || `<div class="meta">先自己做；卡壳再用下一级提示。</div>`}`
+      : "";
+    const hintActionsHtml = (showNextHint || showRevealAnswer || showRevealHintChain)
+      ? `<div class="sp-drill-hint-actions">
+          ${showNextHint ? `<button class="btn small" data-drill-hint>下一级提示</button>` : ""}
+          ${showRevealAnswer ? `<button class="btn small primary" data-drill-reveal>显示参考解答</button>` : ""}
+          ${showRevealHintChain ? `<button class="btn small" data-drill-reveal>展开全部提示链</button>` : ""}
+        </div>` : "";
+    const aiSolutionBtnHtml = showAiSolution
+      ? `<div class="sp-drill-hint-actions">
+          <button class="btn small primary" data-drill-solution="${esc(problem.problem_id)}" ${DRILL.solutionBusy ? "disabled" : ""}>${cachedSol ? "重新生成 AI 参考解答" : "AI 生成本题完整解答"}</button>
+          <span class="meta">用户主动触发 · 结果缓存复用 · 不覆盖原题源 · 需自行核验</span>
+        </div>` : "";
     const candidates = problem.candidates || [];
-    const brickOptions = candidates.map((brick, i)=>
-      `<option value="${esc(brick.brick_id)}" ${i === 0 ? "selected" : ""}>${i + 1}. [${esc(brick.kind)}] ${esc(brick.title)}</option>`).join("")
-      + `<option value="">跳过回写（仅记练习）</option>`;
+    const isAi = problem.source === "ai_generated";
+    const brickSelectHtml = `<div class="sp-drill-brick-row">
+        <select class="sp-drill-brick-select" data-drill-brick-select aria-label="回写知识砖选择">
+          ${candidates.length
+            ? candidates.map((brick, i)=>
+                `<option value="${esc(brick.brick_id)}" ${i === 0 ? "selected" : ""}>${esc(drillBrickOptionLabel(brick))}</option>`).join("") +
+              `<option value="">仅记练习 / 不写砖</option>`
+            : `<option value="" selected>仅记练习 / 不写砖</option>`}
+        </select>
+        ${isAi ? `<span class="meta">AI 补题仅用于复测，不再嵌套生成变式。</span>`
+          : `<button class="btn small" data-drill-variant="${esc(problem.problem_id)}"
+              ${DRILL.variantBusy ? "disabled" : ""}>AI 同构变式复测</button>`}
+      </div>
+      <div class="meta">${candidates.length ? "默认选 #1；可改选或选“仅记练习 / 不写砖”" : "未匹配到可靠知识砖 · 仅记练习（不写砖）"}${isAi ? "" : " · 红/黄自动记入跨轮错题本"}</div>`;
     const aiMeta = problem.ai_meta || null;
     const aiHtml = aiMeta
       ? `<div class="sp-ai-notice">${badge("violet", "ai_generated")} ${esc(aiMeta.notice || AI_NOTICE)}
           ${aiMeta.change_summary ? `<br><span class="meta">变式改动：${esc(aiMeta.change_summary)}</span>` : ""}
           ${aiMeta.origin_problem_id ? `<br><span class="meta">原题：${esc(aiMeta.origin_problem_id)} · ${esc(aiMeta.backend || "")}${aiMeta.imported ? " · 手动导入" : ""}</span>` : ""}</div>`
       : "";
-    const isAi = problem.source === "ai_generated";
     box.innerHTML = drillHeadHtml("做题检漏",
         badge("blue", tier) + sourceBadge(problem) +
         (problem.cross ? badge("slate", "跨专题") : "") +
         `<span class="meta">${session.pos + 1}/${total} · ${drillModeLabel(session)}</span>`) +
       `<div class="sp-drill-progress"><i style="width:${pct}%"></i></div>
       ${aiHtml}
-      <div class="sprint-card">
-        ${kpText ? `<div class="meta sp-drill-kps">关联考点：${esc(kpText)}</div>` : ""}
-        ${problem.title ? `<div class="meta">${esc(problem.title)}</div>` : ""}
+      <div class="sprint-card sp-drill-card" data-drill-section="stem">
+        ${kpHtml}
+        ${titleHtml}
         ${drillStemHtml(problem)}
         ${problem.url ? `<div class="actions"><a class="btn small ghost" href="${esc(problem.url)}" target="_blank" rel="noreferrer">OJ 原题链接</a></div>` : ""}
       </div>
-      ${kpDrawerShell(problem)}
-      <div class="sprint-card">
-        <div class="sec-title">渐进提示 ${used}/${hints.length}</div>
-        ${hintsHtml || `<div class="meta">先自己做；卡壳再逐级展开提示，或展开上方关联知识点抽屉回查讲义。</div>`}
+      <div class="sprint-card sp-drill-card" data-drill-section="hints">
+        ${hintsTitleHtml}
         ${answerHtml}
         ${pitfallHtml}
-        <div class="actions" style="margin-top:8px">
-          <button class="btn small" data-drill-hint ${used >= hints.length ? "disabled" : ""}>下一级提示</button>
-          <button class="btn small" data-drill-reveal>展开全部${problem.answer_md ? "提示与解答" : "提示链"}</button>
-        </div>
+        ${hintActionsHtml}
+        ${aiSolutionBtnHtml}
+        ${solHtml}
       </div>
-      <div class="sprint-card">
-        <div class="sec-title">自评回写</div>
-        <label class="meta" style="display:block;margin-bottom:6px">回写知识砖
-          <select data-drill-brick style="max-width:100%;min-height:30px;border:1px solid var(--line);border-radius:8px;padding:2px 6px;background:#fff">${brickOptions}</select></label>
+      <div class="sprint-card sp-drill-card sp-drill-actionbar" data-drill-section="actions">
         <div class="sp-drill-grade">
           <button class="btn small" data-drill-grade="red" style="color:var(--red)">红 · 不会</button>
           <button class="btn small" data-drill-grade="yellow" style="color:var(--amber)">黄 · 模糊</button>
           <button class="btn small" data-drill-grade="green" style="color:var(--green)">绿 · 会</button>
         </div>
-        <div class="actions" style="margin-top:8px">
-          ${isAi ? `<span class="meta">AI 补题仅用于复测，不再嵌套生成变式。</span>`
-            : `<button class="btn small" data-drill-variant="${esc(problem.problem_id)}"
-                ${DRILL.variantBusy ? "disabled" : ""}>AI 同构变式复测</button>
-              <span class="meta">主动触发 · 生成后插入本轮原题之后；红/黄自动记入跨轮错题本。</span>`}
+        <div class="sp-drill-nav">
+          <button class="btn small" data-drill-nav="prev" ${session.pos === 0 ? "disabled" : ""}>上一题</button>
+          <button class="btn small" data-drill-nav="next">下一题</button>
+          <button class="btn small ghost" data-drill-skip>跳过</button>
         </div>
+        <span class="sp-drill-keys" data-drill-keys>快捷键：Space 提示/答案 · 1/2/3 红/黄/绿 · ←/→ 上一题/下一题 · k 知识点</span>
       </div>
-      <div class="sp-drill-nav">
-        <button class="btn small" data-drill-nav="prev" ${session.pos === 0 ? "disabled" : ""}>上一题</button>
-        <button class="btn small" data-drill-nav="next">下一题</button>
-        <button class="btn small ghost" data-drill-skip>跳过</button>
-      </div>`;
+      <div class="sprint-card sp-drill-card" data-drill-section="brick">
+        <div class="sec-title" style="margin:2px 0 2px">回写知识砖</div>
+        ${brickSelectHtml}
+      </div>
+      ${kpDrawerShell(problem)}`;
     F.renderMath(box);
+    if(showAiSolution && !(solKey in SOLUTION_CACHE) && !SOLUTION_FETCHED[solKey]){
+      SOLUTION_FETCHED[solKey] = true;
+      F.api("/api/drill/solution?course=" + encodeURIComponent(DRILL.slug) +
+        "&problem_id=" + encodeURIComponent(problem.problem_id))
+        .then(data=>{
+          const sol = (data && data.solution) || null;
+          SOLUTION_CACHE[solKey] = sol;
+          if(sol && LAST_PANEL && DRILL.active) renderSprint(LAST_PANEL);
+        })
+        .catch(()=>{ SOLUTION_CACHE[solKey] = null; });
+    }
   }
 
   function renderDrillFinished(box){
@@ -783,6 +957,82 @@
     }
   }
 
+  async function gradeCurrent(panel, box, rating){
+    const select = box.querySelector("[data-drill-brick-select]");
+    const brickId = select ? select.value : "";
+    const res = await drillAction("drill.grade", {
+      rating: rating, brick_id: brickId, write: !!brickId});
+    if(res){
+      if(res.mastery_record) F.toast("已回写知识砖：" + res.mastery_record.status);
+      renderSprint(panel);
+    }
+  }
+
+  function isTypingTarget(target){
+    if(!target) return false;
+    const tag = String(target.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" ||
+      !!target.isContentEditable;
+  }
+
+  function activeDrillContext(){
+    if(!DRILL.active || DRILL.busy) return null;
+    if(!LAST_PANEL || !LAST_PANEL.offsetParent) return null;
+    if(document.body.classList.contains("drawer-open")) return null;
+    const session = DRILL.session;
+    if(!session || DRILL.resumeOffer) return null;
+    if(session.pos >= (session.queue || []).length) return null;
+    const problem = session.queue[session.pos];
+    if(!problem) return null;
+    const box = LAST_PANEL.querySelector("#sp-sprint");
+    return box ? {session, problem, box, panel: LAST_PANEL} : null;
+  }
+
+  async function drillShortcutAction(name, args){
+    const res = await drillAction(name, args || {});
+    if(res && LAST_PANEL) renderSprint(LAST_PANEL);
+  }
+
+  function onDrillKeydown(ev){
+    if(ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if(isTypingTarget(ev.target)) return;
+    const ctx = activeDrillContext();
+    if(!ctx) return;
+    const {session, problem, box, panel} = ctx;
+    const state = (session.results || {})[problem.problem_id] || {};
+    const hints = problem.hints || [];
+    const used = Math.min(Number(state.hints_used || 0), hints.length);
+    const hasAnswer = !!(problem.answer_md && String(problem.answer_md).trim());
+    const key = ev.key;
+    if(ev.code === "Space" || key === " " || key === "Spacebar"){
+      ev.preventDefault();
+      if(used < hints.length) drillShortcutAction("drill.hint");
+      else if(!state.revealed && (hasAnswer || hints.length))
+        drillShortcutAction("drill.reveal");
+      return;
+    }
+    if(key === "1" || key === "2" || key === "3"){
+      ev.preventDefault();
+      const rating = {"1": "red", "2": "yellow", "3": "green"}[key];
+      gradeCurrent(panel, box, rating);
+      return;
+    }
+    if(key === "ArrowLeft" || key === "ArrowRight"){
+      ev.preventDefault();
+      drillShortcutAction("drill.nav", {dir: key === "ArrowLeft" ? "prev" : "next"});
+      return;
+    }
+    if(key === "k" || key === "K"){
+      const drawer = box.querySelector("details[data-kp-drawer]");
+      if(!drawer) return;
+      ev.preventDefault();
+      drawer.open = !drawer.open;
+      if(drawer.open && drawer.scrollIntoView)
+        drawer.scrollIntoView({block: "nearest", behavior: "smooth"});
+      return;
+    }
+  }
+
   function bindDrill(panel, box){
     const rerender = ()=>renderSprint(panel);
     const back = box.querySelector("[data-drill-back]");
@@ -835,19 +1085,11 @@
     };
     const hint = box.querySelector("[data-drill-hint]");
     if(hint) hint.onclick = async ()=>{ if(await drillAction("drill.hint")) rerender(); };
-    const reveal = box.querySelector("[data-drill-reveal]");
-    if(reveal) reveal.onclick = async ()=>{ if(await drillAction("drill.reveal")) rerender(); };
+    box.querySelectorAll("[data-drill-reveal]").forEach(btn=>{
+      btn.onclick = async ()=>{ if(await drillAction("drill.reveal")) rerender(); };
+    });
     box.querySelectorAll("[data-drill-grade]").forEach(btn=>{
-      btn.onclick = async ()=>{
-        const select = box.querySelector("[data-drill-brick]");
-        const brickId = select ? select.value : "";
-        const res = await drillAction("drill.grade", {
-          rating: btn.dataset.drillGrade, brick_id: brickId, write: !!brickId});
-        if(res){
-          if(res.mastery_record) F.toast("已回写知识砖：" + res.mastery_record.status);
-          rerender();
-        }
-      };
+      btn.onclick = ()=>gradeCurrent(panel, box, btn.dataset.drillGrade);
     });
     box.querySelectorAll("[data-drill-nav]").forEach(btn=>{
       btn.onclick = async ()=>{ if(await drillAction("drill.nav", {dir: btn.dataset.drillNav})) rerender(); };
@@ -860,6 +1102,8 @@
     if(weakbook) weakbook.onclick = ()=>openWeakBook(panel, DRILL.slug);
     const variant = box.querySelector("[data-drill-variant]");
     if(variant) variant.onclick = ()=>runVariant(panel, box, variant.dataset.drillVariant);
+    const solBtn = box.querySelector("[data-drill-solution]");
+    if(solBtn) solBtn.onclick = ()=>runSolution(panel, box, solBtn.dataset.drillSolution);
     box.querySelectorAll("[data-kp-drawer]").forEach(drawer=>{
       drawer.addEventListener("toggle", ()=>{
         if(drawer.open) loadKpDrawer(panel, box, drawer);
@@ -893,6 +1137,48 @@
       DRILL.variantBusy = false;
       renderSprint(panel);
     }
+  }
+
+  async function runSolution(panel, box, problemId){
+    if(DRILL.solutionBusy) return;
+    DRILL.solutionBusy = true;
+    renderSprint(panel);
+    F.toast("AI 参考解答生成中（本地助手直调，约 1 分钟）…");
+    try{
+      const res = await F.api("/api/action", {method: "POST",
+        body: JSON.stringify({action: "drill.solution",
+          args: {course: DRILL.slug, problem_id: problemId || ""}}),
+        timeoutMs: 150000});
+      if(res.mode === "generated" && res.solution){
+        SOLUTION_CACHE[DRILL.slug + "|" + (res.problem_id || problemId)] = res.solution;
+        F.toast("已生成参考解答（AI 生成，需自行核验）");
+      }else{
+        openSolutionPromptDrawer(res);
+      }
+    }catch(err){
+      F.toast(err.message);
+    }finally{
+      DRILL.solutionBusy = false;
+      renderSprint(panel);
+    }
+  }
+
+  function openSolutionPromptDrawer(res){
+    const prompt = String(res.prompt || "");
+    F.openDrawer("AI 参考解答 · Prompt 复制", `
+      <div class="sp-ai-notice">${esc(res.notice || "AI 生成参考解答，需自行核验。")}</div>
+      ${res.reason ? `<div class="meta">${esc(res.reason)}</div>` : ""}
+      <div class="sec-title">复制 Prompt 到任意 AI 助手生成完整解答</div>
+      <textarea class="sp-var-textarea" id="sp-sol-prompt" readonly>${esc(prompt)}</textarea>
+      <div class="actions" style="margin:8px 0">
+        <button class="btn small primary" id="sp-sol-copy">复制 Prompt</button>
+        <button class="btn small" id="sp-sol-ask">填入网页助手输入框</button>
+      </div>
+      <div class="meta">降级路径不落盘、不覆盖题源；后端直调可用时结果会缓存在本地会话状态以便复用。</div>`);
+    const copyBtn = document.getElementById("sp-sol-copy");
+    if(copyBtn) copyBtn.onclick = ()=>F.copyPlainText(prompt, "解题 Prompt");
+    const askBtn = document.getElementById("sp-sol-ask");
+    if(askBtn) askBtn.onclick = ()=>{ F.closeDrawer(); F.askAssistant(prompt); };
   }
 
   function openVariantPromptDrawer(res){
@@ -1816,7 +2102,22 @@
     });
   }
 
+  function syncRecallCardVisibility(){
+    const card = (LAST_PANEL && LAST_PANEL.querySelector("#sp-recall-card")) ||
+      document.getElementById("sp-recall-card");
+    const sprint = (LAST_PANEL && LAST_PANEL.querySelector("#sp-sprint")) ||
+      document.getElementById("sp-sprint");
+    const hide = !!(focusCourse && DRILL.active && DRILL.slug === focusCourse);
+    if(card){
+      card.hidden = hide;
+      card.style.display = hide ? "none" : "";
+    }
+    const shell = sprint && sprint.closest ? sprint.closest(".card") : null;
+    if(shell) shell.classList.toggle("sp-drill-focus", hide);
+  }
+
   function renderSprint(panel){
+    syncRecallCardVisibility();
     const box = panel.querySelector("#sp-sprint");
     if(!box) return;
     const courses = SPRINT.courses || [];
@@ -2008,6 +2309,8 @@
       else load(LAST_PANEL);
     }
   };
+
+  document.addEventListener("keydown", onDrillKeydown);
 
   F.registerTab("recall", function(panel){
     LAST_PANEL = panel;

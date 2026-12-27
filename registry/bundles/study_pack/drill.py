@@ -32,6 +32,7 @@ from .bricks import schedule_review
 
 SCHEMA_VERSION = "2.0"
 STATE_REL = Path("plugin_data") / "study_pack" / "drill_state.json"
+KP_OVERRIDES_NAME = "kp_lecture_overrides.json"
 HISTORY_LIMIT = 500
 WEAK_BOOK_LIMIT = 300
 AI_PROBLEM_LIMIT = 120
@@ -60,6 +61,197 @@ CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
           "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
 
 AI_VERIFICATION_NOTICE = "AI 生成题（ai_generated）：需核验条件与解答严密性，不得当作真题。"
+AI_SOLUTION_NOTICE = "AI 生成参考解答，需自行核验。"
+AI_SOLUTION_LIMIT = 80
+BRICK_NUMBERING_RE = re.compile(
+    r"(定理|例题|反例|习题|例|定义|命题|推论|引理|公式|性质|注|Q)\s*"
+    r"[0-9一二三四五六七八九十]+(?:[.．\-]\d+)*\s*[：:、.]?\s*")
+PROBLEM_LIKE_RE = re.compile(
+    r"^\s*(?:Q\s*\d+|例题\s*\d+|例\s*\d+|反例\s*\d+|习题\s*\d+)")
+MATH_SEGMENT_RE = re.compile(
+    r"\$\$(.+?)\$\$|\$(.+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]", re.DOTALL)
+MULTIVAR_RE = re.compile(
+    r"二元|多元|二重|三重|偏导|偏微分|\\partial|∂|全微分|方向导数|梯度|Hessian|"
+    r"雅可比|隐函数|拉格朗日乘|曲面积分|曲线积分|向量函数|空间曲线|空间曲面|切平面")
+GENERIC_BRICK_RE = re.compile(
+    r"^(解题思路|考前暗示|课堂直觉|本节知识点|板书|易错点|课程说明|"
+    r"本讲对应|本讲核心|课程导览|知识地图|本章小结|\d*[.．、]?\s*作业讲评)")
+STOP_TEXT_TOKENS = frozenset({
+    "期末", "期中", "秋季", "春季", "季期", "秋期", "春期",
+    "证明", "计算", "讨论", "求解", "已知", "下列", "满足",
+    "题目", "问题", "答案", "解析", "方法", "步骤", "说明", "理由",
+    "教材", "印刷", "刷页",
+})
+UNARY_BUCKETS = frozenset({
+    "极限与连续", "导数与微分", "中值定理与导数应用", "不定积分",
+    "定积分", "定积分应用", "微分方程", "级数",
+})
+CALCULUS_BUCKET_RULES = (
+    ("微分方程", r"微分方程|常微分|一阶线性微分|二阶常系数"),
+    ("级数", r"级数|幂级数|傅里叶|收敛半径|收敛域|数项级数|泰勒级数"),
+    ("向量代数与空间解析几何",
+     r"向量代数|空间解析几何|空间平面|空间直线|平面方程|直线方程|二次曲面|旋转曲面|"
+     r"柱面|空间曲线|向量积|数量积|混合积|空间直角坐标|三维空间|平行六面体|四面体|"
+     r"平面的方程"),
+    ("多元函数微分学",
+     r"多元函数|二元函数|偏导|全微分|方向导数|梯度|隐函数|雅可比|拉格朗日乘|条件极值|"
+     r"极值|Hessian|二重极限|累次极限|多元复合|二重积分|三重积分|曲线积分|曲面积分"),
+    ("不定积分", r"不定积分|原函数|换元积分|分部积分|有理函数积分|凑微分"),
+    ("定积分应用", r"定积分应用|弧长|旋转体|侧面积|变力做功|水压力|平均值"),
+    ("定积分", r"定积分|微积分基本定理|牛顿.?莱布尼茨|变上限积分|达布|可积"),
+    ("中值定理与导数应用", r"中值定理|洛必达|泰勒|Taylor|极值|凹凸|单调性|函数作图|渐近线"),
+    ("极限与连续",
+     r"极限|连续|无穷小|无穷大|epsilon|ε-δ|数列|收敛|闭区间|介值|零点定理|确界|"
+     r"实数系|上确界|下确界|柯西准则|夹逼"),
+    ("导数与微分", r"导数|微分|求导|高阶导|对数求导|隐函数求导|参数方程求导|曲率"),
+)
+
+
+def _strip_brick_numbering(text: str) -> str:
+    return BRICK_NUMBERING_RE.sub(" ", str(text or ""))
+
+
+def _plain_match_text(text: str) -> str:
+    cleaned = MATH_SEGMENT_RE.sub(" ", str(text or ""))
+    cleaned = re.sub(r"\\[A-Za-z]+", " ", cleaned).replace("$", " ")
+    cleaned = re.sub(r"[^\u4e00-\u9fffA-Za-z]+", " ", cleaned)
+    return cleaned.casefold()
+
+
+def _text_grams(text: str) -> set[str]:
+    """去公式/标点/数字后的中文与字母 2-gram（过滤年份、标点、通用词假重合）。"""
+    tokens: set[str] = set()
+    for chunk in _plain_match_text(text).split():
+        if len(chunk) >= 2:
+            tokens.update(chunk[i:i + 2] for i in range(len(chunk) - 1))
+    return tokens - STOP_TEXT_TOKENS
+
+
+def _title_key(text: str) -> str:
+    value = re.sub(r"\s+", "", str(text or "")).casefold()
+    return re.sub(r"[，。、；：（）()【】\[\]·—\-:;,.!?！？'\"]+", "", value)
+
+
+def _normalize_math_expr(text: str) -> str:
+    value = str(text or "")
+    value = re.sub(r"\\(?:left|right|displaystyle|textstyle|limits|nolimits|quad|qquad|[,;!: ])",
+                   "", value)
+    value = value.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+    value = value.replace("\\cfrac", "\\frac")
+    value = re.sub(r"\s+", "", value)
+    previous = None
+    while previous != value:
+        previous = value
+        value = re.sub(r"\{([A-Za-z0-9])\}", r"\1", value)
+    return value.strip(".,;，。；").casefold()
+
+
+def _meaningful_expr(expr: str) -> bool:
+    if len(expr) < 3 or not re.search(r"[a-z0-9\u4e00-\u9fff]", expr):
+        return False
+    if re.fullmatch(r"\([a-z],[a-z]\)", expr):
+        return False
+    if re.fullmatch(r"\(?[0-9,]+\)?", expr):
+        return False
+    if re.search(r"[<>]|\\(?:ne|leq?|geq?|in|equiv|to)\b", expr):
+        return False
+    structural = re.search(
+        r"\\frac|\^|\\sqrt|\\int|\\sum|\\lim|\\partial|\\sin|\\cos|\\tan|"
+        r"\\ln|\\log|\\exp|\\alpha|\\beta|\\gamma|\\lambda|\\theta|\\pi", expr)
+    if structural:
+        return True
+    if len(expr) < 6:
+        return False
+    if re.fullmatch(r"[a-z]\([a-z0-9,]+\)", expr):
+        return False
+    return bool(re.search(r"[+\-*/=]", expr))
+
+
+def _read_brace_group(text: str, pos: int) -> tuple[str, int]:
+    if pos >= len(text) or text[pos] != "{":
+        return "", pos
+    depth = 0
+    idx = pos
+    while idx < len(text):
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[pos + 1:idx], idx + 1
+        idx += 1
+    return "", pos
+
+
+def _iter_fraction_parts(expr: str):
+    idx = 0
+    while True:
+        match = re.search(r"\\frac\s*\{", expr[idx:])
+        if not match:
+            break
+        open_pos = idx + match.end() - 1
+        num, after_num = _read_brace_group(expr, open_pos)
+        den_pos = after_num
+        while den_pos < len(expr) and expr[den_pos].isspace():
+            den_pos += 1
+        den, after_den = _read_brace_group(expr, den_pos)
+        if num and den:
+            yield num, den
+            idx = after_den
+        else:
+            idx = idx + match.start() + 1
+
+
+def _core_math_exprs(text: str) -> set[str]:
+    """抽取题干/砖标题中的核心数学表达式并规范化（去空格、dfrac→frac、单字符花括号）。
+
+    同时收集 \\frac{A}{B} 整体与分子/分母分量（如 x^2y、x^4+y^2），供精确重合加权。
+    """
+    source = str(text or "")
+    segments = [next((g for g in m.groups() if g is not None), "")
+                for m in MATH_SEGMENT_RE.finditer(source)]
+    segments = [seg for seg in segments if seg]
+    if not segments:
+        segments = [source]
+    out: set[str] = set()
+
+    def add(expr: str) -> None:
+        normalized = _normalize_math_expr(expr)
+        if _meaningful_expr(normalized):
+            out.add(normalized)
+        for num, den in _iter_fraction_parts(normalized):
+            frac = _normalize_math_expr("\\frac{" + num + "}{" + den + "}")
+            if _meaningful_expr(frac):
+                out.add(frac)
+            for part in (num, den):
+                piece = _normalize_math_expr(part)
+                if _meaningful_expr(piece):
+                    out.add(piece)
+
+    for segment in segments:
+        add(segment)
+        for side in re.split(r"(?<![<>!\\])=(?!=)", segment):
+            if side != segment:
+                add(side)
+    return out
+
+
+def _is_multivar_text(text: str) -> bool:
+    return bool(MULTIVAR_RE.search(str(text or "")))
+
+
+def _is_multivar_brick(brick: dict) -> bool:
+    hay = " ".join([str(brick.get("title") or ""),
+                    str(brick.get("lecture_title") or ""),
+                    " ".join(str(k) for k in brick.get("kp_hints") or [])])
+    return _is_multivar_text(hay)
+
+
+def _calculus_topic_bucket(text: str) -> str:
+    for name, pattern in CALCULUS_BUCKET_RULES:
+        if re.search(pattern, str(text or "")):
+            return name
+    return ""
 
 
 def _stamp(now: datetime | None = None) -> str:
@@ -77,6 +269,74 @@ def _read_json(path: Path, default: Any) -> Any:
 def _grams(text: str, n: int = 2) -> set[str]:
     text = "".join(str(text or "").split()).casefold()
     return {text[i:i + n] for i in range(max(0, len(text) - n + 1))}
+
+
+def load_kp_overrides(knowledge_map_dir: Path) -> dict[str, dict]:
+    """轻量讲次旁挂覆盖：kp_id -> {lecture_date, lecture_dates, ...}。
+
+    缺失/损坏/字段非法时静默降级为空表；绝不改写 kp_sources.json。
+    """
+    payload = _read_json(Path(knowledge_map_dir) / KP_OVERRIDES_NAME, {})
+    raw = payload.get("overrides") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for kp_id, row in raw.items():
+        if not isinstance(row, dict):
+            continue
+        dates: list[str] = []
+        primary = str(row.get("lecture_date") or "").strip()
+        if primary:
+            dates.append(primary)
+        for item in row.get("lecture_dates") or []:
+            date = str(item or "").strip()
+            if date and date not in dates:
+                dates.append(date)
+        dates = [d for d in dates if re.match(r"^\d{4}-\d{2}-\d{2}$", d)]
+        if not dates:
+            continue
+        clean: dict[str, Any] = {"lecture_date": dates[0],
+                                 "lecture_dates": dates}
+        for key in ("lecture_title", "lecture_file", "reason"):
+            value = str(row.get(key) or "").strip()
+            if value:
+                clean[key] = value
+        for key in ("lecture_index", "physical_page_start",
+                    "physical_page_end"):
+            value = row.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                clean[key] = value
+        out[str(kp_id)] = clean
+    return out
+
+
+def _apply_kp_override(kp: dict, override: dict | None) -> dict:
+    if not override:
+        return kp
+    comp: dict[str, Any] = {
+        "lecture_date": override["lecture_date"],
+        "lecture_dates": list(override.get("lecture_dates") or
+                              [override["lecture_date"]]),
+        "match_method": "manual_override",
+        "override_source": KP_OVERRIDES_NAME,
+    }
+    for key in ("lecture_index", "lecture_title", "lecture_file",
+                "physical_page_start", "physical_page_end"):
+        if override.get(key) not in (None, ""):
+            comp[key] = override[key]
+    if override.get("reason"):
+        comp["override_reason"] = override["reason"]
+    merged = dict(kp)
+    merged["compendium"] = comp
+    return merged
+
+
+def _kp_lecture_date(kp: dict, overrides: dict[str, dict]) -> str:
+    kp_id = str(kp.get("kp_id") or "")
+    ov = overrides.get(kp_id)
+    if ov:
+        return str(ov["lecture_date"])
+    return str((kp.get("compendium") or {}).get("lecture_date") or "")
 
 
 def _chapter_sort_key(name: str) -> tuple:
@@ -133,13 +393,13 @@ def load_problems(kp_sources_path: Path) -> dict[str, dict]:
     桶名回退：``bucket`` → ``chapter_title``（线代按章）→ ``algorithm_bucket``。
     """
     km = _read_json(Path(kp_sources_path), {})
+    overrides = load_kp_overrides(Path(kp_sources_path).parent)
     by_kp = km.get("by_kp_id") or {}
     problems: dict[str, dict] = {}
     for kp in by_kp.values():
         if not isinstance(kp, dict) or kp.get("exam_scope") == "excluded":
             continue
-        comp = kp.get("compendium") or {}
-        lecture_date = str(comp.get("lecture_date") or "")
+        lecture_date = _kp_lecture_date(kp, overrides)
         rows = [row for lst in _external_problem_lists(kp)
                 for row in lst if isinstance(row, dict)]
         for problem in rows:
@@ -237,6 +497,7 @@ def load_oj_problems(workspace: Any, slug: str) -> dict[str, dict]:
     except Exception:  # noqa: BLE001 - OJ 旁挂损坏时优雅降级
         return {}
     by_kp = km.get("by_kp_id") or {}
+    overrides = load_kp_overrides(km_dir)
     oj_links = _read_json(km_dir / "oj_kp_links.json", {})
     link_kps: dict[str, list] = {}
     for link in oj_links.get("links") or []:
@@ -260,8 +521,7 @@ def load_oj_problems(workspace: Any, slug: str) -> dict[str, dict]:
             kps.append({
                 "kp_id": str(kp_id), "name": str(kp.get("name") or ""),
                 "scope": str(kp.get("exam_scope") or ""),
-                "lecture_date": str((kp.get("compendium") or {})
-                                    .get("lecture_date") or ""),
+                "lecture_date": _kp_lecture_date(kp, overrides),
             })
         for kp_id, kp_name in link_kps.get(pid, []):
             kp = by_kp.get(kp_id) or {}
@@ -271,8 +531,7 @@ def load_oj_problems(workspace: Any, slug: str) -> dict[str, dict]:
             kps.append({
                 "kp_id": kp_id, "name": kp_name or str(kp.get("name") or ""),
                 "scope": str(kp.get("exam_scope") or ""),
-                "lecture_date": str((kp.get("compendium") or {})
-                                    .get("lecture_date") or ""),
+                "lecture_date": _kp_lecture_date(kp, overrides),
             })
         hints = [str(h) for h in item.get("hints") or [] if str(h).strip()]
         row = {
@@ -324,6 +583,7 @@ def _bank_row(question: dict) -> dict:
         "tier": "exam",
         "buckets": [chapter] if chapter else [],
         "kps": [],
+        "cross": False,
         "ai_meta": None,
     }
 
@@ -381,6 +641,29 @@ def load_sources(workspace: Any, slug: str, course: dict | None = None
             merged.setdefault(pid, row)
     for row in bank:
         merged.setdefault(row["problem_id"], row)
+    calculus_catalog = any(
+        row.get("book_id") in ("advanced-math-b1", "math-analysis-1")
+        for row in ext_bank.values())
+    if calculus_catalog:
+        for row in bank:
+            hay = " ".join([str(row.get("title") or ""),
+                            str(row.get("stem_md") or "")[:400],
+                            str(row.get("answer_md") or "")[:400]])
+            topic = _calculus_topic_bucket(hay)
+            if topic:
+                buckets = row.setdefault("buckets", [])
+                if topic not in buckets:
+                    buckets.append(topic)
+        for row in note.values():
+            anchor = row.get("note_anchor") or {}
+            hay = " ".join([str(row.get("title") or ""),
+                            str(anchor.get("lecture_stem") or ""),
+                            " ".join(str(b) for b in row.get("buckets") or [])])
+            topic = _calculus_topic_bucket(hay)
+            if topic:
+                buckets = row.setdefault("buckets", [])
+                if topic not in buckets:
+                    buckets.append(topic)
     return {"ext": ext_bank, "note": note, "oj": oj, "bank": bank,
             "ai": ai, "merged": merged}
 
@@ -441,6 +724,8 @@ def load_brick_index(bricks_dir: Path, index_path: Path) -> dict[str, list[dict]
             "title": str(brick.get("title") or ""),
             "kind": str(brick.get("kind") or ""),
             "kp_hints": [str(k) for k in brick.get("kp_hints") or []],
+            "lecture_title": str(lecture.get("title") or ""),
+            "date": date,
         } for brick in payload.get("bricks") or []
             if isinstance(brick, dict)]
         if date and rows:
@@ -450,38 +735,104 @@ def load_brick_index(bricks_dir: Path, index_path: Path) -> dict[str, list[dict]
 
 def brick_candidates(problem: dict, by_date: dict[str, list[dict]],
                      all_bricks: list[dict]) -> list[dict]:
-    """KP 名 → 关联讲次砖块标题重叠度 Top-3；讲次缺失时全库兜底。"""
+    """KP 名 → 关联讲次砖块 Top-3。
+
+    防跨章撞号：① 剥离「定理 N/例题 N/反例 N/习题 N/Q N」编号后再匹配，
+    题目/例题类砖（Q4、例 3、反例 2、习题 6…）一律按例题处理，不吃 theorem 加分；
+    ② 一元题（章节桶属一元且题干无二元/多元/偏导/∂ 等词）排除多元讲次砖；
+    ③ 名称无强命中时用去编号/去 LaTeX 题干 grams 对砖标题做文本回退；通用模板砖不入选；
+    ④ 题干核心数学表达式（规范化后的 \\frac 整体与分子/分母如 x^2y、x^4+y^2）
+    完全重合时额外加权；P2 无 KP 时用 note_anchor.lecture_date 限定本讲砖池。
+    """
     kp_names = [kp["name"] for kp in problem.get("kps") or [] if kp.get("name")]
     dates = {kp.get("lecture_date") for kp in problem.get("kps") or []
              if kp.get("lecture_date")}
+    if not dates:
+        anchor_date = str((problem.get("note_anchor") or {})
+                          .get("lecture_date") or "")
+        if anchor_date:
+            dates.add(anchor_date)
     pool: list[dict] = []
     for date in dates:
         pool.extend(by_date.get(date) or [])
     if not pool:
         pool = all_bricks
-    if not kp_names:
-        tokens = _grams(problem.get("title") or "")
-        scored = [(len(tokens & _grams(b["title"] + " " + " ".join(b["kp_hints"]))), b)
-                  for b in pool]
-    else:
-        scored = []
-        for brick in pool:
-            title = brick["title"]
-            score = 0
-            for name in kp_names:
-                if name and name in title:
+    title = str(problem.get("title") or "")
+    stem = str(problem.get("stem_md") or problem.get("latex") or "")
+    hay = title + " " + stem
+    unary_only = (any(b in UNARY_BUCKETS for b in problem.get("buckets") or [])
+                  and not _is_multivar_text(hay))
+    cleaned = [_strip_brick_numbering(n) for n in kp_names]
+    cleaned = [c for c in cleaned if c.strip()]
+    title_tokens = _text_grams(title) | _text_grams(stem[:300])
+    title_key = _title_key(title)
+    title_key_stripped = _title_key(_strip_brick_numbering(title))
+    problem_ex_nums = set(re.findall(r"(?:例题|例|反例)\s*(\d+)", title))
+    problem_exprs = _core_math_exprs(hay)
+    scored = []
+    for brick in pool:
+        if unary_only and _is_multivar_brick(brick):
+            continue
+        raw_title = str(brick.get("title") or "").strip()
+        if GENERIC_BRICK_RE.match(raw_title):
+            continue
+        btitle = _strip_brick_numbering(raw_title)
+        score = 0
+        btitle_key = _title_key(raw_title)
+        if title_key and btitle_key and (
+                title_key == btitle_key or
+                (len(title_key_stripped) >= 4
+                 and title_key_stripped == _title_key(btitle))):
+            score += 12
+        if problem_ex_nums:
+            brick_ex_nums = set(re.findall(
+                r"(?:例题|例|反例)\s*(\d+)", raw_title))
+            if problem_ex_nums & brick_ex_nums:
+                score += 6
+        if cleaned:
+            for name in cleaned:
+                if name in btitle:
                     score += 4
-                elif len(_grams(name) & _grams(title)) >= 2:
+                elif len(_grams(name) & _grams(btitle)) >= 2:
                     score += 1
-            if brick["kind"] in ("theorem", "definition"):
+        if score == 0:
+            overlap = len(title_tokens & _text_grams(btitle))
+            if overlap >= 2:
+                score = overlap
+        expr_bonus = 0
+        if problem_exprs:
+            expr_hits = problem_exprs & _core_math_exprs(raw_title)
+            frac_hits = [e for e in expr_hits if "\\frac" in e]
+            other_hits = [e for e in expr_hits if "\\frac" not in e]
+            if frac_hits:
+                expr_bonus = 10 * min(len(frac_hits), 2) + sum(
+                    5 if len(e) >= 5 else 3 for e in other_hits)
+                expr_bonus = min(expr_bonus, 16)
+            elif other_hits:
+                # 仅分子/分母分量重合时给低权重，避免不同分式共用子式挤掉整式命中
+                expr_bonus = min(sum(5 if len(e) >= 5 else 3
+                                     for e in other_hits), 3)
+        score += expr_bonus
+        if score > 0:
+            kind = str(brick.get("kind") or "")
+            if PROBLEM_LIKE_RE.match(raw_title):
                 score += 1
-            scored.append((score, brick))
+            elif kind in ("theorem", "definition"):
+                score += 2
+            elif kind == "example":
+                score += 1
+        scored.append((score, brick))
     scored.sort(key=lambda pair: -pair[0])
-    seen, out = set(), []
+    seen, seen_titles, out = set(), set(), []
     for score, brick in scored:
         if score <= 0 or brick["brick_id"] in seen:
             continue
+        brick_key = _title_key(brick.get("title") or "")
+        if brick_key and brick_key in seen_titles:
+            continue
         seen.add(brick["brick_id"])
+        if brick_key:
+            seen_titles.add(brick_key)
         out.append(brick)
         if len(out) >= 3:
             break
@@ -501,6 +852,60 @@ def _attach_candidates(queue: list[dict], by_date: dict[str, list[dict]],
             if brick["brick_id"] not in {b["brick_id"] for b in merged}:
                 merged.append(brick)
         problem["candidates"] = merged
+
+
+def _compute_candidates(workspace: Any, slug: str, problem: dict,
+                        by_date: dict[str, list[dict]] | None = None,
+                        all_bricks: list[dict] | None = None) -> list[dict]:
+    """显式锚点优先，其余用当前 brick_candidates 算法补足 Top-3。"""
+    if by_date is None:
+        paths = workspace.paths(slug)
+        by_date = load_brick_index(paths["bricks_dir"], paths["bricks_index"])
+    if all_bricks is None:
+        all_bricks = [b for rows in by_date.values() for b in rows]
+    known = {b["brick_id"]: b for b in all_bricks}
+    merged = [known[b] for b in problem.get("brick_ids") or [] if b in known][:3]
+    for brick in brick_candidates(problem, by_date, all_bricks):
+        if len(merged) >= 3:
+            break
+        if brick["brick_id"] not in {b["brick_id"] for b in merged}:
+            merged.append(brick)
+    return merged
+
+
+def _repair_session_candidates(workspace: Any, slug: str, session: dict
+                               ) -> dict:
+    """旧算法留下的候选砖与当前算法不一致时，仅刷新候选字段（保留进度/结果）。"""
+    queue = session.get("queue") or []
+    if not queue:
+        return session
+    paths = workspace.paths(slug)
+    by_date = load_brick_index(paths["bricks_dir"], paths["bricks_index"])
+    all_bricks = [b for rows in by_date.values() for b in rows]
+    updates: dict[str, list[dict]] = {}
+    for problem in queue:
+        fresh = _compute_candidates(workspace, slug, problem, by_date, all_bricks)
+        stored_ids = [str(b.get("brick_id") or "")
+                      for b in problem.get("candidates") or []
+                      if isinstance(b, dict)]
+        if stored_ids != [str(b.get("brick_id") or "") for b in fresh]:
+            updates[str(problem.get("problem_id") or "")] = fresh
+    if not updates:
+        return session
+    captured: dict[str, Any] = {}
+
+    def mutator(course_state: dict) -> None:
+        sess = course_state.get("session")
+        if not sess:
+            return
+        for row in sess.get("queue") or []:
+            pid = str(row.get("problem_id") or "")
+            if pid in updates:
+                row["candidates"] = updates[pid]
+        captured["session"] = sess
+
+    _update(workspace, slug, mutator)
+    return captured.get("session") or session
 
 
 # ------------------------------------------------------------ 组卷 ----
@@ -542,7 +947,28 @@ def build_gradient_queue(problems: dict[str, dict], bucket: str,
         return picked
 
     queue: list[dict] = []
-    screened = take("easy", max(0, screen), ("mid", "hard"))
+    screen_need = max(0, screen)
+    screened: list[dict] = []
+    if screen_need:
+        # 快筛优先：有 answer_md 的 P1 真题 / P2 笔记·习题课原题（避免首题塞无解答外部题）
+        preferred = [p for p in pool
+                     if str(p.get("answer_md") or "").strip()
+                     and p.get("source") in ("bank", "note", "exercise", "selftest")]
+        bank_pref = [p for p in preferred if p.get("source") == "bank"]
+        other_pref = [p for p in preferred if p.get("source") != "bank"]
+        rng.shuffle(bank_pref)
+        rng.shuffle(other_pref)
+        for problem in bank_pref + other_pref:
+            if len(screened) >= screen_need:
+                break
+            if problem["problem_id"] in used:
+                continue
+            used.add(problem["problem_id"])
+            row = dict(problem)
+            row["tier"] = "screen"
+            screened.append(row)
+    if len(screened) < screen_need:
+        screened.extend(take("easy", screen_need - len(screened), ("mid", "hard")))
     for row in screened:
         row["tier"] = "screen"
     queue.extend(screened)
@@ -754,9 +1180,12 @@ def _update(workspace: Any, slug: str, mutator) -> dict[str, Any]:
             course["weak_book"] = {}
         if not isinstance(course.get("ai_problems"), dict):
             course["ai_problems"] = {}
+        if not isinstance(course.get("ai_solutions"), dict):
+            course["ai_solutions"] = {}
         mutator(course)
         course["history"] = course["history"][-HISTORY_LIMIT:]
         _trim_weak_book(course)
+        _trim_ai_solutions(course)
         state["schema_version"] = SCHEMA_VERSION
         state["updated_at"] = _stamp()
         atomic_write_json(path, state)
@@ -781,6 +1210,16 @@ def _trim_weak_book(course: dict) -> None:
                                 .get("generated_at") or ""))
         for pid in droppable[:len(ai) - AI_PROBLEM_LIMIT]:
             ai.pop(pid, None)
+
+
+def _trim_ai_solutions(course: dict) -> None:
+    sols = course.get("ai_solutions") or {}
+    if len(sols) <= AI_SOLUTION_LIMIT:
+        return
+    ordered = sorted(
+        sols, key=lambda pid: str((sols[pid] or {}).get("generated_at") or ""))
+    for pid in ordered[:len(sols) - AI_SOLUTION_LIMIT]:
+        sols.pop(pid, None)
 
 
 def _done_ids(course: dict) -> set[str]:
@@ -808,7 +1247,10 @@ def session_view(session: dict | None) -> dict[str, Any]:
 def get_session(workspace: Any, slug: str) -> dict[str, Any]:
     state = _load_state(workspace)
     course = state["courses"].get(str(slug or "")) or {}
-    return session_view(course.get("session"))
+    session = course.get("session")
+    if session and session.get("pos", 0) < len(session.get("queue") or []):
+        session = _repair_session_candidates(workspace, slug, session)
+    return session_view(session)
 
 
 def buckets_view(workspace: Any, slug: str) -> dict[str, Any]:
@@ -826,7 +1268,7 @@ def buckets_view(workspace: Any, slug: str) -> dict[str, Any]:
         buckets.append({
             "name": name, "total": len(pool),
             "easy": tiers["easy"], "mid": tiers["mid"], "hard": tiers["hard"],
-            "cross": sum(1 for p in pool if p["cross"]),
+            "cross": sum(1 for p in pool if p.get("cross")),
             "p1": sum(1 for p in pool if p["source"] == "bank"),
             "p2": sum(1 for p in pool if p["source"] in NOTE_SOURCES),
             "p3": sum(1 for p in pool if p["source"] in EXTERNAL_SOURCES),
@@ -1195,20 +1637,7 @@ def kp_view(workspace: Any, slug: str, problem_id: str = "") -> dict[str, Any]:
         raise ValueError("没有可回查的题目（先开始会话或指定 problem_id）。")
     paths = workspace.paths(slug)
     course_dir = workspace.course_dir(slug)
-    candidates = problem.get("candidates") or []
-    if not candidates:
-        by_date = load_brick_index(paths["bricks_dir"], paths["bricks_index"])
-        all_bricks = [b for rows in by_date.values() for b in rows]
-        candidates = brick_candidates(problem, by_date, all_bricks)
-        explicit = {b["brick_id"]: b for b in all_bricks}
-        merged = [explicit[b] for b in problem.get("brick_ids") or []
-                  if b in explicit][:3]
-        for brick in candidates:
-            if len(merged) >= 3:
-                break
-            if brick["brick_id"] not in {b["brick_id"] for b in merged}:
-                merged.append(brick)
-        candidates = merged
+    candidates = _compute_candidates(workspace, slug, problem)
     try:
         library = load_library(course_dir)
     except BricksError:
@@ -1243,11 +1672,16 @@ def kp_view(workspace: Any, slug: str, problem_id: str = "") -> dict[str, Any]:
         })
     km = _read_json(paths["kp_sources"], {})
     by_kp = km.get("by_kp_id") or {}
+    overrides = load_kp_overrides(paths["knowledge_map_dir"])
     video_refs: list[dict] = []
     compendium: dict[str, Any] = {}
     seen_videos: set[str] = set()
     for kp_ref in problem.get("kps") or []:
-        kp = by_kp.get(str(kp_ref.get("kp_id") or "")) or {}
+        kp_id = str(kp_ref.get("kp_id") or "")
+        kp = by_kp.get(kp_id) or {}
+        override = overrides.get(kp_id)
+        if override:
+            kp = _apply_kp_override(kp, override)
         for ref in kp.get("video_refs") or []:
             key = f"{ref.get('video_file')}@{ref.get('start_sec')}"
             if key in seen_videos:
@@ -1266,9 +1700,15 @@ def kp_view(workspace: Any, slug: str, problem_id: str = "") -> dict[str, Any]:
                 "lecture_index": comp.get("lecture_index"),
                 "lecture_title": str(comp.get("lecture_title") or ""),
                 "lecture_date": str(comp.get("lecture_date") or ""),
+                "lecture_dates": [str(d) for d in comp.get("lecture_dates") or []
+                                  if d],
+                "lecture_file": str(comp.get("lecture_file") or ""),
                 "physical_page_start": comp.get("physical_page_start"),
                 "physical_page_end": comp.get("physical_page_end"),
                 "matched_physical_pages": comp.get("matched_physical_pages") or [],
+                "match_method": str(comp.get("match_method") or ""),
+                "override_source": str(comp.get("override_source") or ""),
+                "override_reason": str(comp.get("override_reason") or ""),
             }
     anchor = problem.get("note_anchor") or {}
     sheet = paths["cheatsheets_dir"] / f"{slug}_cheatsheet.md"
@@ -1299,8 +1739,43 @@ def kp_view(workspace: Any, slug: str, problem_id: str = "") -> dict[str, Any]:
 
 
 # ------------------------------------------------------------ 覆盖度 ----
+def _kp_lecture_meta(kp_id: str, by_kp: dict,
+                     overrides: dict[str, dict]) -> dict:
+    override = overrides.get(kp_id)
+    if override:
+        return {"lecture_date": override["lecture_date"],
+                "lecture_dates": list(override.get("lecture_dates") or
+                                      [override["lecture_date"]])}
+    kp = by_kp.get(kp_id) or {}
+    comp = kp.get("compendium") or {}
+    date = str(comp.get("lecture_date") or "")
+    dates = [str(d) for d in comp.get("lecture_dates") or [] if d]
+    if not dates and date:
+        dates = [date]
+    return {"lecture_date": date, "lecture_dates": dates}
+
+
+def _enrich_coverage_kps(rows: Any, by_kp: dict,
+                         overrides: dict[str, dict]) -> list[dict]:
+    out: list[dict] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        meta = _kp_lecture_meta(str(row.get("kp_id") or ""), by_kp, overrides)
+        if not item.get("lecture_date") and meta["lecture_date"]:
+            item["lecture_date"] = meta["lecture_date"]
+        if not item.get("lecture_dates") and meta["lecture_dates"]:
+            item["lecture_dates"] = meta["lecture_dates"]
+        out.append(item)
+    return out
+
+
 def coverage_view(workspace: Any, slug: str) -> dict[str, Any]:
     paths = workspace.paths(slug)
+    km = _read_json(paths["kp_sources"], {})
+    by_kp = km.get("by_kp_id") or {}
+    overrides = load_kp_overrides(paths["knowledge_map_dir"])
     report = _read_json(paths["knowledge_map_dir"] / "coverage_report.json", {})
     if report:
         return {
@@ -1312,12 +1787,14 @@ def coverage_view(workspace: Any, slug: str) -> dict[str, Any]:
             "bank_scopes": report.get("bank_scopes") or {},
             "note_problems": int(report.get("note_problems") or 0),
             "note_pending": int(report.get("note_pending") or 0),
-            "zero_kps": (report.get("zero_kps") or [])[:80],
-            "thin_kps": (report.get("thin_kps") or [])[:80],
+            "zero_kps": _enrich_coverage_kps(
+                report.get("zero_kps"), by_kp, overrides)[:80],
+            "thin_kps": _enrich_coverage_kps(
+                report.get("thin_kps"), by_kp, overrides)[:80],
             "thin_buckets": report.get("thin_buckets") or [],
             "lecture_coverage": report.get("lecture_coverage") or [],
+            "kp_overrides": len(overrides),
         }
-    km = _read_json(paths["kp_sources"], {})
     note = _read_json(paths["knowledge_map_dir"] / "note_problems.json", {})
     bank = _read_json(paths["question_bank"], {})
     oj_links = _read_json(paths["knowledge_map_dir"] / "oj_kp_links.json", {})
@@ -1333,11 +1810,12 @@ def coverage_view(workspace: Any, slug: str) -> dict[str, Any]:
             p2_by_kp[str(kp_id)] = p2_by_kp.get(str(kp_id), 0) + 1
     zero, thin = [], []
     totals = {"core_kp": 0, "p1": 0, "p2": 0, "p3": 0, "zero": 0, "thin": 0}
-    for kp_id, kp in (km.get("by_kp_id") or {}).items():
+    for kp_id, kp in by_kp.items():
         if not isinstance(kp, dict) or kp.get("exam_scope") in ("excluded", "prereq"):
             continue
         if kp.get("exam_scope") and kp.get("exam_scope") != "core":
             continue
+        meta = _kp_lecture_meta(str(kp_id), by_kp, overrides)
         p1 = sum(1 for r in (kp.get("past_exams") or {}).get("refs") or []
                  if r.get("source_nature") == "past_exam")
         p3 = sum(len(lst) for lst in _external_problem_lists(kp)) \
@@ -1349,19 +1827,21 @@ def coverage_view(workspace: Any, slug: str) -> dict[str, Any]:
         totals["p3"] += p3
         total = p1 + p2 + p3
         if total == 0:
-            zero.append({"kp_id": str(kp_id), "name": str(kp.get("name") or "")})
+            zero.append({"kp_id": str(kp_id), "name": str(kp.get("name") or ""),
+                         **meta})
             totals["zero"] += 1
         elif total <= 2:
             thin.append({"kp_id": str(kp_id), "name": str(kp.get("name") or ""),
-                         "total": total})
+                         "total": total, **meta})
             totals["thin"] += 1
     return {"ok": True, "course": slug, "sidecar": False,
-            "generated_at": _stamp(), "kp_index_empty": not (km.get("by_kp_id")),
+            "generated_at": _stamp(), "kp_index_empty": not by_kp,
             "totals": totals, "bank_questions": len(bank.get("questions") or []),
             "bank_scopes": {}, "note_problems": len(note.get("problems") or []),
             "note_pending": len(note.get("pending_review") or []),
             "zero_kps": zero[:80], "thin_kps": thin[:80],
-            "thin_buckets": [], "lecture_coverage": []}
+            "thin_buckets": [], "lecture_coverage": [],
+            "kp_overrides": len(overrides)}
 
 
 # ------------------------------------------------------------ AI 同构变式 ----
@@ -1471,7 +1951,7 @@ def _parse_variant_json(reply: str) -> dict:
         candidates.append(text[first:last + 1])
     for cand in candidates:
         repaired = _repair_json_escapes(cand)
-        for attempt in (cand, repaired, _remove_trailing_commas(repaired)):
+        for attempt in (repaired, _remove_trailing_commas(repaired), cand):
             try:
                 obj = json.loads(attempt)
             except ValueError:
@@ -1671,3 +2151,117 @@ def import_variant(workspace: Any, slug: str, *, origin_problem_id: str,
     if captured.get("session") is not None:
         result.update(session_view(captured["session"]))
     return result
+
+# ------------------------------------------------------------ AI 参考解答 ----
+def _solution_prompt(problem: dict) -> str:
+    kp_names = "、".join(str(kp.get("name") or "")
+                         for kp in problem.get("kps") or [] if kp.get("name"))
+    stem = str(problem.get("stem_md") or problem.get("latex") or "")
+    hints = "\n".join(f"- {h}" for h in problem.get("hints") or [])
+    return (
+        "请为下面这道课程题目写出完整、逐步、严密的参考解答，供学生自检核对：\n"
+        "要求：给出关键思路、完整推导步骤与最终答案；数学公式用 LaTeX（$...$ 或 $$...$$）；\n"
+        "不要修改或编造题目条件；若题目本身缺条件，请明确指出。\n"
+        f"题目标题：{problem.get('title') or '（无）'}\n"
+        f"关联考点：{kp_names or '（见题干）'}\n"
+        f"题干：\n{stem[:3000]}\n"
+        f"已有渐进提示（可作线索，请补全为完整解答）：\n{hints[:1200] or '（无）'}\n\n"
+        "只输出一个 JSON 对象（不要代码围栏、不要多余文字），字段：\n"
+        '{"solution_md":"完整参考解答（Markdown + LaTeX）","answer_summary":"最终答案一句话"}'
+    )
+
+
+def _parse_solution_json(reply: str) -> str:
+    text = str(reply or "").strip()
+    text = re.sub(r"```(?:json|JSON)?", "", text)
+    first, last = text.find("{"), text.rfind("}")
+    candidates = []
+    if first != -1 and last > first:
+        candidates.append(text[first:last + 1])
+    for cand in candidates:
+        repaired = _repair_json_escapes(cand)
+        for attempt in (repaired, _remove_trailing_commas(repaired), cand):
+            try:
+                obj = json.loads(attempt)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                sol = str(obj.get("solution_md") or obj.get("answer_md")
+                          or obj.get("solution") or "").strip()
+                if sol:
+                    return sol
+    stripped = text.strip()
+    if len(stripped) >= 40 and not stripped.startswith("{"):
+        return stripped
+    raise ValueError("AI 回复中没有可解析的参考解答。")
+
+
+def solution_view(workspace: Any, slug: str, problem_id: str = "") -> dict[str, Any]:
+    course = _load_state(workspace)["courses"].get(str(slug or "")) or {}
+    pid = str(problem_id or "").strip()
+    entry = (course.get("ai_solutions") or {}).get(pid)
+    return {"ok": True, "course": slug, "problem_id": pid,
+            "solution": entry if isinstance(entry, dict) else None}
+
+
+def generate_solution(workspace: Any, slug: str, *, problem_id: str = "",
+                      mode: str = "auto") -> dict[str, Any]:
+    """用户主动触发的 AI 完整解答（仅限无 answer_md 的题），缓存于 drill_state.ai_solutions。"""
+    from src.common.llm import LLMError, client_for
+    course = _load_state(workspace)["courses"].get(str(slug or "")) or {}
+    problem = _problem_by_id(workspace, slug, course, str(problem_id or ""))
+    if not problem:
+        raise ValueError("没有可生成解答的题目（先开始会话或指定 problem_id）。")
+    pid = str(problem.get("problem_id") or "")
+    if str(problem.get("answer_md") or "").strip():
+        raise ValueError("本题已有参考解答，无需 AI 补解。")
+    prompt = _solution_prompt(problem)
+    mode = str(mode or "auto").strip().casefold()
+    if mode == "prompt":
+        return {"ok": True, "mode": "prompt", "prompt": prompt,
+                "problem_id": pid, "notice": AI_SOLUTION_NOTICE}
+    client = client_for(workspace)
+    if client is None:
+        return {"ok": True, "mode": "prompt", "prompt": prompt,
+                "problem_id": pid,
+                "reason": "工作台 LLM 未启用，已降级为复制解题 Prompt。",
+                "notice": AI_SOLUTION_NOTICE}
+    system_base = "你只输出一个严格 JSON 对象，不输出任何解释或代码围栏。"
+    system_strict = (system_base +
+                     " JSON 字符串内的 LaTeX 反斜杠必须双写（例如 \\\\frac、\\\\int），"
+                     "确保标准 json.loads 可直接解析；不要尾逗号。")
+    solution = None
+    last_err: Exception | None = None
+    for attempt, system in enumerate((system_base, system_strict)):
+        try:
+            reply = client.complete(prompt, system=system)
+            solution = _parse_solution_json(reply)
+            break
+        except (LLMError, OSError) as exc:
+            last_err = exc
+            break
+        except ValueError as exc:
+            last_err = exc
+            if attempt == 0:
+                continue
+            break
+    if solution is None:
+        return {"ok": True, "mode": "prompt", "prompt": prompt,
+                "problem_id": pid,
+                "reason": f"AI 解答生成失败（{last_err}），可复制解题 Prompt 手动生成。",
+                "notice": AI_SOLUTION_NOTICE}
+    row = {
+        "problem_id": pid,
+        "title": str(problem.get("title") or "")[:80],
+        "solution_md": solution,
+        "generated_at": _stamp(),
+        "backend": str(getattr(client, "mode", "") or "llm"),
+        "notice": AI_SOLUTION_NOTICE,
+    }
+
+    def mutator(course_state: dict) -> None:
+        course_state.setdefault("ai_solutions", {})[pid] = row
+
+    _update(workspace, slug, mutator)
+    return {"ok": True, "mode": "generated", "solution": row,
+            "problem_id": pid, "notice": AI_SOLUTION_NOTICE}

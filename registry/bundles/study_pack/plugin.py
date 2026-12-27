@@ -134,6 +134,7 @@ get_drill_session = routes.get_drill_session
 get_drill_kp = routes.get_drill_kp
 get_drill_coverage = routes.get_drill_coverage
 get_drill_weak = routes.get_drill_weak
+get_drill_solution = routes.get_drill_solution
 post_notes_pin = routes.post_notes_pin
 post_notes_make_brick = routes.post_notes_make_brick
 post_ingest_wrong_image = routes.post_ingest_wrong_image
@@ -162,6 +163,7 @@ action_drill_nav = routes.action_drill_nav
 action_drill_redo = routes.action_drill_redo
 action_drill_variant = routes.action_drill_variant
 action_drill_variant_import = routes.action_drill_variant_import
+action_drill_solution = routes.action_drill_solution
 
 hook_import_bricks = importer.hook_import_bricks
 hook_import_questions = importer.hook_import_questions
