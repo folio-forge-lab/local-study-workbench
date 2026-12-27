@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 from typing import Any
 
 from src.common import review_modes as review_mode_rules
 from src.common.workspace import Workspace
 from src.web.ocr import resolve_vision_hook
-from . import compendiums, notes, review_state, views
+from . import compendiums, drill, notes, review_state, views
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
 from .exam import create_paper, grade_answer, reveal_hint
@@ -356,3 +357,145 @@ def action_coding_rootcause(
         str(args.get("target_id") or ""),
         verdict=str(args.get("verdict") or ""),
         tags=list(tags or []))
+
+
+# ------------------------------------------------------------ 梯度刷题 ----
+def get_drill_buckets(workspace: Workspace,
+                      payload: dict[str, Any] | None = None,
+                      query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.buckets_view(workspace, slug)
+
+
+def get_drill_session(workspace: Workspace,
+                      payload: dict[str, Any] | None = None,
+                      query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.get_session(workspace, slug)
+
+
+def get_drill_kp(workspace: Workspace,
+                 payload: dict[str, Any] | None = None,
+                 query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.kp_view(workspace, slug, _query_value(query, "problem_id"))
+
+
+def get_drill_coverage(workspace: Workspace,
+                       payload: dict[str, Any] | None = None,
+                       query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.coverage_view(workspace, slug)
+
+
+def get_drill_weak(workspace: Workspace,
+                   payload: dict[str, Any] | None = None,
+                   query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.weak_view(workspace, slug)
+
+
+def action_drill_start(workspace: Workspace,
+                       args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.start_session(
+        workspace, binding.course_slug,
+        mode=str(args.get("mode") or "gradient"),
+        bucket=str(args.get("bucket") or ""),
+        screen=int(args.get("screen") if args.get("screen") is not None else 2),
+        per_tier=int(args.get("per_tier") if args.get("per_tier") is not None else 2),
+        count=int(args.get("count") if args.get("count") is not None else 6),
+        seed=args.get("seed"),
+        force=bool(args.get("force")),
+        sources=str(args.get("sources") or "all"),
+        include_variants=bool(args.get("include_variants", True)))
+
+
+def action_drill_hint(workspace: Workspace,
+                      args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.reveal_hint(workspace, binding.course_slug)
+
+
+def action_drill_reveal(workspace: Workspace,
+                        args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.reveal_all(workspace, binding.course_slug)
+
+
+def action_drill_grade(workspace: Workspace,
+                       args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.grade(
+        workspace, binding.course_slug,
+        rating=str(args.get("rating") or ""),
+        brick_id=str(args.get("brick_id") or ""),
+        write=bool(args.get("write", True)))
+
+
+def action_drill_skip(workspace: Workspace,
+                      args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.skip(workspace, binding.course_slug)
+
+
+def action_drill_nav(workspace: Workspace,
+                     args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.navigate(workspace, binding.course_slug,
+                          str(args.get("dir") or ""))
+
+
+def action_drill_redo(workspace: Workspace,
+                      args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.redo_weak(workspace, binding.course_slug)
+
+
+def action_drill_variant(workspace: Workspace,
+                         args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.generate_variant(
+        workspace, binding.course_slug,
+        problem_id=str(args.get("problem_id") or ""),
+        mode=str(args.get("mode") or "auto"))
+
+
+def action_drill_variant_import(workspace: Workspace,
+                                args: dict[str, Any] | None = None
+                                ) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    problem = args.get("problem")
+    if isinstance(problem, str):
+        try:
+            problem = json.loads(problem)
+        except ValueError:
+            raise ValueError("problem 不是合法 JSON。") from None
+    return drill.import_variant(
+        workspace, binding.course_slug,
+        origin_problem_id=str(args.get("origin_problem_id") or ""),
+        problem=problem)

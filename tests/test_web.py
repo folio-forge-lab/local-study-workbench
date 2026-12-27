@@ -68,6 +68,11 @@ class WebTests(unittest.TestCase):
             return response.status, json.loads(
                 response.read().decode("utf-8"))
 
+    def test_favicon_returns_204_no_content(self) -> None:
+        status, body, headers = self._get("/favicon.ico")
+        self.assertEqual(status, 204)
+        self.assertEqual(body, b"")
+
     def test_base_tabs_plugins_and_offline_katex(self) -> None:
         status, body, _headers = self._get("/")
         self.assertEqual(status, 200)

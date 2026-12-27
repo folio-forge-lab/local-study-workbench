@@ -689,6 +689,9 @@ class WebHandler(BaseHTTPRequestHandler):
         if path == LOCAL_BOOTSTRAP_PATH:
             self._handle_local_bootstrap()
             return
+        if path == "/favicon.ico":
+            self._send(b"", status=204, content_type="image/x-icon")
+            return
         auth = self._authorize(parsed)
         allowed = bool(auth.get("allowed"))
         via_query = bool(auth.get("via_query"))
