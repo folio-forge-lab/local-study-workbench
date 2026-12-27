@@ -1,7 +1,7 @@
 {
   "id": "study_pack",
   "name": "学习与考试（Study Pack）",
-  "version": "1.3.7",
+  "version": "2.0.0",
   "host_api": "1.6",
   "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。支持五档 review_mode（笔试 / 抽背 / 机试靶向 / 独立备考 / 免考空间）按考型定制视图。笔试主线首屏为「做题检漏」：统一 4 级题源（P1 真题 / P2 笔记例题与习题课 / P3 外部题库·OJ 梯度 / P4 AI 同构变式），按章梯度、笔记专练、跨章综合、真题模考与跨轮薄弱错题本；做题卡片带题源/阶段徽章、渐进提示、关联知识点抽屉（Top-3 砖完整正文 + 回放定位）与红黄绿自评回写；AI 变式仅用户主动触发并显式标记 ai_generated。抽背翻卡先测后看、红黄重练；机试看板复用 OJ 三步提示与题型矩阵；笔记栏内置合订本与资料汇编专区。",
   "default_enabled": false,
@@ -174,6 +174,16 @@
       "method": "GET",
       "path": "/api/drill/solution",
       "handler": "get_drill_solution"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drill/job",
+      "handler": "get_drill_job"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drill/job/cancel",
+      "handler": "post_drill_job_cancel"
     }
   ],
   "actions": [
@@ -260,6 +270,18 @@
     {
       "id": "drill.solution",
       "handler": "action_drill_solution"
+    },
+    {
+      "id": "drill.collapse",
+      "handler": "action_drill_collapse"
+    },
+    {
+      "id": "drill.jump",
+      "handler": "action_drill_jump"
+    },
+    {
+      "id": "drill.reformat",
+      "handler": "action_drill_reformat"
     }
   ],
   "import_hooks": [

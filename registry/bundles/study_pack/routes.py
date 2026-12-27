@@ -421,6 +421,31 @@ def get_drill_solution(workspace: Workspace,
         workspace, slug, _query_value(query, "problem_id"))
 
 
+def get_drill_job(workspace: Workspace,
+                  payload: dict[str, Any] | None = None,
+                  query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    job_id = _query_value(query, "id") or _query_value(query, "job_id")
+    return drill.get_job(workspace, slug, job_id)
+
+
+def post_drill_job_cancel(workspace: Workspace,
+                          payload: dict[str, Any] | None = None,
+                          query: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    payload = payload or {}
+    slug = str(payload.get("course") or _query_value(query, "course")).strip()
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    job_id = str(payload.get("id") or payload.get("job_id")
+                 or _query_value(query, "id") or "").strip()
+    return drill.cancel_job(workspace, slug, job_id)
+
+
 def action_drill_start(workspace: Workspace,
                        args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
@@ -470,12 +495,28 @@ def action_drill_skip(workspace: Workspace,
     return drill.skip(workspace, binding.course_slug)
 
 
+def action_drill_collapse(workspace: Workspace,
+                          args: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.collapse_answer(workspace, binding.course_slug)
+
+
 def action_drill_nav(workspace: Workspace,
                      args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
     return drill.navigate(workspace, binding.course_slug,
                           str(args.get("dir") or ""))
+
+
+def action_drill_jump(workspace: Workspace,
+                      args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.jump_to_problem(
+        workspace, binding.course_slug, str(args.get("problem_id") or ""))
 
 
 def action_drill_redo(workspace: Workspace,
@@ -489,7 +530,7 @@ def action_drill_variant(workspace: Workspace,
                          args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
-    return drill.generate_variant(
+    return drill.submit_variant_job(
         workspace, binding.course_slug,
         problem_id=str(args.get("problem_id") or ""),
         mode=str(args.get("mode") or "auto"))
@@ -502,10 +543,12 @@ def action_drill_variant_import(workspace: Workspace,
     binding = _require_course(workspace, args)
     problem = args.get("problem")
     if isinstance(problem, str):
+        text = problem.strip()
         try:
-            problem = json.loads(problem)
+            problem = json.loads(text)
         except ValueError:
-            raise ValueError("problem 不是合法 JSON。") from None
+            # 新协议：允许直接粘贴 <<<STEM>>>... 分段 Markdown 文本导入
+            problem = text
     return drill.import_variant(
         workspace, binding.course_slug,
         origin_problem_id=str(args.get("origin_problem_id") or ""),
@@ -517,7 +560,18 @@ def action_drill_solution(workspace: Workspace,
                           ) -> dict[str, Any]:
     args = args or {}
     binding = _require_course(workspace, args)
-    return drill.generate_solution(
+    return drill.submit_solution_job(
+        workspace, binding.course_slug,
+        problem_id=str(args.get("problem_id") or ""),
+        mode=str(args.get("mode") or "auto"))
+
+
+def action_drill_reformat(workspace: Workspace,
+                          args: dict[str, Any] | None = None
+                          ) -> dict[str, Any]:
+    args = args or {}
+    binding = _require_course(workspace, args)
+    return drill.submit_reformat_job(
         workspace, binding.course_slug,
         problem_id=str(args.get("problem_id") or ""),
         mode=str(args.get("mode") or "auto"))

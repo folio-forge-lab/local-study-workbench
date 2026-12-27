@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -48,6 +50,46 @@ def _note_row(pid, source_type, title, stem, answer, **extra):
     }
     row.update(extra)
     return row
+
+
+VARIANT_PROTOCOL_OK = """<<<STEM>>>
+求 $$\\lim_{x\\to 0}\\frac{\\sin x}{x}$$ 的值（$x\\ne 0$）。
+<<<HINTS>>>
+- 用重要极限
+- 注意定义域前提
+<<<SOLUTION>>>
+由 $x\\ne 0$ 时
+$$
+\\begin{aligned}
+\\lim_{x\\to 0}\\frac{\\sin x}{x} &= 1
+\\end{aligned}
+$$
+所以结论为
+$$
+\\boxed{1}
+$$
+<<<SELF_CHECK>>>
+取 $x=0.1$ 时 $\\frac{\\sin 0.1}{0.1}\\approx 0.998$，符号与边界一致。
+<<<META_JSON>>>
+{"title":"变式：重要极限","difficulty":1,"kp_names":["重要极限"],"change_summary":"换函数","answer_summary":"1"}
+"""
+
+SOLUTION_PROTOCOL_OK = """<<<SOLUTION>>>
+当 $x\\ne 0$ 时，由重要极限
+$$
+\\begin{aligned}
+\\lim_{x\\to 0}\\frac{\\sin x}{x} &= 1
+\\end{aligned}
+$$
+故最终结论为
+$$
+\\boxed{1}
+$$
+<<<SELF_CHECK>>>
+取 $x=0.1$ 验算得约 $0.998$，与结论 $1$ 一致；符号正确。
+<<<META_JSON>>>
+{"answer_summary":"1","preconditions":["$x\\ne 0$"]}
+"""
 
 
 class DrillSourcesBase(unittest.TestCase):
@@ -430,7 +472,7 @@ class VariantTests(DrillSourcesBase):
         self.assertIn("A", data["stem_md"])
         self.assertIn('"引号"', data["stem_md"])
 
-    def test_generate_variant_retry_on_parse_failure(self):
+    def test_generate_variant_protocol_success(self):
         from unittest import mock
         self.start(mode="note", count=1, seed=7, force=True)
 
@@ -438,23 +480,77 @@ class VariantTests(DrillSourcesBase):
             mode = "cli"
 
             def __init__(self):
-                self.calls = []
-                self.replies = [
-                    "抱歉我无法输出 JSON。",  # 第一次：不可解析
-                    '```json\n{"stem_md":"变式 $\\\\frac12$","answer_md":"解","hints":["h"]}\n```',
-                ]
+                self.calls = 0
 
             def complete(self, prompt, *, system=""):
-                self.calls.append(system)
-                return self.replies[len(self.calls) - 1]
+                self.calls += 1
+                self.assert_system = system
+                return VARIANT_PROTOCOL_OK
 
         fake = FakeClient()
         with mock.patch("src.common.llm.client_for", return_value=fake):
             result = drill.generate_variant(self.workspace, self.slug, mode="auto")
         self.assertEqual(result["mode"], "generated")
-        self.assertEqual(len(fake.calls), 2)
-        self.assertIn("双写", fake.calls[1])
-        self.assertIn("\\frac", result["problem"]["stem_md"])
+        self.assertEqual(fake.calls, 1)
+        row = result["problem"]
+        self.assertIn("\\frac", row["stem_md"])
+        self.assertIn("\\begin{aligned}", row["answer_md"])
+        self.assertIn("\\boxed", row["answer_md"])
+        self.assertIn("0.998", row["self_check"])
+        self.assertEqual(row["answer_summary"], "1")
+        self.assertEqual(row["protocol_version"], drill.PROTOCOL_VERSION)
+        self.assertEqual(result["placement"], "session")
+        self.assertIn("需核验", row["ai_meta"]["notice"])
+        self.assertIn("<<<SELF_CHECK>>>", drill._variant_prompt({"stem_md": "x"}))
+        self.assertIn("\\frac", drill._variant_prompt({"stem_md": "x"}))
+
+    def test_generate_variant_invalid_reply_no_retry_degrades_to_prompt(self):
+        from unittest import mock
+        self.start(mode="note", count=1, seed=7, force=True)
+
+        class GarbageClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                return "完全不是分段协议的自然语言回答"
+
+        fake = GarbageClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            result = drill.generate_variant(self.workspace, self.slug, mode="auto")
+        self.assertEqual(result["mode"], "prompt")
+        self.assertEqual(fake.calls, 1)
+        self.assertIn("校验失败", result["reason"])
+        self.assertIn("<<<SOLUTION>>>", result["prompt"])
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertFalse((state.get("courses", {}).get(self.slug, {})
+                          .get("ai_problems") or {}))
+
+    def test_generate_variant_missing_self_check_degrades_to_prompt(self):
+        from unittest import mock
+        self.start(mode="note", count=1, seed=7, force=True)
+        broken = VARIANT_PROTOCOL_OK.split("<<<SELF_CHECK>>>")[0] + \
+            "<<<META_JSON>>>\n" + VARIANT_PROTOCOL_OK.split("<<<META_JSON>>>")[1]
+
+        class BrokenClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                return broken
+
+        fake = BrokenClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            result = drill.generate_variant(self.workspace, self.slug, mode="auto")
+        self.assertEqual(result["mode"], "prompt")
+        self.assertEqual(fake.calls, 1)
+        self.assertIn("SELF_CHECK", result["reason"])
 
     def test_generate_variant_no_retry_on_transport_error(self):
         from unittest import mock
@@ -478,25 +574,18 @@ class VariantTests(DrillSourcesBase):
         self.assertEqual(fake.calls, 1)
         self.assertIn("超时", result["reason"])
 
-    def test_generate_variant_prompt_after_two_parse_failures(self):
-        from unittest import mock
+    def test_import_variant_accepts_markdown_protocol_text(self):
         self.start(mode="note", count=1, seed=7, force=True)
-
-        class GarbageClient:
-            mode = "cli"
-
-            def __init__(self):
-                self.calls = 0
-
-            def complete(self, prompt, *, system=""):
-                self.calls += 1
-                return "完全不是 JSON 的自然语言回答"
-
-        fake = GarbageClient()
-        with mock.patch("src.common.llm.client_for", return_value=fake):
-            result = drill.generate_variant(self.workspace, self.slug, mode="auto")
-        self.assertEqual(result["mode"], "prompt")
-        self.assertEqual(fake.calls, 2)
+        session = drill.get_session(self.workspace, self.slug)["session"]
+        origin = session["queue"][0]["problem_id"]
+        result = routes.action_drill_variant_import(self.workspace, {
+            "course": self.slug, "origin_problem_id": origin,
+            "problem": VARIANT_PROTOCOL_OK})
+        self.assertEqual(result["mode"], "imported")
+        row = result["problem"]
+        self.assertIn("\\begin{aligned}", row["answer_md"])
+        self.assertIn("0.998", row["self_check"])
+        self.assertTrue(row["ai_meta"]["imported"])
 
 
 class RouteWiringTests(DrillSourcesBase):
@@ -616,23 +705,33 @@ class SolutionTests(DrillSourcesBase):
         self.assertIn("未启用", res["reason"])
         self.assertIsNone(drill.solution_view(self.workspace, self.slug, "b1-1")["solution"])
 
-    def test_solution_generated_cached_and_parsed_dirty(self):
+    def test_solution_generated_cached_from_protocol(self):
         from unittest import mock
 
         class Fake:
             mode = "cli"
 
-            def complete(self, prompt, *, system=""):
-                return '```json\n{"solution_md":"**解**：$\\frac{1}{2}$ 完成","answer_summary":"1/2"}\n```'
+            def __init__(self):
+                self.calls = 0
 
-        with mock.patch("src.common.llm.client_for", return_value=Fake()):
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                return SOLUTION_PROTOCOL_OK
+
+        fake = Fake()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
             res = drill.generate_solution(self.workspace, self.slug,
                                           problem_id="b1-1", mode="auto")
         self.assertEqual(res["mode"], "generated")
-        self.assertIn("\\frac", res["solution"]["solution_md"])
-        self.assertIn("需自行核验", res["solution"]["notice"])
+        self.assertEqual(fake.calls, 1)
+        row = res["solution"]
+        self.assertIn("\\frac", row["solution_md"])
+        self.assertIn("\\begin{aligned}", row["solution_md"])
+        self.assertIn("0.998", row["self_check"])
+        self.assertEqual(row["answer_summary"], "1")
+        self.assertIn("需自行核验", row["notice"])
         cached = drill.solution_view(self.workspace, self.slug, "b1-1")["solution"]
-        self.assertEqual(cached["solution_md"], res["solution"]["solution_md"])
+        self.assertEqual(cached["solution_md"], row["solution_md"])
         state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
         self.assertIn("b1-1", state["courses"][self.slug]["ai_solutions"])
 
@@ -642,7 +741,7 @@ class SolutionTests(DrillSourcesBase):
             drill.generate_solution(self.workspace, self.slug,
                                     problem_id="np-1", mode="auto")
 
-    def test_solution_retry_on_parse_failure_and_no_retry_on_transport(self):
+    def test_solution_invalid_output_no_retry_and_transport_no_retry(self):
         from unittest import mock
         from src.common.llm import LLMError
 
@@ -655,15 +754,16 @@ class SolutionTests(DrillSourcesBase):
             def complete(self, prompt, *, system=""):
                 self.calls += 1
                 if self.calls == 1:
-                    return "抱歉无法给出 JSON"
-                return '{"solution_md":"第二步给出完整解答正文，长度足够。"}'
+                    return "抱歉无法给出分段协议"
+                return SOLUTION_PROTOCOL_OK
 
         fake = TwoShot()
         with mock.patch("src.common.llm.client_for", return_value=fake):
             res = drill.generate_solution(self.workspace, self.slug,
                                           problem_id="b1-1", mode="auto")
-        self.assertEqual(res["mode"], "generated")
-        self.assertEqual(fake.calls, 2)
+        self.assertEqual(res["mode"], "prompt")
+        self.assertEqual(fake.calls, 1)
+        self.assertIn("校验失败", res["reason"])
 
         class FailClient:
             mode = "cli"
@@ -682,6 +782,7 @@ class SolutionTests(DrillSourcesBase):
         self.assertEqual(res2["mode"], "prompt")
         self.assertEqual(fail.calls, 1)
         self.assertIn("超时", res2["reason"])
+        self.assertIsNone(drill.solution_view(self.workspace, self.slug, "b1-1")["solution"])
 
     def test_variant_parser_pure_frac_not_corrupted(self):
         data = drill._parse_variant_json('{"stem_md":"$\\frac12$","answer_md":"a"}')
@@ -845,34 +946,533 @@ class LectureOverrideTests(DrillSourcesBase):
 
 
 class RecallDrillUiRegressionTests(unittest.TestCase):
-    def test_recall_js_anti_spoiler_shortcuts_and_compact_layout(self):
-        js = (ROOT / "registry" / "bundles" / "study_pack" / "web"
-              / "recall.js").read_text(encoding="utf-8")
+    def _assets(self):
+        base = ROOT / "registry" / "bundles" / "study_pack" / "web"
+        return ((base / "recall.js").read_text(encoding="utf-8"),
+                (base / "drill_ui.js").read_text(encoding="utf-8"))
+
+    def test_recall_js_is_thin_mount_and_drill_ui_owns_drill(self):
+        recall, drill_ui = self._assets()
+        for token in ("ensureDrillUi", "FolioForgeDrill", "drill-focus-mode",
+                      "sp-sprint-header", "sp-recall-card",
+                      "syncRecallCardVisibility", "F.registerTab",
+                      "entryHtml", "bindEntry", "loadMeta", "renderActive"):
+            self.assertIn(token, recall, token)
+        # 刷题实现已彻底拆出 recall.js，仅保留入口挂载与视图切换
+        for token in ("function renderDrillProblem", "function renderDrillSetup",
+                      "data-drill-brick-select", "SELF_CHECK",
+                      "data-drill-variant", "data-drill-reformat"):
+            self.assertNotIn(token, recall, token)
         for token in (
-                "显示参考解答", "splitTitleSpoiler", "hasHints",
-                "data-drill-brick-select", "仅记练习 / 不写砖",
-                "drillBrickSubtitle", "drillBrickOptionLabel",
+                "显示参考解答", "收起答案", "data-drill-collapse",
+                "splitTitleSpoiler", "hasHints", "data-drill-brick-select",
+                "仅记练习 / 不写砖", "drillBrickSubtitle",
+                "drillBrickOptionLabel", "drillShortBrickTitle",
                 "收起抽屉", "data-kp-close", "data-drill-section",
-                "data-drill-keys", "onDrillKeydown", "ArrowLeft",
-                "ArrowRight", "Space", "sp-drill-actionbar",
-                "sp-drill-focus", "sp-recall-card", "syncRecallCardVisibility"):
-            self.assertIn(token, js, token)
-        self.assertNotIn("data-drill-brick-radio", js)
-        self.assertNotIn("卡壳再逐级展开提示", js)
-        # 刷题一屏顺序：题干 → 提示/解答 → 操作栏 → 回写砖下拉 → 知识点抽屉
-        start = js.index("function renderDrillProblem")
-        end = js.index("function renderDrillFinished")
-        render_js = js[start:end]
+                "data-drill-keys", "ArrowLeft", "ArrowRight", "Space",
+                "sp-drill-actionbar", "sp-conclusion", "sp-answer-src",
+                "data-drill-reformat", "立即查看这道变式", "data-drill-jump",
+                "data-job-clock", "data-job-cancel", "data-job-prompt",
+                "AI 参考 · 需核验", "drill-focus-mode", "panel.drill-focus-mode #sp-sprint-header",
+                "panel.drill-focus-mode #sp-pills", "panel.drill-focus-mode #sp-recall-card",
+                "sp-conf-chip"):
+            self.assertIn(token, drill_ui, token)
+        self.assertNotIn("data-drill-brick-radio", drill_ui)
+        self.assertNotIn("卡壳再逐级展开提示", drill_ui)
+        # 刷题一屏顺序：题干 → 提示/解答 → 操作栏（含变式按钮）→ 回写砖下拉 → 知识点抽屉
+        start = drill_ui.index("function renderDrillProblem")
+        end = drill_ui.index("function renderDrillFinished")
+        render_js = drill_ui[start:end]
         idx = [render_js.index(f'data-drill-section="{name}"')
                for name in ("stem", "hints", "actions", "brick")]
         self.assertEqual(idx, sorted(idx))
         self.assertLess(idx[-1], render_js.index("kpDrawerShell(problem)"))
+        # 变式按钮位于主操作栏附近，而非回写砖下拉右侧
+        actions_start = render_js.index('data-drill-section="actions"')
+        brick_start = render_js.index('data-drill-section="brick"')
+        actions_js = render_js[actions_start:brick_start]
+        brick_js = render_js[brick_start:]
+        self.assertIn("sp-drill-ai-row", actions_js)
+        self.assertIn("${variantControl}", actions_js)
+        self.assertIn("data-drill-variant", render_js)
+        self.assertNotIn("data-drill-variant", brick_js)
         # 防剧透：默认答案块为空，只有 state.revealed / cachedSol 才显示
-        self.assertIn("state.revealed && hasAnswer", js)
-        self.assertIn("titleRevealed && titleInfo.spoiler", js)
+        self.assertIn("state.revealed && hasAnswer", drill_ui)
+        self.assertIn("titleRevealed && titleInfo.spoiler", drill_ui)
+        # 低置信度默认选中「仅记练习 / 不写砖」
+        self.assertIn("CONFIDENT_LEVELS.includes(confidence)", drill_ui)
+        self.assertIn("!confident || !candidates.length", drill_ui)
         # 快捷键在输入控件内不生效
-        self.assertIn('tag === "select"', js)
-        self.assertIn("isTypingTarget(ev.target)", js)
+        self.assertIn('tag === "select"', drill_ui)
+        self.assertIn("isTypingTarget(ev.target)", drill_ui)
+
+
+class MarkdownProtocolTests(unittest.TestCase):
+    def test_parse_variant_protocol_multiline_frac_aligned_boxed(self):
+        data = drill.parse_variant_protocol(VARIANT_PROTOCOL_OK)
+        self.assertEqual(data["title"], "变式：重要极限")
+        self.assertIn("\\frac", data["stem_md"])
+        self.assertIn("\\begin{aligned}", data["answer_md"])
+        self.assertIn("\\boxed", data["answer_md"])
+        self.assertEqual(len(data["hints"]), 2)
+        self.assertIn("0.998", data["self_check"])
+        self.assertEqual(data["answer_summary"], "1")
+        self.assertEqual(data["protocol_version"], drill.PROTOCOL_VERSION)
+        self.assertEqual(data["difficulty"], 1)
+
+    def test_parse_solution_protocol(self):
+        data = drill.parse_solution_protocol(SOLUTION_PROTOCOL_OK)
+        self.assertIn("\\begin{aligned}", data["solution_md"])
+        self.assertIn("\\boxed", data["solution_md"])
+        self.assertIn("0.998", data["self_check"])
+        self.assertEqual(data["answer_summary"], "1")
+
+    def test_missing_critical_sections_rejected(self):
+        cases = [
+            ("STEM", lambda t: t.replace("<<<STEM>>>", "<<<NO_STEM>>>")),
+            ("SOLUTION", lambda t: t.split("<<<SOLUTION>>>")[0] +
+             "<<<META_JSON>>>\n" + t.split("<<<META_JSON>>>")[1]),
+            ("SELF_CHECK", lambda t: t.split("<<<SELF_CHECK>>>")[0] +
+             "<<<META_JSON>>>\n" + t.split("<<<META_JSON>>>")[1]),
+            ("META_JSON", lambda t: t.split("<<<META_JSON>>>")[0]),
+        ]
+        for name, mutate in cases:
+            reply = mutate(VARIANT_PROTOCOL_OK)
+            with self.assertRaises(drill.ProtocolError) as ctx:
+                drill.parse_variant_protocol(reply)
+            self.assertTrue(str(ctx.exception), name)
+
+    def test_unbalanced_dollar_rejected(self):
+        broken = VARIANT_PROTOCOL_OK.replace("（$x\\ne 0$）", "（$x\\ne 0）")
+        with self.assertRaises(drill.ProtocolError) as ctx:
+            drill.parse_variant_protocol(broken)
+        self.assertIn("不成对", str(ctx.exception))
+        broken2 = VARIANT_PROTOCOL_OK.replace("x\\ne 0$", "x\\ne 0")
+        broken2 = broken2.replace("$$\\boxed{1}$$", "$\\boxed{1}$$")
+        with self.assertRaises(drill.ProtocolError):
+            drill.parse_variant_protocol(broken2)
+
+    def test_meta_json_and_empty_conclusion_rejected(self):
+        no_summary = VARIANT_PROTOCOL_OK.replace('"answer_summary":"1"',
+                                                  '"answer_summary":""')
+        with self.assertRaises(drill.ProtocolError) as ctx:
+            drill.parse_variant_protocol(no_summary)
+        self.assertIn("结论为空", str(ctx.exception))
+        bad_json = VARIANT_PROTOCOL_OK.replace(
+            '"title":"变式：重要极限"', '"title":')
+        with self.assertRaises(drill.ProtocolError):
+            drill.parse_variant_protocol(bad_json)
+        no_title = VARIANT_PROTOCOL_OK.replace('"title":"变式：重要极限",', "")
+        with self.assertRaises(drill.ProtocolError):
+            drill.parse_variant_protocol(no_title)
+        missing_self_check = SOLUTION_PROTOCOL_OK.split("<<<SELF_CHECK>>>")[0] + \
+            "<<<META_JSON>>>\n" + SOLUTION_PROTOCOL_OK.split("<<<META_JSON>>>")[1]
+        with self.assertRaises(drill.ProtocolError):
+            drill.parse_solution_protocol(missing_self_check)
+
+    def test_legacy_json_parsers_retained(self):
+        data = drill._parse_variant_json(
+            '{"stem_md":"$\\frac12$","answer_md":"a"}')
+        self.assertIn("\\frac", data["stem_md"])
+        sol = drill._parse_solution_json(
+            '```json\n{"solution_md":"旧缓存解答正文足够长","answer_summary":"1"}\n```')
+        self.assertIn("旧缓存", sol)
+        with self.assertRaises(ValueError):
+            drill.parse_variant_protocol("纯自然语言，没有任何分段标记")
+
+
+class AsyncJobTests(DrillSourcesBase):
+    def setUp(self):
+        super().setUp()
+        drill.reset_job_manager()
+        self.addCleanup(drill.reset_job_manager)
+
+    def _start_note(self):
+        self.start(mode="note", count=2, seed=7, force=True)
+        session = drill.get_session(self.workspace, self.slug)["session"]
+        return session["queue"][0]["problem_id"]
+
+    def test_variant_job_dedupe_poll_and_success(self):
+        from unittest import mock
+        origin = self._start_note()
+        started, release = threading.Event(), threading.Event()
+
+        class SlowClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                started.set()
+                release.wait(3)
+                return VARIANT_PROTOCOL_OK
+
+        fake = SlowClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            first = drill.submit_job(self.workspace, self.slug, "variant",
+                                     origin, timeout=5)
+            self.assertEqual(first["mode"], "job")
+            self.assertIn("job_id", first)
+            self.assertIn("<<<SOLUTION>>>", first["prompt"])
+            self.assertTrue(started.wait(2))
+            second = drill.submit_job(self.workspace, self.slug, "variant",
+                                      origin, timeout=5)
+            self.assertTrue(second["deduped"])
+            self.assertEqual(second["job_id"], first["job_id"])
+            running = drill.get_job(self.workspace, self.slug, first["job_id"])
+            self.assertIn(running["job"]["status"], ("queued", "running"))
+            release.set()
+            job = drill.wait_job(self.workspace, self.slug, first["job_id"],
+                                 timeout=5)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(fake.calls, 1)
+        result = job["result"]
+        self.assertEqual(result["placement"], "session")
+        row = result["problem"]
+        self.assertEqual(row["source"], "ai_generated")
+        self.assertIn("0.998", row["self_check"])
+        self.assertIn("<<<SELF_CHECK>>>",
+                      drill._variant_prompt({"stem_md": "x"}))
+        queue_ids = [q["problem_id"] for q in result["session"]["queue"]]
+        self.assertIn(row["problem_id"], queue_ids)
+        self.assertGreater(queue_ids.index(row["problem_id"]),
+                           queue_ids.index(origin))
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertIn(row["problem_id"],
+                      state["courses"][self.slug]["ai_problems"])
+        self.assertEqual(job["backend"], "cli")
+
+    def test_variant_job_cancel_discards_result(self):
+        from unittest import mock
+        origin = self._start_note()
+        started, release = threading.Event(), threading.Event()
+
+        class BlockingClient:
+            mode = "cli"
+
+            def complete(self, prompt, *, system=""):
+                started.set()
+                release.wait(3)
+                return VARIANT_PROTOCOL_OK
+
+        with mock.patch("src.common.llm.client_for",
+                        return_value=BlockingClient()):
+            job = drill.submit_job(self.workspace, self.slug, "variant",
+                                   origin, timeout=5)
+            self.assertTrue(started.wait(2))
+            cancelled = drill.cancel_job(self.workspace, self.slug,
+                                         job["job_id"])
+            self.assertTrue(cancelled["cancelled"])
+            self.assertEqual(cancelled["job"]["status"], "cancelled")
+            release.set()
+            time.sleep(0.08)
+            after = drill.get_job(self.workspace, self.slug, job["job_id"])
+        self.assertEqual(after["job"]["status"], "cancelled")
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertFalse((state.get("courses", {}).get(self.slug, {})
+                          .get("ai_problems") or {}))
+
+    def test_variant_job_timeout_no_retry_and_no_cache(self):
+        from unittest import mock
+        origin = self._start_note()
+
+        class SlowClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                time.sleep(0.25)
+                return VARIANT_PROTOCOL_OK
+
+        fake = SlowClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            job = drill.submit_job(self.workspace, self.slug, "variant",
+                                   origin, timeout=0.05)
+            time.sleep(0.09)
+            timed = drill.get_job(self.workspace, self.slug, job["job_id"])
+            self.assertEqual(timed["job"]["status"], "timeout")
+            self.assertIn("超时", timed["job"]["reason"])
+            time.sleep(0.25)
+            again = drill.get_job(self.workspace, self.slug, job["job_id"])
+        self.assertEqual(again["job"]["status"], "timeout")
+        self.assertEqual(fake.calls, 1)
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertFalse((state.get("courses", {}).get(self.slug, {})
+                          .get("ai_problems") or {}))
+
+    def test_variant_job_transport_error_no_retry(self):
+        from unittest import mock
+        from src.common.llm import LLMError
+        origin = self._start_note()
+
+        class FailClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                raise LLMError("CLI 桥接超时")
+
+        fake = FailClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            job = drill.submit_job(self.workspace, self.slug, "variant",
+                                   origin, timeout=5)
+            done = drill.wait_job(self.workspace, self.slug, job["job_id"],
+                                  timeout=5)
+        self.assertEqual(done["status"], "failed")
+        self.assertEqual(fake.calls, 1)
+        self.assertEqual(done["fallback"], "prompt")
+        self.assertIn("超时", done["reason"])
+        self.assertIn("<<<SOLUTION>>>", done["prompt"])
+
+    def test_variant_job_invalid_output_degrades_prompt(self):
+        from unittest import mock
+        origin = self._start_note()
+
+        class GarbageClient:
+            mode = "cli"
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, prompt, *, system=""):
+                self.calls += 1
+                return "不是分段协议"
+
+        fake = GarbageClient()
+        with mock.patch("src.common.llm.client_for", return_value=fake):
+            job = drill.submit_job(self.workspace, self.slug, "variant",
+                                   origin, timeout=5)
+            done = drill.wait_job(self.workspace, self.slug, job["job_id"],
+                                  timeout=5)
+        self.assertEqual(done["status"], "invalid")
+        self.assertEqual(fake.calls, 1)
+        self.assertEqual(done["fallback"], "prompt")
+        self.assertIn("校验失败", done["reason"])
+        self.assertIn("<<<STEM>>>", done["prompt"])
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertFalse((state.get("courses", {}).get(self.slug, {})
+                          .get("ai_problems") or {}))
+
+    def test_job_needs_prompt_when_llm_disabled(self):
+        from unittest import mock
+        origin = self._start_note()
+        with mock.patch("src.common.llm.client_for", return_value=None):
+            job = drill.submit_job(self.workspace, self.slug, "variant",
+                                   origin, timeout=5)
+            done = drill.wait_job(self.workspace, self.slug, job["job_id"],
+                                  timeout=5)
+        self.assertEqual(done["status"], "needs_prompt")
+        self.assertEqual(done["fallback"], "prompt")
+        self.assertIn("未启用", done["reason"])
+        self.assertIn("<<<SOLUTION>>>", done["prompt"])
+
+    def test_solution_and_reformat_jobs_cache_separately(self):
+        from unittest import mock
+        origin = self._start_note()
+
+        class OkClient:
+            mode = "cli"
+
+            def complete(self, prompt, *, system=""):
+                return SOLUTION_PROTOCOL_OK
+
+        with mock.patch("src.common.llm.client_for", return_value=OkClient()):
+            sol_job = drill.submit_job(self.workspace, self.slug, "solution",
+                                       "b1-1", timeout=5)
+            sol_done = drill.wait_job(self.workspace, self.slug,
+                                      sol_job["job_id"], timeout=5)
+            ref_job = drill.submit_job(self.workspace, self.slug, "reformat",
+                                       origin, timeout=5)
+            ref_done = drill.wait_job(self.workspace, self.slug,
+                                      ref_job["job_id"], timeout=5)
+        self.assertEqual(sol_done["status"], "succeeded")
+        self.assertIn("0.998", sol_done["result"]["solution"]["self_check"])
+        cached = drill.solution_view(self.workspace, self.slug, "b1-1")
+        self.assertIsNotNone(cached["solution"])
+        self.assertIsNone(cached["reformat"])
+        self.assertEqual(ref_done["status"], "succeeded")
+        view = drill.solution_view(self.workspace, self.slug, origin)
+        self.assertIsNotNone(view["reformat"])
+        self.assertIsNone(view["solution"])
+        self.assertIn("\\begin{aligned}", view["reformat"]["solution_md"])
+        state = load_json(self.wb / "plugin_data" / "study_pack" / "drill_state.json")
+        self.assertIn(origin, state["courses"][self.slug]["ai_reformats"])
+
+    def test_job_route_handlers(self):
+        from unittest import mock
+        origin = self._start_note()
+        with mock.patch("src.common.llm.client_for", return_value=None):
+            started = routes.action_drill_variant(
+                self.workspace, {"course": self.slug, "problem_id": origin})
+            self.assertTrue(started["ok"])
+            self.assertIn("job_id", started)
+            view = routes.get_drill_job(self.workspace, None, {
+                "course": [self.slug], "id": [started["job_id"]]})
+            self.assertTrue(view["ok"])
+            cancelled = routes.post_drill_job_cancel(
+                self.workspace, {"course": self.slug, "id": started["job_id"]})
+            self.assertTrue(cancelled["ok"])
+            time.sleep(0.05)
+
+
+class MatcherConfidenceTests(DrillSourcesBase):
+    def test_2023_1_2_hits_taylor_peano_not_composite_definition(self):
+        bricks = [
+            {"brick_id": "L0908#b026", "kind": "definition", "kp_hints": [],
+             "lecture_title": "实数系、完备性与函数的概念", "date": "2026-09-08",
+             "title": "定义 8：复合函数（Composition；讲义 Definition 1.8）"},
+            {"brick_id": "L1029#b021", "kind": "definition", "kp_hints": [],
+             "lecture_title": "洛必达法则与泰勒公式", "date": "2026-10-29",
+             "title": "泰勒多项式与 Peano 余项"},
+            {"brick_id": "L1029#b022", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "洛必达法则与泰勒公式", "date": "2026-10-29",
+             "title": "定理 1（Peano 余项，教材印刷页 227）"},
+            {"brick_id": "L1103#b009", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "泰勒公式与极值问题初步", "date": "2026-11-03",
+             "title": "定理 4.8：带皮亚诺余项的泰勒公式（Taylor's Formula with Peano Remainder）"},
+        ]
+        problem = {
+            "problem_id": "205306-Q0018", "buckets": ["极限与连续"],
+            "title": "2023 秋季期末 · 第 1-2 题 — 复合函数展开与主项相消",
+            "stem_md": "设 $f$ 在 $0$ 处 $n+1$ 阶可导，求 "
+                       "$$\\lim_{x\\to0}\\frac{f(e^x-1)-f(x)}{x^{n+1}}$$。",
+            "answer_md": "记 $b=f^{(n+1)}(0)/(n+1)!$。Peano 形式给出展开。"
+                         "所以极限是 $\\boxed{a/[2(n-1)!]}$。",
+            "kps": [],
+        }
+        info = drill.match_problem(problem, {}, bricks)
+        self.assertEqual(info["confidence"], "method")
+        top = info["candidates"][0]
+        self.assertTrue(any(tok in top["title"] for tok in ("泰勒", "Peano", "皮亚诺")),
+                        top["title"])
+        self.assertNotIn("定义 8", top["title"])
+        self.assertNotIn("复合函数", top["title"])
+        self.assertTrue(any(s["reasons"] and any(
+            r.startswith("method:taylor_peano") for r in s["reasons"])
+            for s in info["scores"]))
+
+    def test_2022_3_2_counterexample_b012_is_top1(self):
+        bricks = [
+            {"brick_id": "L1202#b051", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "", "date": "2026-12-02",
+             "title": "Q4（完整计算）设 $z=\\dfrac{xy}{\\sqrt{x^2+y^2}}$，求 $z_x,z_y$"},
+            {"brick_id": "L1224#b014", "kind": "example", "kp_hints": [],
+             "lecture_title": "", "date": "2026-12-24",
+             "title": "反例 4：$f_4(x,y)=\\dfrac{x^2y}{x^2+y^2}$（$(x,y)\\ne(0,0)$）"},
+            {"brick_id": "L1224#b012", "kind": "example", "kp_hints": [],
+             "lecture_title": "", "date": "2026-12-24",
+             "title": "反例 2：$f_2(x,y)=\\dfrac{x^2y}{x^4+y^2}$（$(x,y)\\ne(0,0)$），$f_2(0,0)=0$"},
+        ]
+        problem = {
+            "problem_id": "205306-Q0031", "buckets": ["极限与连续"],
+            "title": "2022 秋季期末 · 第 3-2 题 — 用曲线路径判别二元极限",
+            "stem_md": "判断 $$\\lim_{(x,y)\\to(0,0)}\\frac{x^2y}{x^4+y^2}$$ 是否存在。",
+            "answer_md": "沿 $y=0$ 与 $y=x^2$ 路径极限不同。",
+            "kps": [],
+        }
+        info = drill.match_problem(problem, {}, bricks)
+        self.assertEqual(info["confidence"], "method")
+        self.assertEqual(info["candidates"][0]["brick_id"], "L1224#b012")
+        self.assertIn("#b012", info["candidates"][0]["brick_id"])
+
+    def test_1_5_5_1_hits_0915_unary_and_folds_kps(self):
+        bricks = [
+            {"brick_id": "L0915#b047", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "极限的严格定义与连续函数", "date": "2026-09-15",
+             "title": "定理 8：复合函数连续性"},
+            {"brick_id": "L1124#b031", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "多元函数的极限与连续性", "date": "2026-11-24",
+             "title": "定理 3：二元初等函数的连续性"},
+        ]
+        kp_names = ["$e^{xy}-1$ 的阶", "两个重要极限", "无穷大量与无界的区别",
+                    "含 $e^n $求和", "实数幂的定义", "等价无穷小", "连续函数与极限复合",
+                    "连续函数性质", "二元初等函数", "极限唯一性", "夹逼准则",
+                    "单调有界准则", "闭区间连续性质", "一致连续"]
+        problem = {
+            "problem_id": "1-5-5-1", "buckets": ["极限与连续"],
+            "title": "利用初等函数的连续性及定理 3 求下列极限",
+            "stem_md": "利用初等函数的连续性及定理 3 求下列极限："
+                       "$\\lim_{x\\to+\\infty}\\cos\\frac{\\sqrt{x+1}-\\sqrt{x}}{x}$。",
+            "answer_md": "", "hints": ["h1", "h2", "h3", "h4"], "kps": [
+                {"kp_id": "k1", "name": name,
+                 "lecture_date": "2026-09-15" if i < 8 else "2026-11-24"}
+                for i, name in enumerate(kp_names)],
+        }
+        info = drill.match_problem(problem, {}, bricks)
+        self.assertEqual(info["confidence"], "method")
+        top = info["candidates"][0]
+        self.assertEqual(top["brick_id"], "L0915#b047")
+        self.assertNotIn("二元", top["title"])
+        for brick in info["candidates"]:
+            self.assertNotIn("L1124", brick["brick_id"])
+        kp = info["kp_matches"]
+        self.assertEqual(kp["total"], 14)
+        self.assertLessEqual(len(kp["chosen"]), 3)
+        self.assertGreaterEqual(len(kp["rest"]), 11)
+        self.assertNotIn("二元初等函数", kp["chosen"])
+
+    def test_weak_and_none_confidence_and_overrides(self):
+        bricks = [
+            {"brick_id": "B#1", "kind": "definition", "kp_hints": [],
+             "lecture_title": "", "date": "2026-09-15",
+             "title": "函数极限连续性定义"},
+            {"brick_id": "B#2", "kind": "theorem", "kp_hints": [],
+             "lecture_title": "", "date": "2026-10-29",
+             "title": "泰勒多项式与 Peano 余项"},
+        ]
+        weak_problem = {
+            "problem_id": "w-1", "buckets": [], "kps": [],
+            "title": "函数极限与函数连续性定义",
+            "stem_md": "", "answer_md": "",
+        }
+        weak_info = drill.match_problem(weak_problem, {}, bricks)
+        self.assertIn(weak_info["confidence"], ("weak", "none"))
+        none_problem = {
+            "problem_id": "n-1", "buckets": [], "kps": [],
+            "title": "矩阵正交对角化与特征值", "stem_md": "", "answer_md": "",
+        }
+        none_info = drill.match_problem(none_problem, {}, bricks)
+        self.assertEqual(none_info["confidence"], "none")
+        self.assertEqual(none_info["candidates"], [])
+
+        save_json(self.paths["knowledge_map_dir"]
+                  / "problem_brick_overrides.json",
+                  {"schema_version": "1.0", "overrides": {
+                      "n-1": {"brick_ids": ["B#2"], "reason": "人工指定"}}})
+        overrides = drill.load_problem_overrides(
+            self.paths["knowledge_map_dir"])
+        self.assertEqual(overrides["n-1"], ["B#2"])
+        forced = drill.match_problem(none_problem, {}, bricks,
+                                     overrides=overrides)
+        self.assertEqual(forced["confidence"], "exact")
+        self.assertEqual(forced["candidates"][0]["brick_id"], "B#2")
+        (self.paths["knowledge_map_dir"]
+         / "problem_brick_overrides.json").write_text("{bad", encoding="utf-8")
+        self.assertEqual(drill.load_problem_overrides(
+            self.paths["knowledge_map_dir"]), {})
+
+
+class JobAndProtocolFrontendContractTests(unittest.TestCase):
+    def test_manifest_routes_actions_and_version(self):
+        manifest = load_json(ROOT / "registry" / "bundles" / "study_pack"
+                             / "plugin.json")
+        self.assertEqual(manifest["version"], "2.0.0")
+        routes_map = {e["path"]: e for e in manifest["api_handlers"]}
+        self.assertEqual(routes_map["/api/drill/job"]["method"], "GET")
+        self.assertEqual(routes_map["/api/drill/job/cancel"]["method"], "POST")
+        actions = {e["id"] for e in manifest["actions"]}
+        for action_id in ("drill.variant", "drill.solution", "drill.reformat",
+                          "drill.jump", "drill.collapse"):
+            self.assertIn(action_id, actions)
+        self.assertIn("drill.variant", actions)
 
 
 if __name__ == "__main__":

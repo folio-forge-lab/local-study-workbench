@@ -5,10 +5,10 @@
     {
       "id": "study_pack",
       "name": "学习与考试（Study Pack）",
-      "version": "1.3.7",
+      "version": "2.0.0",
       "host_api": "1.6",
       "category": "study",
-      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；笔试主线首屏「做题检漏」：统一 4 级题源（真题 / 笔记例题与习题课 / 外部题库·OJ 梯度 / AI 同构变式），渐进提示、关联知识点抽屉、跨轮薄弱错题本与红黄绿自评回写；抽背先测后看；笔记栏内置合订本与资料汇编专区。",
+      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；做题检漏/梯度刷题子系统 v2.0：4 级题源统一装载、三层匹配与置信度分级（low 置信默认不写砖）、Markdown 分段协议 + 异步 LLM 任务（去重/取消/不重试/校验失败降级 Prompt）与独立 drill_ui 前端；抽背先测后看；笔记栏内置合订本与资料汇编专区。",
       "source_type": "official",
       "bundle_path": "registry/bundles/study_pack",
       "verified": true,
