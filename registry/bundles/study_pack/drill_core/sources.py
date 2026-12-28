@@ -16,6 +16,7 @@ from .store import read_json as _read_json
 
 SCHEMA_VERSION = "2.0"
 KP_OVERRIDES_NAME = "kp_lecture_overrides.json"
+TEXTBOOK_TREE_NAME = "textbook_tree.json"
 
 BUCKET_ORDER = [
     "极限与连续", "导数与微分", "中值定理与导数应用", "不定积分", "定积分",
@@ -30,7 +31,8 @@ RATING_RESULT = {"again": "wrong", "hard": "partial", "good": "correct"}
 SOURCE_FILTERS = ("all", "exam", "note", "external", "wrong", "ai")
 NOTE_SOURCES = ("note", "exercise", "selftest")
 EXTERNAL_SOURCES = ("ext", "oj")
-MODES = ("gradient", "mixed", "note", "exam", "wrong")
+MODES = ("gradient", "mixed", "note", "exam", "wrong",
+         "textbook_pass", "exam_sprint")
 
 SOURCE_TYPE_BY_NOTE = {
     "note_example": "note", "exercise_class": "exercise",
@@ -504,3 +506,17 @@ def bucket_catalog(pools: dict[str, Any]) -> list[str]:
     for row in (pools.get("note") or {}).values():
         names.update(row.get("buckets") or [])
     return sorted(names, key=_chapter_sort_key)
+
+
+def textbook_tree_path(workspace: Any, slug: str) -> Path:
+    return Path(workspace.paths(slug)["knowledge_map_dir"]) / TEXTBOOK_TREE_NAME
+
+
+def load_textbook_tree(workspace: Any, slug: str) -> dict[str, Any] | None:
+    """只读装载 knowledge_map/textbook_tree.json；缺失/损坏返回 None。"""
+    payload = _read_json(textbook_tree_path(workspace, slug), {})
+    if not isinstance(payload, dict) or not isinstance(payload.get("chapters"), list):
+        return None
+    if not payload.get("chapters"):
+        return None
+    return payload

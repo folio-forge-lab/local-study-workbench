@@ -41,6 +41,7 @@
     answerView: {},
     jobs: {variant: {}, solution: {}, reformat: {}},
     notices: {variant: {}, solution: {}, reformat: {}},
+    trees: {}, homeStage: {}, expanded: {},
     lastPanel: null,
   };
 
@@ -159,6 +160,60 @@
       .sp-cov-cell b{display:block;font-size:20px}
       .sp-weak-entry{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
       .sp-var-textarea{width:100%;min-height:150px;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;box-sizing:border-box}
+      /* 教材目录 · 两阶段首页 */
+      .sp-home-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:2px 0 8px}
+      .sp-home-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .sp-home-title b{font-size:17px}
+      .sp-home-stats{font-size:12.5px;color:var(--muted)}
+      .sp-home-note{font-size:12px;color:var(--muted);margin:-2px 0 6px;line-height:1.5}
+      .sp-home-head .sp-mode-select{margin-left:auto;max-width:130px}
+      .sp-continue-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-color:var(--blue,#3b82f6);background:#f8fbff}
+      .sp-continue-title{font-weight:650;font-size:14px}
+      .sp-stage-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 8px;border-bottom:1px solid var(--line);padding-bottom:8px}
+      .sp-stage-tab{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 14px;cursor:pointer;font:inherit;font-size:13px;color:var(--text)}
+      .sp-stage-tab.active{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+      .sp-tree{display:flex;flex-direction:column;gap:8px}
+      .sp-chapter{border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
+      .sp-chapter>summary{list-style:none;cursor:pointer;padding:10px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+      .sp-chapter>summary::-webkit-details-marker{display:none}
+      .sp-chapter>summary::before{content:"▸";color:var(--muted);font-size:12px;transition:transform .15s;display:inline-block}
+      .sp-chapter[open]>summary::before{transform:rotate(90deg)}
+      .sp-chapter-title{font-weight:650;font-size:14px;min-width:0}
+      .sp-chapter-pages{font-size:12px;color:var(--muted)}
+      .sp-chapter-progress{flex:1 1 140px;min-width:120px;max-width:280px}
+      .sp-progress-bar{height:6px;background:var(--soft,#eef2f7);border-radius:3px;overflow:hidden;display:block}
+      .sp-progress-bar i{display:block;height:100%;background:var(--green,#16a34a);border-radius:3px}
+      .sp-chapter-progress .meta{font-size:11px;margin-top:2px;display:block}
+      .sp-chapter .sp-chapter-go{margin-left:auto}
+      .sp-chapter-body{padding:0 12px 10px;border-top:1px dashed var(--line)}
+      .sp-section-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 0;border-bottom:1px dashed var(--line)}
+      .sp-section-row:last-child{border-bottom:0}
+      .sp-sec-main{flex:1 1 260px;min-width:0}
+      .sp-sec-main b{font-size:13.5px}
+      .sp-sec-meta{font-size:11.5px;color:var(--muted);margin-left:6px}
+      .sp-sec-metrics{font-size:11.5px;color:var(--muted);margin-top:3px;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+      .sp-scope-tag{font-size:10.5px;padding:0 6px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+      .sp-section-row.muted{opacity:.62}
+      .sp-review-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0 2px;font-size:12.5px;color:var(--muted)}
+      .sp-out-scope{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+      .sp-out-scope-title{font-size:12px;color:var(--muted);margin-top:3px}
+      .sp-chapter.out-scope{background:#f8fafc;color:var(--muted)}
+      .sp-chapter.out-scope .sp-chapter-title{color:var(--muted)}
+      .sp-stage2{display:flex;flex-direction:column;gap:8px}
+      .sp-stage-card{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff}
+      .sp-stage-card .scc-hd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+      .sp-stage-card .scc-hd b{font-size:14px}
+      .sp-paper-list,.sp-chapter-exam-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+      .sp-tools-row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+      .sp-notes-hint{font-size:11.5px;color:var(--muted)}
+      .sp-home-library{margin-top:8px}
+      @media (max-width:640px){
+        .sp-home-head .sp-mode-select{margin-left:0}
+        .sp-chapter .sp-chapter-go{margin-left:0}
+        .sp-stage-tab{flex:1 1 46%}
+        .sp-chapter-progress{max-width:none;flex-basis:100%}
+        .sp-section-row .btn{flex:1 1 auto}
+      }
       @media (max-width:640px){
         .sp-drill-buckets{grid-template-columns:1fr 1fr}
         .sp-drill-grade .btn{flex:1 1 auto}
@@ -538,6 +593,15 @@
     if(mode === "note") return "笔记与习题课专练";
     if(mode === "exam") return "真题专练";
     if(mode === "wrong") return "薄弱错题本";
+    if(mode === "textbook_pass"){
+      const tb = session.textbook || {};
+      return esc([tb.chapter_title, tb.section_title].filter(Boolean).join(" · ")
+        || session.bucket || "按教材过一遍");
+    }
+    if(mode === "exam_sprint"){
+      const ex = session.exam || {};
+      return esc(ex.paper_title || (ex.chapter_title ? ex.chapter_title + " · 真题" : "真题冲刺"));
+    }
     return esc(session.bucket || "按章梯度");
   }
 
@@ -1229,7 +1293,7 @@
   function renderActive(panel, box){
     ensureStyles();
     D.lastPanel = panel || D.lastPanel;
-    if(!D.buckets){
+    if(!D.buckets && !D.session){
       box.innerHTML = `<div class="empty">刷题数据加载中…</div>`;
       return;
     }
@@ -1402,6 +1466,370 @@
     });
   }
 
+  /* ---------- 课程首页：教材目录 · 两阶段复习 ---------- */
+  function pageRangeText(start, end){
+    const a = Number(start || 0), b = Number(end || 0);
+    if(!a) return "";
+    if(!b || b <= a) return `教材 p.${a}`;
+    return `教材 p.${a}–${b}`;
+  }
+
+  function scopeTag(sec){
+    const scope = String(sec.scope || sec.exam_scope || "");
+    if(scope === "excluded") return sec.starred ? "选讲" : "范围外";
+    if(scope === "out_of_scope") return "未讲授";
+    if(scope === "prereq") return "先导";
+    return "";
+  }
+
+  function masteryText(node){
+    const m = (node && node.mastery) || {};
+    const parts = [];
+    if(m.red) parts.push(`<span style="color:var(--red)">红 ${m.red}</span>`);
+    if(m.yellow) parts.push(`<span style="color:var(--amber)">黄 ${m.yellow}</span>`);
+    if(m.green) parts.push(`<span style="color:var(--green)">绿 ${m.green}</span>`);
+    return parts.join(" · ");
+  }
+
+  function homeHeaderHtml(slug, course, data, stats){
+    const exam = (data && data.exam) || {};
+    const examLabel = exam.label || "考试日期未设置";
+    const statsHtml = stats
+      ? `<span class="sp-home-stats">已刷 ${Number(stats.practiced || 0)} 题 · 本轮错题 ${Number(stats.wrong_open || 0)} · 待复盘知识点 ${Number(stats.review_kps_total || 0)}</span>`
+      : "";
+    return `<div class="sprint-head sp-home-head">
+      <div class="sp-home-title"><b>${esc(course.name || courseName(slug))}</b> ${badge("blue", examLabel)}</div>
+      ${statsHtml}
+      ${bridge && bridge.modeSelectHtml ? bridge.modeSelectHtml(slug, "written") : ""}
+      <button class="btn ghost small" id="sp-exit-focus">返回全部课程</button>
+    </div>`;
+  }
+
+  function sectionRowHtml(sec){
+    const disabled = !sec.recommended || Number(sec.practice_total || 0) <= 0;
+    const tag = scopeTag(sec);
+    const mastery = masteryText(sec);
+    const pct = Math.max(0, Math.min(100, Number(sec.progress_pct || 0)));
+    return `<div class="sp-section-row ${disabled ? "muted" : ""}" data-section-row="${esc(sec.section_id)}">
+      <div class="sp-sec-main">
+        <b>${esc(sec.display_title || sec.title)}</b>
+        <span class="sp-sec-meta">${esc(pageRangeText(sec.printed_page_start, sec.printed_page_end))}${tag ? ` · ${tag}` : ""}</span>
+        <div class="sp-sec-metrics">
+          <span class="sp-progress-bar" style="width:84px"><i style="width:${pct}%"></i></span>
+          <span>已过 ${Number(sec.done || 0)}/${Number(sec.practice_total || 0)}</span>
+          <span>有解答 ${Number(sec.answer_total || 0)}</span>
+          ${Number(sec.wrong_open || 0) ? `<span>错题 ${Number(sec.wrong_open)}</span>` : ""}
+          ${mastery}
+        </div>
+      </div>
+      <button class="btn small ${sec.recommended ? "primary" : ""}" data-start-section="${esc(sec.section_id)}" ${disabled ? "disabled" : ""}>${disabled ? "暂无题目" : "开始刷本节"}</button>
+    </div>`;
+  }
+
+  function chapterDetailsHtml(slug, ch, outOfScope){
+    const open = outOfScope ? false : (function(){
+      const exp = D.expanded[slug] || {};
+      if(Object.prototype.hasOwnProperty.call(exp, ch.chapter_id)) return !!exp[ch.chapter_id];
+      return !!ch.default_open;
+    })();
+    const total = Number(ch.practice_total || 0);
+    const done = Number(ch.done || 0);
+    const pct = Math.max(0, Math.min(100, Number(ch.progress_pct || 0)));
+    const review = ch.review_pool || {};
+    const reviewCount = Number(review.practice_total || 0) + Number(review.exam_count || 0);
+    const reviewHtml = reviewCount ? `<div class="sp-review-row">
+        <span><b>${esc(review.title || "本章综合 / 待归节")}</b> · 待归节 ${Number(review.practice_total || 0)} 题${Number(review.done || 0) ? `（已过 ${Number(review.done)}）` : ""}
+          ${Number(review.exam_count || 0) ? ` · 真题 ${Number(review.exam_count)}` : ""}</span>
+        ${outOfScope ? "" : `<button class="btn small ghost" data-start-chapter="${esc(ch.chapter_id)}">刷整章</button>`}
+      </div>` : "";
+    const summary = `<summary>
+        <span class="sp-chapter-title">${esc(ch.display_title || ch.title)}</span>
+        ${scopeTag({scope: ch.exam_scope, starred: false}) ? `<span class="sp-scope-tag">${esc(scopeTag({scope: ch.exam_scope, starred: false}))}</span>` : ""}
+        <span class="sp-chapter-pages">${esc(pageRangeText(ch.printed_page_start, ch.printed_page_end))}</span>
+        <span class="sp-chapter-progress">
+          <span class="sp-progress-bar"><i style="width:${pct}%"></i></span>
+          <span class="meta">已过 ${done}/${total} · 有解答 ${Number(ch.answer_total || 0)}${Number(ch.wrong_open || 0) ? ` · 错题 ${Number(ch.wrong_open)}` : ""}${masteryText(ch) ? " · " + masteryText(ch) : ""}</span>
+        </span>
+        ${outOfScope ? `<span class="meta">范围外 / 略讲</span>` : (total > 0 ? `<button class="btn small ${ch.default_open ? "primary" : ""} sp-chapter-go" data-start-chapter="${esc(ch.chapter_id)}">开始刷本章</button>` : "")}
+      </summary>`;
+    const sectionsHtml = (ch.sections || []).map(sec=>sectionRowHtml(sec)).join("");
+    const noteHtml = outOfScope
+      ? `<div class="sp-review-row">该章绝大部分为未讲授 / 不考内容（excluded ${Math.round(Number(ch.excluded_ratio || 0) * 100)}%），默认折叠备查。</div>`
+      : "";
+    return `<details class="sp-chapter ${outOfScope ? "out-scope" : ""}" data-chapter-id="${esc(ch.chapter_id)}" ${open ? "open" : ""}>
+      ${summary}
+      <div class="sp-chapter-body">${noteHtml}${sectionsHtml}${reviewHtml}</div>
+    </details>`;
+  }
+
+  function stageOneHtml(slug, data){
+    const chapters = data.chapters || [];
+    const normal = chapters.filter(ch=>!ch.is_out_of_scope);
+    const outScope = chapters.filter(ch=>ch.is_out_of_scope);
+    const continueHtml = data.continue
+      ? `<div class="sprint-card sp-continue-bar">
+          <div><div class="sp-continue-title">继续上次练习</div>
+            <div class="meta">${esc(data.continue.title)} · 第 ${Number(data.continue.pos)}/${Number(data.continue.total)} 题</div></div>
+          <button class="btn primary" data-textbook-continue>继续练习 →</button>
+        </div>`
+      : "";
+    const treeHtml = normal.map(ch=>chapterDetailsHtml(slug, ch, false)).join("")
+      || `<div class="empty">教材目录为空。</div>`;
+    const outHtml = outScope.length
+      ? `<div class="sp-out-scope"><div class="sp-out-scope-title">范围外 / 略讲（默认折叠）</div>
+          ${outScope.map(ch=>chapterDetailsHtml(slug, ch, true)).join("")}</div>`
+      : "";
+    return continueHtml + `<div class="sp-tree">${treeHtml}</div>` + outHtml;
+  }
+
+  function stageTwoHtml(slug, data){
+    const stats = data.stats || {};
+    const papers = (data.exam_papers || []).filter(p=>Number(p.available_core_count || 0) > 0);
+    const chapters = (data.chapters || []).filter(ch=>!ch.is_out_of_scope && Number(ch.exam_core_count || 0) > 0);
+    const cross = data.cross_chapter || {};
+    const paperHtml = papers.length
+      ? `<div class="sp-stage-card">
+          <div class="scc-hd"><b>历年真题按套</b><span class="meta">共 ${papers.length} 套可用</span></div>
+          <div class="sp-paper-list">${papers.map(p=>
+            `<button class="btn small" data-exam-paper="${esc(p.paper_id)}">${esc(p.title)}（${Number(p.available_core_count)} 题）</button>`).join("")}</div>
+        </div>` : "";
+    const chapterHtml = chapters.length
+      ? `<div class="sp-stage-card">
+          <div class="scc-hd"><b>按章刷真题</b><span class="meta">只列有可用真题的章节</span></div>
+          <div class="sp-chapter-exam-list">${chapters.map(ch=>
+            `<button class="btn small" data-exam-chapter="${esc(ch.chapter_id)}">${esc(ch.display_title)}（${Number(ch.exam_core_count)} 题）</button>`).join("")}</div>
+        </div>` : "";
+    return `<div class="sp-stage2">
+      <div class="sp-stage-card">
+        <div class="scc-hd"><b>真题冲刺与错题复盘</b><span class="meta">真题、错题单独统计</span></div>
+        <div class="sp-entry-actions">
+          <button class="btn primary" data-exam-sprint-all>真题冲刺</button>
+          <button class="btn" data-mixed-start>跨章综合</button>
+          <button class="btn" data-exam-jump>限时模考</button>
+          <button class="btn" data-drill-weakbook>错题本（${Number(stats.wrong_open || 0)}）</button>
+        </div>
+        <div class="meta">跨章综合池 ${Number(cross.practice_total || 0)} 题（已过 ${Number(cross.done || 0)}） · 待复盘知识点 ${Number(stats.review_kps_total || 0)}</div>
+      </div>
+      ${paperHtml}
+      ${chapterHtml}
+    </div>`;
+  }
+
+  function bindWrittenHome(panel, box, slug, data){
+    box.querySelectorAll("[data-home-stage]").forEach(btn=>{
+      btn.onclick = ()=>{
+        D.homeStage[slug] = btn.dataset.homeStage;
+        rerender(panel);
+      };
+    });
+    box.querySelectorAll("details.sp-chapter").forEach(det=>{
+      det.addEventListener("toggle", ()=>{
+        if(!D.expanded[slug]) D.expanded[slug] = {};
+        D.expanded[slug][det.dataset.chapterId] = det.open;
+      });
+    });
+    box.querySelectorAll("[data-start-section]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        startTextbookSession(panel, slug, {section_id: btn.dataset.startSection, count: 6});
+      };
+    });
+    box.querySelectorAll("[data-start-chapter]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        startTextbookSession(panel, slug, {chapter_id: btn.dataset.startChapter, count: 8});
+      };
+    });
+    const cont = box.querySelector("[data-textbook-continue]");
+    if(cont) cont.onclick = ()=>continueSession(panel, slug);
+    const examAll = box.querySelector("[data-exam-sprint-all]");
+    if(examAll) examAll.onclick = ()=>startExamSprintSession(panel, slug, {count: 8});
+    box.querySelectorAll("[data-exam-paper]").forEach(btn=>{
+      btn.onclick = ()=>startExamSprintSession(panel, slug, {paper_id: btn.dataset.examPaper, count: 12});
+    });
+    box.querySelectorAll("[data-exam-chapter]").forEach(btn=>{
+      btn.onclick = ()=>startExamSprintSession(panel, slug, {chapter_id: btn.dataset.examChapter, count: 10});
+    });
+    const mixed = box.querySelector("[data-mixed-start]");
+    if(mixed) mixed.onclick = ()=>startMixedSession(panel, slug);
+    const examJump = box.querySelector("[data-exam-jump]");
+    if(examJump) examJump.onclick = ()=>{
+      if(F.openExamCourse) F.openExamCourse(slug);
+      F.switchTab("exam");
+    };
+    box.querySelectorAll("[data-drill-weakbook]").forEach(btn=>{
+      btn.onclick = ()=>openWeakBook(panel, slug);
+    });
+    box.querySelectorAll("[data-written-cheatsheet]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(bridge && bridge.openCheatsheet) bridge.openCheatsheet(panel, slug);
+      };
+    });
+    box.querySelectorAll("[data-comp-open]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(bridge && bridge.openCompendiumsDrawer) bridge.openCompendiumsDrawer(slug);
+      };
+    });
+    box.querySelectorAll("[data-coverage]").forEach(btn=>{
+      btn.onclick = ()=>openCoverage(panel, slug);
+    });
+    const libBtn = box.querySelector("[data-open-library-search]");
+    if(libBtn) libBtn.onclick = ()=>{
+      const area = box.querySelector("#sp-library-area");
+      if(!area) return;
+      const open = area.hidden;
+      area.hidden = !open;
+      if(bridge && bridge.setLibraryOpen) bridge.setLibraryOpen(slug, open);
+      libBtn.textContent = open ? "收起知识库" : "搜知识库";
+      if(open && bridge && bridge.mountLibraryArea)
+        bridge.mountLibraryArea(panel, box, slug);
+    };
+  }
+
+  function renderWrittenHome(panel, box, course){
+    ensureStyles();
+    D.lastPanel = panel || D.lastPanel;
+    const slug = course.slug;
+    const state = D.trees[slug];
+    if(!state){
+      loadHome(panel, slug);
+      box.innerHTML = homeHeaderHtml(slug, course, null, null) +
+        `<div class="sprint-card"><div class="empty">教材目录与进度加载中…</div></div>`;
+      return;
+    }
+    if(state.loading && !state.data){
+      box.innerHTML = homeHeaderHtml(slug, course, null, null) +
+        `<div class="sprint-card"><div class="empty">教材目录与进度加载中…</div></div>`;
+      return;
+    }
+    if(state.error){
+      box.innerHTML = homeHeaderHtml(slug, course, null, null) +
+        `<div class="sprint-card"><div class="empty">${esc(state.error)}</div></div>`;
+      return;
+    }
+    const data = state.data || {};
+    if(!data.has_tree){
+      const meta = metaFor(slug);
+      if(!meta || meta.loading){
+        if(!meta) loadMeta(panel, slug);
+        box.innerHTML = homeHeaderHtml(slug, course, null, null) +
+          `<div class="sprint-card"><div class="empty">题源与会话加载中…</div></div>`;
+        return;
+      }
+      if(meta.error){
+        box.innerHTML = homeHeaderHtml(slug, course, null, null) +
+          `<div class="sprint-card"><div class="empty">${esc(meta.error)}</div></div>`;
+        return;
+      }
+      box.innerHTML = homeHeaderHtml(slug, course, null, null)
+        + entryHtml(slug, course, meta);
+      bindEntry(panel, box, slug);
+      F.renderMath(box);
+      return;
+    }
+    const stats = data.stats || {};
+    const stage = D.homeStage[slug] || "stage1";
+    const wrongOnly = Number(stats.wrong_practice_only || 0);
+    const review = Number(stats.review_kps_total || 0);
+    const noteHtml = (wrongOnly > 0 && review === 0)
+      ? `<div class="sp-home-note">本轮错题中有 ${wrongOnly} 题走「仅记练习 / 不写砖」，因此待复盘知识点为 ${review}。</div>`
+      : "";
+    const tabs = `<div class="sp-stage-tabs">
+      <button class="sp-stage-tab ${stage === "stage1" ? "active" : ""}" data-home-stage="stage1">阶段 1 · 按教材过一遍</button>
+      <button class="sp-stage-tab ${stage === "stage2" ? "active" : ""}" data-home-stage="stage2">阶段 2 · 刷真题 & 错题</button>
+    </div>`;
+    const stageBody = stage === "stage2"
+      ? stageTwoHtml(slug, data) : stageOneHtml(slug, data);
+    const tools = `<div class="sp-tools-row">
+        <button class="btn small" data-written-cheatsheet="${esc(slug)}">精简 CheatSheet</button>
+        <button class="btn small" data-comp-open="${esc(slug)}">讲义 / 合订本</button>
+        ${data.notes_hint ? `<span class="sp-notes-hint">${esc(data.notes_hint)}</span>` : ""}
+        <button class="btn small" data-coverage="${esc(slug)}">考点覆盖度</button>
+        <button class="btn small" data-open-library-search="${esc(slug)}">${bridge && bridge.libraryOpen && bridge.libraryOpen(slug) ? "收起知识库" : "搜知识库"}</button>
+      </div>
+      <div id="sp-library-area" class="sp-home-library" hidden></div>`;
+    box.innerHTML = homeHeaderHtml(slug, course, data, stats) + noteHtml + tabs
+      + stageBody + tools;
+    F.renderMath(box);
+    bindWrittenHome(panel, box, slug, data);
+  }
+
+  async function loadHome(panel, slug){
+    if(!slug) return;
+    if(D.trees[slug] && D.trees[slug].loading) return;
+    const previous = D.trees[slug];
+    D.trees[slug] = Object.assign({loading: true}, previous && previous.data ? {data: previous.data} : {});
+    if(bridge && bridge.focusSlug() === slug && !D.active) rerender(panel);
+    try{
+      const data = await F.api("/api/drill/tree?course=" + encodeURIComponent(slug));
+      D.trees[slug] = {data: data || {}};
+      if(!(data && data.has_tree)){
+        await loadMeta(panel, slug);
+      }
+    }catch(err){
+      D.trees[slug] = {error: err.message};
+    }
+    if(bridge && bridge.focusSlug() === slug && !D.active) rerender(panel);
+  }
+
+  async function startTextbookSession(panel, slug, args){
+    try{
+      const res = await F.action("drill.start", Object.assign({
+        course: slug, mode: "textbook_pass", force: true, sources: "all"}, args || {}));
+      if(res && res.session){
+        D.active = true; D.slug = slug;
+        D.session = res.session; D.summary = res.summary || null;
+        D.resumeOffer = false; D.buckets = null;
+        D.lastPanel = panel || D.lastPanel;
+        rerender(panel);
+      }
+    }catch(err){ F.toast(err.message); }
+  }
+
+  async function startExamSprintSession(panel, slug, args){
+    try{
+      const res = await F.action("drill.start", Object.assign({
+        course: slug, mode: "exam_sprint", force: true, sources: "all"}, args || {}));
+      if(res && res.session){
+        D.active = true; D.slug = slug;
+        D.session = res.session; D.summary = res.summary || null;
+        D.resumeOffer = false; D.buckets = null;
+        D.lastPanel = panel || D.lastPanel;
+        rerender(panel);
+      }
+    }catch(err){ F.toast(err.message); }
+  }
+
+  async function startMixedSession(panel, slug){
+    try{
+      const res = await F.action("drill.start", {
+        course: slug, mode: "mixed", count: 6, force: true, sources: "all"});
+      if(res && res.session){
+        D.active = true; D.slug = slug;
+        D.session = res.session; D.summary = res.summary || null;
+        D.resumeOffer = false; D.buckets = null;
+        D.lastPanel = panel || D.lastPanel;
+        rerender(panel);
+      }
+    }catch(err){ F.toast(err.message); }
+  }
+
+  async function continueSession(panel, slug){
+    try{
+      const data = await F.api("/api/drill/session?course=" + encodeURIComponent(slug));
+      if(!data.session || data.finished){
+        F.toast("没有未完成的练习");
+        loadHome(panel, slug);
+        return;
+      }
+      D.active = true; D.slug = slug;
+      D.session = data.session; D.summary = data.summary || null;
+      D.resumeOffer = false; D.buckets = null;
+      D.lastPanel = panel || D.lastPanel;
+      rerender(panel);
+    }catch(err){ F.toast(err.message); }
+  }
+
   /* ---------- 入口（written focus 内嵌卡片）与元数据 ---------- */
   function metaFor(slug){
     return D.meta[slug] || null;
@@ -1430,26 +1858,23 @@
     const counts = course.counts || {};
     const session = meta.session;
     const unfinished = session && !meta.finished;
-    const external = (totals.p3_ext || 0) + (totals.p3_oj || 0);
     return `<div class="sprint-card">
-      <div class="scc-hd"><b>做题检漏 · 以题驱动</b>
-        <span class="meta">先做题检漏 → 卡壳开提示 → 原地回查知识砖/讲义/回放 → 同构变式复测 → 红黄绿回写</span></div>
+      <div class="scc-hd"><b>做题检漏</b>
+        <span class="meta">选一种方式开始；卡壳开提示，看完解析后红黄绿自评回写</span></div>
       ${bridge.distbar ? bridge.distbar(counts) : ""}
-      <div class="meta">掌握度：红 ${counts.red || 0} / 黄 ${counts.yellow || 0} / 绿 ${counts.green || 0} / 未评 ${counts.unrated || 0}
-        · 活跃错题 ${meta.weakActive || 0} · 题源 P1 ${totals.p1 || 0} / P2 ${totals.p2 || 0} / P3 ${external}${totals.p4_ai ? ` / P4 AI ${totals.p4_ai}` : ""}</div>
+      <div class="meta">已掌握 ${counts.green || 0} · 薄弱/待复盘 ${(Number(counts.red || 0) + Number(counts.yellow || 0))}
+        · 本轮错题 ${meta.weakActive || 0}</div>
       <div class="sp-entry-actions">
         ${unfinished ? `<button class="btn small primary" data-drill-resume>继续未完成会话（${session.pos}/${session.queue.length}）</button>` : ""}
         <button class="btn small ${unfinished ? "" : "primary"}" data-coverage>考点覆盖度概览</button>
         <button class="btn small" data-exam-jump>真题与限时模考</button>
         <button class="btn small" data-drill-open-mode="gradient">按章梯度刷题</button>
         <button class="btn small" data-drill-open-mode="note" ${totals.p2 ? "" : "disabled"}
-          title="${totals.p2 ? "笔记例题 / 习题课 / 课后自测" : "本课暂无 P2 题目"}">笔记与习题课专练</button>
+          title="${totals.p2 ? "笔记例题 / 习题课 / 课后自测" : "本课暂无笔记题"}">笔记与习题课专练</button>
         <button class="btn small" data-drill-open-mode="mixed">跨章综合</button>
-        <button class="btn small" data-weak-book>薄弱错题本（${meta.weakActive || 0}）</button>
+        <button class="btn small" data-weak-book>错题本（${meta.weakActive || 0}）</button>
       </div>
-      <div class="meta">题源筛选（作用于下一次组卷）：</div>
-      ${sourceFilterPills()}
-      ${unfinished ? "" : `<div class="meta">没有未完成会话；选一种模式开始做题检漏。Recall 知识砖队列已折叠到下方「知识库查阅」。</div>`}
+      ${unfinished ? "" : `<div class="meta">还没有未完成练习；可选一种模式开始。</div>`}
     </div>`;
   }
 
@@ -1516,7 +1941,7 @@
     D.buckets = null;
     D.summary = null;
     rerender(panel);
-    if(slug) loadMeta(panel, slug);
+    if(slug) loadHome(panel, slug);
   }
 
   function stopActiveJobs(){
@@ -1755,9 +2180,11 @@
     reset: reset,
     open: open,
     loadMeta: loadMeta,
+    loadHome: loadHome,
     metaFor: metaFor,
     entryHtml: entryHtml,
     bindEntry: bindEntry,
+    renderWrittenHome: renderWrittenHome,
     renderActive: renderActive,
     openWeakBook: openWeakBook,
     openCoverage: openCoverage,

@@ -224,7 +224,8 @@
     const rows = [{slug: "", name: "全部课程", kind: "all", counts: totalCounts()}]
       .concat((SPRINT.courses || []).map(course=>({
         slug: course.slug, name: course.name, kind: "tracked",
-        mode: course.review_mode || "written", counts: course.counts || {}})))
+        mode: course.review_mode || "written", counts: course.counts || {},
+        drill_stats: course.drill_stats || {}})))
       .concat((MODES.independent || []).map(card=>({
         slug: card.slug, name: card.name, kind: "independent",
         mode: "independent"})));
@@ -242,11 +243,17 @@
           <span class="pill-counts">机试</span>
         </button>`;
       }
-      const red = Number((row.counts || {}).red || 0);
-      const yellow = Number((row.counts || {}).yellow || 0);
-      return `<button class="pill ${active ? "active" : ""}" data-pill="${esc(row.slug)}">
+      const stats = row.drill_stats || {};
+      const red = stats.wrong_open !== undefined
+        ? Number(stats.wrong_open || 0) : Number((row.counts || {}).red || 0);
+      const yellow = stats.review_kps_total !== undefined
+        ? Number(stats.review_kps_total || 0) : Number((row.counts || {}).yellow || 0);
+      const redLabel = stats.wrong_open !== undefined ? `错 ${red}` : `${red}`;
+      const yellowLabel = stats.review_kps_total !== undefined ? `复 ${yellow}` : `${yellow}`;
+      return `<button class="pill ${active ? "active" : ""}" data-pill="${esc(row.slug)}"
+          title="本轮错题 / 待复盘知识点">
         <span>${esc(row.name)}</span>
-        <span class="pill-counts"><i class="p-red">${red}</i><i class="p-amber">${yellow}</i></span>
+        <span class="pill-counts"><i class="p-red" title="本轮错题">${esc(redLabel)}</i><i class="p-amber" title="待复盘知识点">${esc(yellowLabel)}</i></span>
       </button>`;
     }).join("");
     box.querySelectorAll("[data-pill]").forEach(btn=>{
@@ -266,7 +273,7 @@
     renderAll(panel);
     const mode = modeOf(focusCourse);
     if(focusCourse && mode === "written" && window.FolioForgeDrill)
-      window.FolioForgeDrill.loadMeta(panel, focusCourse);
+      (window.FolioForgeDrill.loadHome || window.FolioForgeDrill.loadMeta)(panel, focusCourse);
     if(focusCourse && mode === "memorization") loadQueue(panel, true);
     if(focusCourse && mode === "coding") loadCodingBoard(panel, focusCourse, true);
   }
@@ -303,8 +310,8 @@
       return `<div class="sprint-card course-summary">
         <div class="scc-hd"><b>${esc(course.name)}</b>
           ${mode === "memorization" ? badge("amber", "抽背翻卡") : badge("slate", "笔试主线")}
-          <span class="meta">${total} 块 · 生/红 ${counts.red || 0} / 模糊/黄 ${counts.yellow || 0}
-            / 熟/绿 ${counts.green || 0} / 未评 ${counts.unrated || 0} · ${modeNote}</span>
+          <span class="meta">知识砖 ${total} 块 · 已掌握 ${counts.green || 0}
+            · 薄弱/待复盘 ${(Number(counts.red || 0) + Number(counts.yellow || 0))} · ${modeNote}</span>
           <button class="btn small primary" data-focus="${esc(course.slug)}">${actionLabel}</button></div>
         ${distbar(counts)}
         ${course.warning ? `<div class="meta">${esc(course.warning)}</div>` : ""}
@@ -347,6 +354,8 @@
       .sp-lib-details{border:1px solid var(--line);border-radius:12px;margin-top:10px;background:#fff}
       .sp-lib-details>summary{cursor:pointer;padding:10px 12px;font-weight:600}
       .sp-lib-inner{padding:0 12px 12px}
+      .panel.sp-written-focus #sp-recall-card{display:none !important}
+      .sp-home-library{margin-top:8px}
       .sp-entry-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
       .sp-entry-actions .btn{flex:0 1 auto}
       .sp-source-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
@@ -356,6 +365,8 @@
       .sprint-card .sprint-body.mem-body:not(.open)::after{content:none}
       @media (max-width:640px){
         .sp-entry-actions .btn{flex:1 1 46%}
+        #tab-recall #sp-pills{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+        #tab-recall #sp-pills .pill{flex:0 0 auto}
       }
     `;
     document.head.appendChild(style);
@@ -465,74 +476,53 @@
     if(moreBtn) moreBtn.onclick = ()=>loadQueue(panel, false);
   }
 
-  function renderWrittenFocus(panel, box, course){
-    ensureRecallStyles();
-    const slug = course.slug;
-    const FDrill = window.FolioForgeDrill;
-    const header = `<div class="sprint-head">
-      <b>${esc(course.name)}</b> ${badge("blue", "笔试主线")}
-      ${modeSelect(slug, "written")}
-      <button class="btn ghost small" id="sp-exit-focus">返回全部课程</button></div>`;
-    if(!FDrill){
-      box.innerHTML = header + `<div class="sprint-card"><div class="empty">刷题模块加载中…</div></div>`;
-      bindFocusCommon(box, panel);
-      return;
-    }
-    const meta = FDrill.metaFor(slug);
-    if(!meta || meta.loading){
-      box.innerHTML = header + `<div class="sprint-card"><div class="empty">题源与会话加载中…</div></div>`;
-      bindFocusCommon(box, panel);
-      return;
-    }
-    if(meta.error){
-      box.innerHTML = header + `<div class="sprint-card"><div class="empty">${esc(meta.error)}</div></div>`;
-      bindFocusCommon(box, panel);
-      return;
-    }
-    const libOpen = !!LIB_OPEN[slug];
-    const library = `<details class="sp-lib-details" id="sp-library" ${libOpen ? "open" : ""}>
-      <summary>知识库查阅（按需展开）· Recall 队列 ${queue.total || course.queue_total || 0} 块</summary>
+  function mountLibraryArea(panel, box, slug){
+    const area = box.querySelector("#sp-library-area");
+    if(!area) return;
+    if(area.dataset.mounted === "1") return;
+    area.dataset.mounted = "1";
+    area.hidden = false;
+    area.innerHTML = `<details class="sp-lib-details" id="sp-library" open>
+      <summary>知识库查阅（按需搜索）· 已加载 ${queue.items.length}/${queue.total || 0} 块</summary>
       <div class="sp-lib-inner">
         <div class="sp-lib-toolbar">
-          <input type="search" id="sp-lib-search" placeholder="搜索已加载砖块（标题/编号/讲次）"
+          <input type="search" id="sp-lib-search" placeholder="搜索知识砖（标题/编号/讲次）"
             value="${esc(LIB_Q[slug] || "")}">
           <label class="meta" style="display:flex;align-items:center;gap:4px">
             <input type="checkbox" id="sp-lib-weak" ${LIB_WEAK[slug] ? "checked" : ""}> 只看红/黄</label>
-          <button class="btn small" data-written-cheatsheet="${esc(slug)}">精简 CheatSheet</button>
-          <button class="btn small" data-comp-open="${esc(slug)}">精简 PDF / 合订本</button>
-          <button class="btn small ghost" data-tab-jump="notes">讲义 / 合订本</button>
           <button class="btn small ghost" data-tab-jump="board">看板全局搜索</button>
         </div>
         <div id="sp-lib-queue"></div>
       </div>
     </details>`;
-    box.innerHTML = header + FDrill.entryHtml(slug, course, meta) + library;
-    F.renderMath(box);
-    bindFocusCommon(box, panel);
-    bindTabButtons(box);
-    FDrill.bindEntry(panel, box, slug);
-    const cheat = box.querySelector("[data-written-cheatsheet]");
-    if(cheat) cheat.onclick = ()=>openCheatsheet(panel, cheat.dataset.writtenCheatsheet);
-    const comp = box.querySelector("[data-comp-open]");
-    if(comp) comp.onclick = ()=>openCompendiumsDrawer(comp.dataset.compOpen);
-    const details = box.querySelector("#sp-library");
-    if(details) details.addEventListener("toggle", ()=>{
-      LIB_OPEN[slug] = details.open;
-      if(details.open && queue.course !== slug && !queue.loading) loadQueue(panel, true);
-      else renderLibraryQueue(panel);
-    });
-    const search = box.querySelector("#sp-lib-search");
+    const search = area.querySelector("#sp-lib-search");
     if(search) search.oninput = ()=>{
       LIB_Q[slug] = search.value;
       renderLibraryQueue(panel);
     };
-    const weakChk = box.querySelector("#sp-lib-weak");
+    const weakChk = area.querySelector("#sp-lib-weak");
     if(weakChk) weakChk.onchange = ()=>{
       LIB_WEAK[slug] = weakChk.checked;
       renderLibraryQueue(panel);
     };
+    const boardJump = area.querySelector('[data-tab-jump="board"]');
+    if(boardJump) boardJump.onclick = ()=>F.switchTab("board");
     renderLibraryQueue(panel);
-    if(libOpen && queue.course !== slug && !queue.loading) loadQueue(panel, true);
+    if(queue.course !== slug && !queue.loading) loadQueue(panel, true);
+  }
+
+  function renderWrittenFocus(panel, box, course){
+    ensureRecallStyles();
+    const slug = course.slug;
+    const FDrill = window.FolioForgeDrill;
+    if(!FDrill || !FDrill.renderWrittenHome){
+      box.innerHTML = `<div class="empty">刷题模块加载中…</div>`;
+      return;
+    }
+    FDrill.renderWrittenHome(panel, box, course);
+    bindFocusCommon(box, panel);
+    bindTabButtons(box);
+    if(LIB_OPEN[slug]) mountLibraryArea(panel, box, slug);
   }
 
   function renderMemorizationFocus(panel, box, course){
@@ -546,9 +536,9 @@
     const weak = red + yellow;
     const weakOn = !!MEM_WEAK[course.slug];
     box.innerHTML = `<div class="sprint-head">
-        <b>${esc(course.name)}</b> ${badge("amber", "抽背翻卡")}
+        <b>${esc(course.name)}</b>
         ${modeSelect(course.slug, "memorization")}
-        <span class="meta">生/红 ${red} · 模糊/黄 ${yellow} · 熟/绿 ${green} · 未评 ${unrated}</span>
+        <span class="meta">熟 ${green} · 模糊 ${yellow} · 薄弱 ${red}</span>
         <button class="btn ghost small" id="sp-exit-focus">返回全部课程</button></div>
       <div class="sprint-card">
         <div class="scc-hd"><b>先测后看 · 抽背翻卡</b>
@@ -560,7 +550,7 @@
           <button class="btn small" data-mem-cheatsheet="${esc(course.slug)}">精简 CheatSheet</button>
           <button class="btn small" data-mem-comp="${esc(course.slug)}">精简 PDF / 冲刺合订本</button>
         </div>
-        <div class="meta">下方「复习队列」即翻卡队列（含 #补-* 增补卡）；红/黄重练只筛选到期与薄弱砖。模考与公式区已弱化，可点顶部模式切换。</div>
+        <div class="meta">先测后看；下方即翻卡队列，红/黄可单独重练。</div>
       </div>`;
     bindFocusCommon(box, panel);
     const weakBtn = box.querySelector("#sp-weak-recall");
@@ -1051,6 +1041,8 @@
     const inDrill = !!(focusCourse && drillUi && drillUi.isActive() &&
       drillUi.currentSlug() === focusCourse);
     panel.classList.toggle("drill-focus-mode", inDrill);
+    const writtenFocus = !!(focusCourse && modeOf(focusCourse) === "written");
+    panel.classList.toggle("sp-written-focus", writtenFocus);
     const sprint = panel.querySelector("#sp-sprint");
     const shell = sprint && sprint.closest ? sprint.closest(".card") : null;
     if(shell) shell.classList.toggle("sp-drill-focus", inDrill);
@@ -1119,7 +1111,7 @@
       return;
     }
     if(mode === "written"){
-      box.innerHTML = `<div class="empty">笔试主线的知识库查阅（Recall 队列 / 搜索 / 红黄筛选 / CheatSheet / 讲义合订本）已并入上方课程视图的折叠面板。</div>`;
+      box.innerHTML = `<div class="empty">笔试主线的知识库查阅请用课程首页的「搜知识库」展开。</div>`;
       return;
     }
     const memWeak = mode === "memorization" && !!MEM_WEAK[focusCourse];
@@ -1206,7 +1198,7 @@
   async function refreshAfterMark(panel){
     await load(panel);
     if(focusCourse && modeOf(focusCourse) === "written" && window.FolioForgeDrill){
-      window.FolioForgeDrill.loadMeta(panel, focusCourse);
+      (window.FolioForgeDrill.loadHome || window.FolioForgeDrill.loadMeta)(panel, focusCourse);
       if(LIB_OPEN[focusCourse]) loadQueue(panel, true);
     }
     if(focusCourse && modeOf(focusCourse) === "memorization"){
@@ -1230,7 +1222,7 @@
       }
       renderAll(panel);
       if(focusCourse && modeOf(focusCourse) === "written" && window.FolioForgeDrill){
-        window.FolioForgeDrill.loadMeta(panel, focusCourse);
+        (window.FolioForgeDrill.loadHome || window.FolioForgeDrill.loadMeta)(panel, focusCourse);
       }
       if(focusCourse && modeOf(focusCourse) === "memorization"){
         loadQueue(panel, true);
@@ -1267,6 +1259,13 @@
       },
       rerender: (panel)=>renderSprint(panel || LAST_PANEL),
       openCheatsheet: (panel, slug)=>openCheatsheet(panel, slug),
+      openCompendiumsDrawer: (slug)=>openCompendiumsDrawer(slug),
+      modeSelectHtml: (slug, current)=>modeSelect(slug, current),
+      mountLibraryArea: (panel, box, slug)=>mountLibraryArea(panel, box, slug),
+      libraryOpen: (slug)=>!!LIB_OPEN[slug],
+      setLibraryOpen: (slug, open)=>{
+        LIB_OPEN[slug] = !!open;
+      },
     };
   }
   function ensureDrillUi(cb){

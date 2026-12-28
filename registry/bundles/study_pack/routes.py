@@ -421,6 +421,16 @@ def get_drill_solution(workspace: Workspace,
         workspace, slug, _query_value(query, "problem_id"))
 
 
+def get_drill_tree(workspace: Workspace,
+                   payload: dict[str, Any] | None = None,
+                   query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    return drill.tree_view(workspace, slug)
+
+
 def get_drill_job(workspace: Workspace,
                   payload: dict[str, Any] | None = None,
                   query: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -460,7 +470,10 @@ def action_drill_start(workspace: Workspace,
         seed=args.get("seed"),
         force=bool(args.get("force")),
         sources=str(args.get("sources") or "all"),
-        include_variants=bool(args.get("include_variants", True)))
+        include_variants=bool(args.get("include_variants", True)),
+        chapter_id=str(args.get("chapter_id") or ""),
+        section_id=str(args.get("section_id") or ""),
+        paper_id=str(args.get("paper_id") or ""))
 
 
 def action_drill_hint(workspace: Workspace,

@@ -131,6 +131,7 @@ get_notes_search = routes.get_notes_search
 get_compendiums = routes.get_compendiums
 get_drill_buckets = routes.get_drill_buckets
 get_drill_session = routes.get_drill_session
+get_drill_tree = routes.get_drill_tree
 get_drill_kp = routes.get_drill_kp
 get_drill_coverage = routes.get_drill_coverage
 get_drill_weak = routes.get_drill_weak

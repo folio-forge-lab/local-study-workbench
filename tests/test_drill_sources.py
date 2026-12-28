@@ -954,14 +954,16 @@ class RecallDrillUiRegressionTests(unittest.TestCase):
     def test_recall_js_is_thin_mount_and_drill_ui_owns_drill(self):
         recall, drill_ui = self._assets()
         for token in ("ensureDrillUi", "FolioForgeDrill", "drill-focus-mode",
-                      "sp-sprint-header", "sp-recall-card",
+                      "sp-sprint-header", "sp-recall-card", "sp-written-focus",
                       "syncRecallCardVisibility", "F.registerTab",
-                      "entryHtml", "bindEntry", "loadMeta", "renderActive"):
+                      "renderWrittenHome", "loadHome", "mountLibraryArea",
+                      "renderActive"):
             self.assertIn(token, recall, token)
         # 刷题实现已彻底拆出 recall.js，仅保留入口挂载与视图切换
         for token in ("function renderDrillProblem", "function renderDrillSetup",
                       "data-drill-brick-select", "SELF_CHECK",
-                      "data-drill-variant", "data-drill-reformat"):
+                      "data-drill-variant", "data-drill-reformat",
+                      "entryHtml", "bindEntry"):
             self.assertNotIn(token, recall, token)
         for token in (
                 "显示参考解答", "收起答案", "data-drill-collapse",
@@ -1464,7 +1466,7 @@ class JobAndProtocolFrontendContractTests(unittest.TestCase):
     def test_manifest_routes_actions_and_version(self):
         manifest = load_json(ROOT / "registry" / "bundles" / "study_pack"
                              / "plugin.json")
-        self.assertEqual(manifest["version"], "2.0.0")
+        self.assertEqual(manifest["version"], "2.1.0")
         routes_map = {e["path"]: e for e in manifest["api_handlers"]}
         self.assertEqual(routes_map["/api/drill/job"]["method"], "GET")
         self.assertEqual(routes_map["/api/drill/job/cancel"]["method"], "POST")
@@ -1473,6 +1475,8 @@ class JobAndProtocolFrontendContractTests(unittest.TestCase):
                           "drill.jump", "drill.collapse"):
             self.assertIn(action_id, actions)
         self.assertIn("drill.variant", actions)
+        self.assertEqual(routes_map["/api/drill/tree"]["method"], "GET")
+        self.assertEqual(routes_map["/api/drill/tree"]["handler"], "get_drill_tree")
 
 
 if __name__ == "__main__":

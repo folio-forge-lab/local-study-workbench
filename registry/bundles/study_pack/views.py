@@ -56,6 +56,15 @@ def _sessions_raw(workspace: Workspace, slug: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _drill_unified_stats(workspace: Workspace, slug: str) -> dict[str, Any]:
+    """顶部胶囊与课程首页共用的统一进度/错题口径（只读）。"""
+    try:
+        from .drill_core.session import course_unified_stats
+        return course_unified_stats(workspace, slug)
+    except Exception:  # noqa: BLE001 - 统计失败不影响冲刺主流程
+        return {}
+
+
 def sprint_view(workspace: Workspace, *, now: datetime | None = None,
                 course: str | None = None, offset: int = 0,
                 limit: int | None = None) -> dict[str, Any]:
@@ -117,6 +126,7 @@ def sprint_view(workspace: Workspace, *, now: datetime | None = None,
             "items": items,
             "warning": sprint.get("warning", ""),
             "queue_total": queue_total,
+            "drill_stats": _drill_unified_stats(workspace, binding.course_slug),
         }
         if paged:
             entry["offset"] = start
