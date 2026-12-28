@@ -1049,6 +1049,8 @@
   }
 
   function renderSprint(panel){
+    if(window.FolioForgeKpReader && window.FolioForgeKpReader.isActive()
+        && window.FolioForgeKpReader.panel() === panel) return;
     syncRecallCardVisibility(panel);
     const box = panel.querySelector("#sp-sprint");
     if(!box) return;
@@ -1298,6 +1300,87 @@
     });
   }
 
+  /* ---------- 知识点速读器：按需加载 web/kp_reader.js 并注入宿主桥 ---------- */
+  const KP_READER_VERSION = (function(){
+    try{
+      const src = document.currentScript && document.currentScript.src;
+      if(!src) return "2.2.0";
+      return new URL(src, location.href).searchParams.get("v") || "2.2.0";
+    }catch(e){ return "2.2.0"; }
+  })();
+  let KP_READER_LOADING = null;
+  function makeKpBridge(){
+    return {
+      courseName: courseName,
+      panel: ()=>LAST_PANEL,
+      openCheatsheet: (panel, slug)=>openCheatsheet(panel, slug),
+      openCompendiumsDrawer: (slug)=>openCompendiumsDrawer(slug),
+      currentDrillSection: ()=>{
+        const drill = window.FolioForgeDrill;
+        if(!drill || !drill.isActive()) return "";
+        try{
+          const st = drill.state ? drill.state() : null;
+          const tb = st && st.session && st.session.textbook;
+          return tb && tb.section_id ? String(tb.section_id) : "";
+        }catch(e){ return ""; }
+      },
+      startDrill: (panel, slug, args)=>new Promise(resolve=>{
+        ensureDrillUi(async ()=>{
+          try{
+            const ok = await window.FolioForgeDrill.startTextbookSession(
+              panel, slug, args || {});
+            resolve(!!ok);
+          }catch(err){
+            F.toast(err.message || "启动练习失败");
+            resolve(false);
+          }
+        });
+      }),
+      restore: (panel, slug, opts)=>{
+        const box = panel && panel.querySelector("#sp-sprint");
+        const drill = window.FolioForgeDrill;
+        if(drill && drill.isActive() && drill.currentSlug() === slug && box){
+          drill.renderActive(panel, box);
+          return;
+        }
+        renderSprint(panel);
+        if(drill && drill.loadHome) drill.loadHome(panel, slug);
+      },
+    };
+  }
+  function ensureKpReader(cb){
+    if(window.FolioForgeKpReader){
+      if(!window.__spKpReaderInited){
+        window.FolioForgeKpReader.init(makeKpBridge());
+        window.__spKpReaderInited = true;
+      }
+      if(cb) cb();
+      return;
+    }
+    if(!KP_READER_LOADING){
+      KP_READER_LOADING = new Promise((resolve, reject)=>{
+        const tag = document.createElement("script");
+        tag.src = "/plugin-assets/study_pack/web/kp_reader.js?v=" +
+          encodeURIComponent(KP_READER_VERSION);
+        tag.onload = ()=>{
+          window.FolioForgeKpReader.init(makeKpBridge());
+          window.__spKpReaderInited = true;
+          resolve();
+        };
+        tag.onerror = ()=>reject(new Error("知识点速读器加载失败"));
+        document.head.appendChild(tag);
+      });
+    }
+    KP_READER_LOADING.then(()=>{ if(cb) cb(); }).catch(err=>{
+      F.toast(err.message || "知识点速读器加载失败");
+    });
+  }
+  F.openKpReader = function(panel, slug, opts){
+    const target = panel || LAST_PANEL || document.getElementById("tab-recall");
+    if(!target) return;
+    ensureKpReader(()=>window.FolioForgeKpReader.open(target, slug, opts || {}));
+  };
+
   F.openRecallCourse = function(slug){
     focusCourse = String(slug || "");
     ensureDrillUi(()=>{
@@ -1310,6 +1393,7 @@
 
   F.registerTab("recall", function(panel){
     LAST_PANEL = panel;
+    if(window.FolioForgeKpReader) window.FolioForgeKpReader.deactivate(panel);
     ensureDrillUi(()=>{
       if(!panel.querySelector("#sp-sprint")) skeleton(panel);
       load(panel);

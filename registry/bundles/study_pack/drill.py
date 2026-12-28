@@ -14,7 +14,7 @@
 """
 from __future__ import annotations
 
-from .drill_core import llm_jobs, matcher, session, sources, store
+from .drill_core import knowledge_view, llm_jobs, matcher, session, sources, store
 from .drill_core.llm_jobs import (
     AI_REFERENCE_LABEL,
     AI_SOLUTION_NOTICE,
@@ -125,6 +125,12 @@ from .drill_core.session import (
     tree_view,
     weak_view,
 )
+from .drill_core.knowledge_view import (
+    kp_digest,
+    kp_read_state,
+    mark_kp_read,
+    section_lecture_summary,
+)
 from .drill_core.sources import (
     BOOK_LABELS,
     BUCKET_ORDER,
@@ -183,6 +189,7 @@ __all__ = [
     "SCHEMA_VERSION", "BUCKET_ORDER", "TIER_LABELS", "BOOK_LABELS",
     "SOURCE_FILTERS", "MODES", "AI_REFERENCE_LABEL",
     "AI_VERIFICATION_NOTICE", "AI_SOLUTION_NOTICE", "PROTOCOL_VERSION",
+    "kp_digest", "kp_read_state", "mark_kp_read", "section_lecture_summary",
     "load_sources", "load_problems", "load_note_problems", "load_oj_problems",
     "load_bank_rows", "load_bank_core", "load_brick_index",
     "load_problem_overrides", "load_kp_overrides", "filter_pool",

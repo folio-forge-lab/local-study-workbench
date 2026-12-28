@@ -15,7 +15,7 @@ from typing import Any
 
 from ..bricks import schedule_review
 from ..bricks.mastery import load_mastery
-from . import matcher, sources, store
+from . import knowledge_view, matcher, sources, store
 from .sources import (
     BOOK_LABELS,
     EXTERNAL_SOURCES,
@@ -613,6 +613,30 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
         mastery = load_mastery(workspace.paths(slug)["mastery"])
     except Exception:  # noqa: BLE001
         mastery = None
+    kp_summary = {}
+    try:
+        kp_summary = knowledge_view.section_lecture_summary(workspace, slug, tree)
+    except Exception:  # noqa: BLE001 - 精要摘要缺失不影响树视图
+        kp_summary = {}
+    kp_scope_map = {}
+    try:
+        _km_payload = _read_json(workspace.paths(slug)["kp_sources"], {})
+        _by_kp = _km_payload.get("by_kp_id") if isinstance(_km_payload, dict) else {}
+        if isinstance(_by_kp, dict):
+            kp_scope_map = {
+                str(kid): str((row or {}).get("exam_scope") or "")
+                for kid, row in _by_kp.items() if isinstance(row, dict)}
+    except Exception:  # noqa: BLE001
+        kp_scope_map = {}
+    read_last: dict[str, Any] = {}
+    try:
+        read_payload = knowledge_view.load_read_payload(workspace)
+        _course_read = read_payload["courses"].get(str(slug or "")) or {}
+        if isinstance(_course_read, dict) and isinstance(
+                _course_read.get("last_viewed"), dict):
+            read_last = dict(_course_read["last_viewed"])
+    except Exception:  # noqa: BLE001
+        read_last = {}
     locs = tree.get("problem_locations") or {}
     brick_locs = tree.get("brick_locations") or {}
     section_locs: dict[str, set[str]] = {}
@@ -657,6 +681,14 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
             wrong_here = loc_ids & wrong_ids
             practice_total = int(sec.get("practice_count") or len(sec_ids))
             scope = str(sec.get("exam_scope") or sec.get("status") or "")
+            sec_meta = kp_summary.get(sec_id) or {}
+            raw_kp_ids = sec.get("kp_ids") or []
+            effective_kp_count = int(
+                sec_meta["kp_count"] if sec_meta.get("kp_count") is not None
+                else len(raw_kp_ids))
+            read_status = str(sec_meta.get("read_status") or "unseen")
+            if read_status not in knowledge_view.READ_STATUSES:
+                read_status = "unseen"
             sections_out.append({
                 "section_id": sec_id,
                 "chapter_id": ch_id,
@@ -669,7 +701,12 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
                 "printed_page_end": sec.get("printed_page_end"),
                 "physical_page_start": sec.get("physical_page_start"),
                 "physical_page_end": sec.get("physical_page_end"),
-                "kp_count": len(sec.get("kp_ids") or []),
+                "kp_count": effective_kp_count,
+                "kp_total": len(raw_kp_ids),
+                "has_december_lecture": bool(sec_meta.get("has_december_lecture")),
+                "read_status": read_status,
+                "skimmed": read_status == "skimmed",
+                "flagged": read_status == "flagged",
                 "scope": scope, "exam_scope": scope, "status": scope,
                 "scope_counts": sec.get("scope_counts") or {},
                 "practice_total": practice_total,
@@ -704,6 +741,25 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
             (chapter_locs.get(ch_id, set()) - set().union(*[
                 section_locs.get(str(s.get("section_id")), set()) for s in sections_out
             ])) & wrong_ids)
+        _section_kp_ids = {
+            str(kid) for sec in (ch.get("sections") or [])
+            if isinstance(sec, dict) for kid in (sec.get("kp_ids") or [])}
+        extra_chapter_kps = [
+            str(kid) for kid in (ch.get("kp_ids") or [])
+            if str(kid) not in _section_kp_ids]
+        skimmed_count = sum(
+            1 for sec in sections_out if sec.get("read_status") == "skimmed")
+        flagged_count = sum(
+            1 for sec in sections_out if sec.get("read_status") == "flagged")
+        total_sections = len(sections_out)
+        if total_sections and skimmed_count >= total_sections:
+            chapter_read_status = "skimmed"
+        elif skimmed_count == 0 and flagged_count == 0:
+            chapter_read_status = "unseen"
+        elif flagged_count > 0 and skimmed_count == 0:
+            chapter_read_status = "flagged"
+        else:
+            chapter_read_status = "partial"
         chapter_out = {
             "chapter_id": ch_id,
             "number": int(ch.get("number") or 0),
@@ -719,7 +775,15 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
             "is_out_of_scope": bool(ch.get("is_out_of_scope")),
             "excluded_ratio": float(ch.get("excluded_ratio") or 0.0),
             "scope_counts": ch.get("scope_counts") or {},
-            "kp_count": int(ch.get("kp_count") or len(ch.get("kp_ids") or [])),
+            "kp_count": sum(int(sec.get("kp_count") or 0) for sec in sections_out)
+            + sum(1 for kid in extra_chapter_kps
+                  if kp_scope_map.get(kid) != "excluded"),
+            "extra_kp_count": len(extra_chapter_kps),
+            "read_status": chapter_read_status,
+            "skimmed_sections": skimmed_count,
+            "flagged_sections": flagged_count,
+            "has_december_lecture": any(
+                bool(sec.get("has_december_lecture")) for sec in sections_out),
             "sections": sections_out,
             "review_pool": {
                 "section_id": str(review.get("section_id") or f"{ch_id}-review"),
@@ -852,6 +916,47 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 考试日期缺失不影响树视图
         pass
 
+    chapters_map, sections_map = _tree_indexes(tree)
+    sec_read_map = {sec["section_id"]: sec for ch in chapters_out
+                    for sec in ch.get("sections") or []}
+    kp_continue = None
+    last_sid = str(read_last.get("section_id") or "")
+    if last_sid and last_sid in sec_read_map:
+        sec_row = sec_read_map[last_sid]
+        ch_row = next((ch for ch in chapters_out
+                       if ch["chapter_id"] == sec_row.get("chapter_id")), {})
+        kp_continue = {
+            "chapter_id": str(ch_row.get("chapter_id") or ""),
+            "section_id": last_sid,
+            "chapter_title": str(ch_row.get("display_title") or ch_row.get("title") or ""),
+            "section_title": str(sec_row.get("display_title") or sec_row.get("title") or ""),
+            "label": f"{ch_row.get('display_title') or ch_row.get('title') or ''} · "
+                     f"{sec_row.get('display_title') or sec_row.get('title') or ''}".strip(" ·"),
+            "fallback": False,
+        }
+    else:
+        ch_row = next((ch for ch in chapters_out
+                       if ch["chapter_id"] == default_chapter_id),
+                      chapters_out[0] if chapters_out else None)
+        if ch_row:
+            sec_list = [sec for sec in ch_row.get("sections") or []
+                        if not sec.get("out_of_scope")]
+            sec_row = (sec_list or ch_row.get("sections") or [None])[0]
+            if sec_row:
+                kp_continue = {
+                    "chapter_id": str(ch_row.get("chapter_id") or ""),
+                    "section_id": str(sec_row.get("section_id") or ""),
+                    "chapter_title": str(ch_row.get("display_title") or ch_row.get("title") or ""),
+                    "section_title": str(sec_row.get("display_title") or sec_row.get("title") or ""),
+                    "label": f"{ch_row.get('display_title') or ch_row.get('title') or ''} · "
+                             f"{sec_row.get('display_title') or sec_row.get('title') or ''}".strip(" ·"),
+                    "fallback": True,
+                }
+    kp_read_summary = {
+        "skimmed": sum(int(ch.get("skimmed_sections") or 0) for ch in chapters_out),
+        "flagged": sum(int(ch.get("flagged_sections") or 0) for ch in chapters_out),
+        "total_sections": sum(len(ch.get("sections") or []) for ch in chapters_out),
+    }
     return {
         "ok": True, "course": slug, "has_tree": True,
         "textbook": tree.get("textbook") or {},
@@ -859,6 +964,8 @@ def tree_view(workspace: Any, slug: str) -> dict[str, Any]:
         "exam": exam_info,
         "stats": stats,
         "continue": continue_info,
+        "kp_continue": kp_continue,
+        "kp_read": kp_read_summary,
         "default_chapter_id": default_chapter_id,
         "chapters": chapters_out,
         "cross_chapter": cross_out,

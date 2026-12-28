@@ -448,7 +448,7 @@ class TextbookRouteAndFrontendTests(TextbookTreeBase):
             routes.get_drill_tree(self.workspace, None, {"course": [""]})
         manifest = load_json(ROOT / "registry" / "bundles" / "study_pack"
                              / "plugin.json")
-        self.assertEqual(manifest["version"], "2.1.0")
+        self.assertEqual(manifest["version"], "2.2.0")
         self.assertTrue(any(h.get("path") == "/api/drill/tree"
                             and h.get("handler") == "get_drill_tree"
                             for h in manifest["api_handlers"]))

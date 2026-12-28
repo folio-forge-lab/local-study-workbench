@@ -5,4 +5,5 @@
 """
 from __future__ import annotations
 
-__all__ = ["matcher", "sources", "session", "llm_jobs", "store"]
+__all__ = ["matcher", "sources", "session", "llm_jobs", "store",
+           "knowledge_view"]

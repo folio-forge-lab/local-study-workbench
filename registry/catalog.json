@@ -5,14 +5,14 @@
     {
       "id": "study_pack",
       "name": "学习与考试（Study Pack）",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "host_api": "1.6",
       "category": "study",
-      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；做题检漏/梯度刷题 v2.1：课程首页改为「教材目录 · 两阶段复习」（章→节树、按节/章快速过、真题冲刺与错题），统一进度/错题口径并清理首页工程术语与空壳卡；保留 4 级题源、三层匹配、Markdown 分段协议异步 AI 任务与独立 drill_ui。",
+      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；做题检漏/梯度刷题 v2.2：教材目录树每章/每节新增「过知识点」速读器（精简速览 / 自测遮罩 / 整章连读 / 缺口诚实标注 / 独立旁挂已读进度），并与「刷本节」双向打通；保留 4 级题源、三层匹配、Markdown 分段协议异步 AI 任务与独立 drill_ui。",
       "source_type": "official",
       "bundle_path": "registry/bundles/study_pack",
       "verified": true,
-      "updated_at": "2026-12-27"
+      "updated_at": "2026-12-28"
     },
     {
       "id": "quick_inbox",

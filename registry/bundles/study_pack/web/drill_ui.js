@@ -199,6 +199,25 @@
       .sp-out-scope-title{font-size:12px;color:var(--muted);margin-top:3px}
       .sp-chapter.out-scope{background:#f8fafc;color:var(--muted)}
       .sp-chapter.out-scope .sp-chapter-title{color:var(--muted)}
+      .sp-kp-btn{border:1.5px solid #2563eb;color:#1d4ed8;background:#fff;font-weight:600}
+      .sp-kp-btn:hover{background:#eff6ff}
+      .sp-kp-btn:disabled{border-color:var(--line);color:var(--muted);background:#f8fafc}
+      .sp-chapter-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto}
+      .sp-chapter-summary{font-size:12px;color:var(--muted);white-space:nowrap}
+      .sp-read-badge{display:inline-flex;align-items:center;gap:3px;font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);white-space:nowrap;flex:0 0 auto}
+      .sp-read-badge.skimmed{color:#166534;background:#f0fdf4;border-color:#bbf7d0}
+      .sp-read-badge.flagged{color:#92400e;background:#fff7ed;border-color:#fed7aa}
+      .sp-read-badge.unseen{color:#64748b;background:#f8fafc}
+      .sp-dec-tag{font-size:10.5px;padding:0 6px;border-radius:999px;border:1px solid #fde68a;background:#fffbeb;color:#92400e;white-space:nowrap}
+      .sp-sec-title-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 7px;min-width:0}
+      .sp-sec-title-line b{font-size:13.5px;min-width:0;overflow-wrap:anywhere}
+      .sp-sec-meta-line{display:flex;flex-wrap:wrap;gap:2px 9px;font-size:11.5px;color:var(--muted);margin-top:3px;align-items:center}
+      .sp-sec-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto;flex:0 0 auto}
+      .sp-kp-continue-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;
+        border:1px solid #bfdbfe;background:linear-gradient(90deg,#f5f9ff,#fff);border-radius:12px;padding:8px 12px;margin:8px 0}
+      .sp-kp-continue-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+      .sp-kp-continue-text b{font-size:13.5px}
+      .sp-review-note{display:block;font-style:normal;color:var(--muted);font-size:11.5px;margin-top:2px}
       .sp-stage2{display:flex;flex-direction:column;gap:8px}
       .sp-stage-card{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff}
       .sp-stage-card .scc-hd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
@@ -213,6 +232,10 @@
         .sp-stage-tab{flex:1 1 46%}
         .sp-chapter-progress{max-width:none;flex-basis:100%}
         .sp-section-row .btn{flex:1 1 auto}
+        .sp-chapter-actions,.sp-sec-actions{width:100%;margin-left:0}
+        .sp-chapter-actions .btn,.sp-sec-actions .btn{flex:1 1 0;min-width:0;justify-content:center;white-space:nowrap;padding:4px 6px}
+        .sp-chapter-summary{white-space:normal}
+        .sp-kp-continue-bar .btn{width:100%;justify-content:center}
       }
       @media (max-width:640px){
         .sp-drill-buckets{grid-template-columns:1fr 1fr}
@@ -1188,10 +1211,14 @@
         ${jobIdleButtons("variant", problem.problem_id)}`;
     }
 
+    const tbMeta = session.mode === "textbook_pass" ? (session.textbook || {}) : {};
+    const kpJumpBtn = (tbMeta.section_id || tbMeta.chapter_id)
+      ? `<button type="button" class="btn small sp-kp-btn" data-kp-from-drill data-kp-section="${esc(tbMeta.section_id || "")}" data-kp-chapter="${esc(tbMeta.chapter_id || "")}">${tbMeta.section_id ? "本节知识点" : "本章知识点"}</button>`
+      : "";
     box.innerHTML = drillHeadHtml("做题检漏",
         badge("blue", tier) + sourceBadge(problem) +
         (problem.cross ? badge("slate", "跨专题") : "") +
-        `<span class="meta">${session.pos + 1}/${total} · ${drillModeLabel(session)}</span>`) +
+        `<span class="meta">${session.pos + 1}/${total} · ${drillModeLabel(session)}</span>` + kpJumpBtn) +
       `<div class="sp-drill-progress"><i style="width:${pct}%"></i></div>
       ${aiHtml}
       ${variantNoticeHtml}
@@ -1360,6 +1387,18 @@
     const rerenderLocal = ()=>rerender(panel);
     const back = box.querySelector("[data-drill-back]");
     if(back) back.onclick = ()=>backToCourse(panel);
+    box.querySelectorAll("[data-kp-from-drill]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        if(!F.openKpReader){ F.toast("知识点速读器未加载"); return; }
+        const sid = btn.dataset.kpSection || "";
+        const cid = btn.dataset.kpChapter || "";
+        const opts = {from: "drill"};
+        if(sid){ opts.section_id = sid; if(cid) opts.chapter_id = ""; }
+        else if(cid){ opts.chapter_id = cid; }
+        F.openKpReader(panel, D.slug, opts);
+      };
+    });
     box.querySelectorAll("[data-drill-mode]").forEach(btn=>{
       btn.onclick = ()=>{ D.setup.mode = btn.dataset.drillMode; rerenderLocal(); };
     });
@@ -1505,25 +1544,47 @@
     </div>`;
   }
 
+  function readBadgeHtml(status){
+    if(status === "skimmed") return `<span class="sp-read-badge skimmed" title="该节知识点已过">✓ 已过</span>`;
+    if(status === "flagged") return `<span class="sp-read-badge flagged" title="该节知识点待回头看">! 待再看</span>`;
+    return `<span class="sp-read-badge unseen" title="该节知识点尚未过">○ 未过</span>`;
+  }
+
   function sectionRowHtml(sec){
     const disabled = !sec.recommended || Number(sec.practice_total || 0) <= 0;
     const tag = scopeTag(sec);
     const mastery = masteryText(sec);
-    const pct = Math.max(0, Math.min(100, Number(sec.progress_pct || 0)));
+    const kpCount = Number(sec.kp_count || 0);
+    const pages = pageShortRange(sec.printed_page_start, sec.printed_page_end);
+    const status = String(sec.read_status || "unseen");
     return `<div class="sp-section-row ${disabled ? "muted" : ""}" data-section-row="${esc(sec.section_id)}">
       <div class="sp-sec-main">
-        <b>${esc(sec.display_title || sec.title)}</b>
-        <span class="sp-sec-meta">${esc(pageRangeText(sec.printed_page_start, sec.printed_page_end))}${tag ? ` · ${tag}` : ""}</span>
-        <div class="sp-sec-metrics">
-          <span class="sp-progress-bar" style="width:84px"><i style="width:${pct}%"></i></span>
-          <span>已过 ${Number(sec.done || 0)}/${Number(sec.practice_total || 0)}</span>
-          <span>有解答 ${Number(sec.answer_total || 0)}</span>
+        <div class="sp-sec-title-line">
+          ${readBadgeHtml(status)}
+          <b>${esc(sec.display_title || sec.title)}</b>
+          ${tag ? `<span class="sp-scope-tag">${esc(tag)}</span>` : ""}
+          ${sec.has_december_lecture ? `<span class="sp-dec-tag">含 12 月讲义</span>` : ""}
+        </div>
+        <div class="sp-sec-meta-line">
+          <span>${esc(pages)}</span>
+          <span>${kpCount} 个要点</span>
+          ${Number(sec.practice_total || 0) ? `<span>题 ${Number(sec.done || 0)}/${Number(sec.practice_total || 0)}</span>` : ""}
           ${Number(sec.wrong_open || 0) ? `<span>错题 ${Number(sec.wrong_open)}</span>` : ""}
-          ${mastery}
+          ${mastery ? `<span>${mastery}</span>` : ""}
         </div>
       </div>
-      <button class="btn small ${sec.recommended ? "primary" : ""}" data-start-section="${esc(sec.section_id)}" ${disabled ? "disabled" : ""}>${disabled ? "暂无题目" : "开始刷本节"}</button>
+      <div class="sp-sec-actions">
+        <button type="button" class="btn small sp-kp-btn" data-kp-section="${esc(sec.section_id)}">过知识点</button>
+        <button type="button" class="btn small ${sec.recommended ? "primary" : ""}" data-start-section="${esc(sec.section_id)}" ${disabled ? "disabled" : ""}>${disabled ? "暂无题目" : "刷本节"}</button>
+      </div>
     </div>`;
+  }
+
+  function pageShortRange(start, end){
+    const a = Number(start || 0), b = Number(end || 0);
+    if(!a) return "教材页码未登记";
+    if(!b || b <= a) return `教材 p.${a}`;
+    return `教材 p.${a}–${b}`;
   }
 
   function chapterDetailsHtml(slug, ch, outOfScope){
@@ -1534,27 +1595,31 @@
     })();
     const total = Number(ch.practice_total || 0);
     const done = Number(ch.done || 0);
-    const pct = Math.max(0, Math.min(100, Number(ch.progress_pct || 0)));
+    const skimmed = Number(ch.skimmed_sections || 0);
+    const flagged = Number(ch.flagged_sections || 0);
+    const secTotal = (ch.sections || []).length;
     const review = ch.review_pool || {};
     const reviewCount = Number(review.practice_total || 0) + Number(review.exam_count || 0);
     const reviewHtml = reviewCount ? `<div class="sp-review-row">
         <span><b>${esc(review.title || "本章综合 / 待归节")}</b> · 待归节 ${Number(review.practice_total || 0)} 题${Number(review.done || 0) ? `（已过 ${Number(review.done)}）` : ""}
-          ${Number(review.exam_count || 0) ? ` · 真题 ${Number(review.exam_count)}` : ""}</span>
+          ${Number(review.exam_count || 0) ? ` · 真题 ${Number(review.exam_count)}` : ""}
+          <em class="sp-review-note">本章待归节题暂无独立知识点体系，不硬造要点；可点下方「搜知识库」或直接刷题。</em></span>
         ${outOfScope ? "" : `<button class="btn small ghost" data-start-chapter="${esc(ch.chapter_id)}">刷整章</button>`}
       </div>` : "";
     const summary = `<summary>
         <span class="sp-chapter-title">${esc(ch.display_title || ch.title)}</span>
         ${scopeTag({scope: ch.exam_scope, starred: false}) ? `<span class="sp-scope-tag">${esc(scopeTag({scope: ch.exam_scope, starred: false}))}</span>` : ""}
+        ${ch.has_december_lecture ? `<span class="sp-dec-tag">含 12 月讲义</span>` : ""}
         <span class="sp-chapter-pages">${esc(pageRangeText(ch.printed_page_start, ch.printed_page_end))}</span>
-        <span class="sp-chapter-progress">
-          <span class="sp-progress-bar"><i style="width:${pct}%"></i></span>
-          <span class="meta">已过 ${done}/${total} · 有解答 ${Number(ch.answer_total || 0)}${Number(ch.wrong_open || 0) ? ` · 错题 ${Number(ch.wrong_open)}` : ""}${masteryText(ch) ? " · " + masteryText(ch) : ""}</span>
+        <span class="sp-chapter-summary">已过 ${skimmed}/${secTotal} 节 · 题 ${done}/${total}${flagged ? ` · ! 待再看 ${flagged}` : ""}</span>
+        <span class="sp-chapter-actions">
+          <button type="button" class="btn small sp-kp-btn" data-kp-chapter="${esc(ch.chapter_id)}">过知识点</button>
+          ${outOfScope ? `<span class="meta">范围外 / 略讲</span>` : (total > 0 ? `<button type="button" class="btn small ${ch.default_open ? "primary" : ""} sp-chapter-go" data-start-chapter="${esc(ch.chapter_id)}">刷本章</button>` : `<span class="meta">暂无题目</span>`)}
         </span>
-        ${outOfScope ? `<span class="meta">范围外 / 略讲</span>` : (total > 0 ? `<button class="btn small ${ch.default_open ? "primary" : ""} sp-chapter-go" data-start-chapter="${esc(ch.chapter_id)}">开始刷本章</button>` : "")}
       </summary>`;
     const sectionsHtml = (ch.sections || []).map(sec=>sectionRowHtml(sec)).join("");
     const noteHtml = outOfScope
-      ? `<div class="sp-review-row">该章绝大部分为未讲授 / 不考内容（excluded ${Math.round(Number(ch.excluded_ratio || 0) * 100)}%），默认折叠备查。</div>`
+      ? `<div class="sp-review-row">该章绝大部分为未讲授 / 不考内容（excluded ${Math.round(Number(ch.excluded_ratio || 0) * 100)}%），默认折叠备查；「过知识点」仅作范围外查阅，不计入主线进度。</div>`
       : "";
     return `<details class="sp-chapter ${outOfScope ? "out-scope" : ""}" data-chapter-id="${esc(ch.chapter_id)}" ${open ? "open" : ""}>
       ${summary}
@@ -1573,13 +1638,23 @@
           <button class="btn primary" data-textbook-continue>继续练习 →</button>
         </div>`
       : "";
+    const kc = data.kp_continue;
+    const kpContinueHtml = kc
+      ? `<div class="sp-kp-continue-bar">
+          <div class="sp-kp-continue-text">
+            <b>${kc.fallback ? "开始顺过知识点" : "继续顺过知识点"}</b>
+            <span class="meta">${esc(kc.label || "")}${kc.fallback ? " · 默认从当前章第一节开始" : " · 上次读到这里"}</span>
+          </div>
+          <button type="button" class="btn small sp-kp-btn" data-kp-continue="${esc(kc.chapter_id)}|${esc(kc.section_id)}">继续顺过知识点 →</button>
+        </div>`
+      : "";
     const treeHtml = normal.map(ch=>chapterDetailsHtml(slug, ch, false)).join("")
       || `<div class="empty">教材目录为空。</div>`;
     const outHtml = outScope.length
       ? `<div class="sp-out-scope"><div class="sp-out-scope-title">范围外 / 略讲（默认折叠）</div>
           ${outScope.map(ch=>chapterDetailsHtml(slug, ch, true)).join("")}</div>`
       : "";
-    return continueHtml + `<div class="sp-tree">${treeHtml}</div>` + outHtml;
+    return continueHtml + kpContinueHtml + `<div class="sp-tree">${treeHtml}</div>` + outHtml;
   }
 
   function stageTwoHtml(slug, data){
@@ -1609,6 +1684,7 @@
           <button class="btn" data-drill-weakbook>错题本（${Number(stats.wrong_open || 0)}）</button>
         </div>
         <div class="meta">跨章综合池 ${Number(cross.practice_total || 0)} 题（已过 ${Number(cross.done || 0)}） · 待复盘知识点 ${Number(stats.review_kps_total || 0)}</div>
+        <div class="meta">跨章综合无独立知识点体系，不硬造要点；可回到阶段 1 进入各章「过知识点」或使用「搜知识库」。</div>
       </div>
       ${paperHtml}
       ${chapterHtml}
@@ -1640,6 +1716,23 @@
         startTextbookSession(panel, slug, {chapter_id: btn.dataset.startChapter, count: 8});
       };
     });
+    box.querySelectorAll("[data-kp-section]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        openKpReader(panel, slug, {section_id: btn.dataset.kpSection});
+      };
+    });
+    box.querySelectorAll("[data-kp-chapter]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        openKpReader(panel, slug, {chapter_id: btn.dataset.kpChapter});
+      };
+    });
+    const kpContinueBtn = box.querySelector("[data-kp-continue]");
+    if(kpContinueBtn) kpContinueBtn.onclick = ()=>{
+      const parts = String(kpContinueBtn.dataset.kpContinue || "").split("|");
+      openKpReader(panel, slug, {chapter_id: parts[0] || "", section_id: parts[1] || ""});
+    };
     const cont = box.querySelector("[data-textbook-continue]");
     if(cont) cont.onclick = ()=>continueSession(panel, slug);
     const examAll = box.querySelector("[data-exam-sprint-all]");
@@ -1772,18 +1865,26 @@
     if(bridge && bridge.focusSlug() === slug && !D.active) rerender(panel);
   }
 
+  function openKpReader(panel, slug, opts){
+    if(!F.openKpReader){ F.toast("知识点速读器未加载"); return; }
+    F.openKpReader(panel, slug, Object.assign({from: "home"}, opts || {}));
+  }
+
   async function startTextbookSession(panel, slug, args){
     try{
       const res = await F.action("drill.start", Object.assign({
         course: slug, mode: "textbook_pass", force: true, sources: "all"}, args || {}));
       if(res && res.session){
+        if(panel) panel.classList.remove("kp-reader-mode");
         D.active = true; D.slug = slug;
         D.session = res.session; D.summary = res.summary || null;
         D.resumeOffer = false; D.buckets = null;
         D.lastPanel = panel || D.lastPanel;
         rerender(panel);
+        return true;
       }
-    }catch(err){ F.toast(err.message); }
+      return false;
+    }catch(err){ F.toast(err.message || "启动练习失败"); return false; }
   }
 
   async function startExamSprintSession(panel, slug, args){
@@ -2110,6 +2211,7 @@
     if(!D.active || D.busy) return null;
     const panel = (bridge && bridge.panel && bridge.panel()) || D.lastPanel;
     if(!panel || !panel.offsetParent) return null;
+    if(panel.classList.contains("kp-reader-mode")) return null;
     if(document.body.classList.contains("drawer-open")) return null;
     const session = D.session;
     if(!session || D.resumeOffer) return null;
@@ -2188,6 +2290,8 @@
     renderActive: renderActive,
     openWeakBook: openWeakBook,
     openCoverage: openCoverage,
+    startTextbookSession: startTextbookSession,
+    openKpReader: openKpReader,
     state: ()=>D,
   };
 })();

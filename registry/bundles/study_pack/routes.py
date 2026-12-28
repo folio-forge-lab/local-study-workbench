@@ -431,6 +431,53 @@ def get_drill_tree(workspace: Workspace,
     return drill.tree_view(workspace, slug)
 
 
+def get_drill_kp_digest(workspace: Workspace,
+                        payload: dict[str, Any] | None = None,
+                        query: dict[str, Any] | None = None) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    workspace.binding(slug)
+    include_raw = _query_value(query, "include_excluded").strip().lower()
+    return drill.kp_digest(
+        workspace, slug,
+        chapter_id=_query_value(query, "chapter_id"),
+        section_id=_query_value(query, "section_id"),
+        include_excluded=include_raw in ("1", "true", "yes", "on"))
+
+
+def get_drill_kp_read_state(workspace: Workspace,
+                            payload: dict[str, Any] | None = None,
+                            query: dict[str, Any] | None = None
+                            ) -> dict[str, Any]:
+    slug = _query_value(query, "course")
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    return drill.kp_read_state(workspace, slug)
+
+
+def post_drill_kp_read(workspace: Workspace,
+                       payload: dict[str, Any] | None = None,
+                       query: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    slug = str(payload.get("course")
+               or _query_value(query, "course")).strip()
+    if not slug:
+        raise ValueError("缺少 course 参数。")
+    viewed = payload.get("viewed", True)
+    if isinstance(viewed, str):
+        viewed = viewed.strip().lower() not in ("0", "false", "no")
+    return drill.mark_kp_read(
+        workspace, slug,
+        section_id=str(payload.get("section_id")
+                       or _query_value(query, "section_id")).strip(),
+        status=str(payload.get("status")
+                   or _query_value(query, "status")).strip(),
+        chapter_id=str(payload.get("chapter_id")
+                       or _query_value(query, "chapter_id")).strip(),
+        viewed=bool(viewed))
+
+
 def get_drill_job(workspace: Workspace,
                   payload: dict[str, Any] | None = None,
                   query: dict[str, Any] | None = None) -> dict[str, Any]:

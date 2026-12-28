@@ -1,9 +1,9 @@
 {
   "id": "study_pack",
   "name": "学习与考试（Study Pack）",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "host_api": "1.6",
-  "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。支持五档 review_mode（笔试 / 抽背 / 机试靶向 / 独立备考 / 免考空间）按考型定制视图。笔试主线首屏为「做题检漏」：统一 4 级题源（P1 真题 / P2 笔记例题与习题课 / P3 外部题库·OJ 梯度 / P4 AI 同构变式），按章梯度、笔记专练、跨章综合、真题模考与跨轮薄弱错题本；做题卡片带题源/阶段徽章、渐进提示、关联知识点抽屉（Top-3 砖完整正文 + 回放定位）与红黄绿自评回写；AI 变式仅用户主动触发并显式标记 ai_generated。抽背翻卡先测后看、红黄重练；机试看板复用 OJ 三步提示与题型矩阵；笔记栏内置合订本与资料汇编专区。",
+  "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。支持五档 review_mode（笔试 / 抽背 / 机试靶向 / 独立备考 / 免考空间）按考型定制视图。笔试主线首屏为「做题检漏」：统一 4 级题源（P1 真题 / P2 笔记例题与习题课 / P3 外部题库·OJ 梯度 / P4 AI 同构变式），按章梯度、笔记专练、跨章综合、真题模考与跨轮薄弱错题本；做题卡片带题源/阶段徽章、渐进提示、关联知识点抽屉（Top-3 砖完整正文 + 回放定位）与红黄绿自评回写；AI 变式仅用户主动触发并显式标记 ai_generated。抽背翻卡先测后看、红黄重练；机试看板复用 OJ 三步提示与题型矩阵；笔记栏内置合订本与资料汇编专区。v2.2：教材目录树每章/每节新增「过知识点」速读器（精简速览 / 自测遮罩 / 整章连读 / 缺口诚实标注 / 独立旁挂已读进度），并与「刷本节」双向打通。",
   "default_enabled": false,
   "entry": "plugin.py",
   "builtin": true,
@@ -159,6 +159,21 @@
       "method": "GET",
       "path": "/api/drill/tree",
       "handler": "get_drill_tree"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drill/kp_digest",
+      "handler": "get_drill_kp_digest"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drill/kp_read_state",
+      "handler": "get_drill_kp_read_state"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drill/kp_read",
+      "handler": "post_drill_kp_read"
     },
     {
       "method": "GET",

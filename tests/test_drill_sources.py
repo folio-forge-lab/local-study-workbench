@@ -1466,7 +1466,7 @@ class JobAndProtocolFrontendContractTests(unittest.TestCase):
     def test_manifest_routes_actions_and_version(self):
         manifest = load_json(ROOT / "registry" / "bundles" / "study_pack"
                              / "plugin.json")
-        self.assertEqual(manifest["version"], "2.1.0")
+        self.assertEqual(manifest["version"], "2.2.0")
         routes_map = {e["path"]: e for e in manifest["api_handlers"]}
         self.assertEqual(routes_map["/api/drill/job"]["method"], "GET")
         self.assertEqual(routes_map["/api/drill/job/cancel"]["method"], "POST")
