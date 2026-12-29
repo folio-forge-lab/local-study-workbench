@@ -24,7 +24,9 @@ from src.onboarding import bind_local_folder, import_space_files  # noqa: E402
 from src.onboarding.course import create_course  # noqa: E402
 from src.plugins import PluginRegistry  # noqa: E402
 from src.web import data as web_data  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))

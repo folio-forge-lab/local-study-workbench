@@ -21,7 +21,9 @@ sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(ROOT))
 
 from _demo_support import copy_demo  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))
@@ -377,8 +379,44 @@ function esc(value){
 }
 function badge(cls, text){ return '<span class="badge ' + cls + '">' + esc(text) + '</span>'; }
 function fmtWhen(value){ return String(value || ''); }
-let LAST_OVERVIEW = null, LAST_AFFAIRS = null, TIMETABLE = null, WEAKNESS_SUMMARY = null;
-let HEALTH = null, HEALTH_STATE = 'loading', AFFAIRS_DATA = null;
+let WEAKNESS_SUMMARY = null;
+function renderHealthStrip(data){ if(data) state.HEALTH = data; renderHealthBrief(); }
+function renderTodayDdls(affairs){
+  const box = DOM['#today-ddls'];
+  if(!box) return;
+  const affairsObj = affairs || {};
+  const rows = affairsObj.pending_ddls || [];
+  box.innerHTML = rows.map(row => '<div class="ddl-line">' + esc(row.title) + '</div>').join('');
+}
+function renderOnboarding(){}
+function renderOverviewKpis(){}
+function renderSprintCard(){}
+function renderExamCard(){}
+function renderTodayTimetable(){}
+function renderTimetableBody(){}
+function renderWeaknessCard(){}
+function loadTimetable(){}
+function applyAffairsChrome(){}
+function renderAffairsList(){}
+function renderAffairsSideCards(){}
+function renderAffairsShortcuts(){}
+function mountAffairsCalendar(){}
+function setTabBadge(){}
+function applyInfoFeedSummary(){}
+function checkService(){ return Promise.resolve(null); }
+function refreshInfoFeedUnread(){ return Promise.resolve(null); }
+function loadWeaknessSummary(){ return Promise.resolve(null); }
+const state = {
+  LAST_OVERVIEW: null, LAST_AFFAIRS: null, TIMETABLE: null,
+  HEALTH: null, HEALTH_STATE: 'loading', AFFAIRS_DATA: null,
+  BRIDGE: null, AFFAIRS_VIEW: 'list', CALENDAR_MOUNT_OPTIONS: null,
+  loaders: {
+    renderOverviewKpis, renderSprintCard, renderExamCard, renderTodayDdls,
+    renderTodayTimetable, renderTimetableBody,
+    renderHealthBrief: (...args)=>renderHealthBrief(...args),
+    mountAffairsCalendar, loadTimetable, checkService, refreshInfoFeedUnread,
+  },
+};
 function authResponse(){
   return { ok: false, status: 401,
     json: async () => ({ ok: false, error: {
@@ -388,7 +426,6 @@ function authResponse(){
 let MOCK_FETCH = async () => authResponse();
 function bridgeFetch(path, options){ return MOCK_FETCH(path, options); }
 function deviceBridgeEnabled(){ return false; }
-const BRIDGE = null;
 function semesterized(path){ return path; }
 function READ_ONLY(){ return false; }
 const FETCH_CALLS = [];
@@ -396,34 +433,6 @@ const fetch = async (url, opts) => {
   FETCH_CALLS.push({ url: url, opts: opts || {} });
   return { ok: true, json: async () => ({ ok: true, token: 'fresh-token' }) };
 };
-function renderOnboarding(){}
-function renderOverviewKpis(){}
-function renderSprintCard(){}
-function renderExamCard(){}
-function renderTodayTimetable(){}
-function renderTimetableBody(){}
-function renderWeaknessCard(){}
-function renderHealthStrip(data){ if(data) HEALTH = data; renderHealthBrief(); }
-function renderTodayDdls(affairs){
-  const box = DOM['#today-ddls'];
-  if(!box) return;
-  const affairsObj = affairs || {};
-  const rows = affairsObj.pending_ddls || [];
-  box.innerHTML = rows.map(row => '<div class="ddl-line">' + esc(row.title) + '</div>').join('');
-}
-function loadTimetable(){}
-function applyAffairsChrome(){}
-function renderAffairsList(){}
-function renderAffairsSideCards(){}
-function renderAffairsShortcuts(){}
-function mountAffairsCalendar(){}
-function setTabBadge(){}
-function applyInfoFeedSummary(){}
-let AFFAIRS_VIEW = 'list';
-let CALENDAR_MOUNT_OPTIONS = null;
-function checkService(){ return Promise.resolve(null); }
-function refreshInfoFeedUnread(){ return Promise.resolve(null); }
-function loadWeaknessSummary(){ return Promise.resolve(null); }
 let __inspect = null;
 eval(code + '\n;__inspect = function(){ return { DAEMON_HEARTBEATS: DAEMON_HEARTBEATS, DAEMON_HEARTBEATS_AUTH: DAEMON_HEARTBEATS_AUTH }; };');
 
@@ -450,8 +459,8 @@ function reset(snap){
   localStorage._data = {};
   toastCalls.length = 0;
   FETCH_CALLS.length = 0;
-  LAST_OVERVIEW = null; LAST_AFFAIRS = null; TIMETABLE = null; WEAKNESS_SUMMARY = null;
-  HEALTH = null; HEALTH_STATE = 'loading'; AFFAIRS_DATA = null;
+  state.LAST_OVERVIEW = null; state.LAST_AFFAIRS = null; state.TIMETABLE = null; WEAKNESS_SUMMARY = null;
+  state.HEALTH = null; state.HEALTH_STATE = 'loading'; state.AFFAIRS_DATA = null;
   window.__FOLIO_BOOTSTRAP_TOKEN__ = '';
   if(snap !== null && snap !== undefined){
     localStorage._data['folioforge_home_snapshot_v1'] = JSON.stringify(snap);
@@ -503,8 +512,8 @@ function hintTexts(card){ return card.actions.children.map(n => n.textContent); 
   affairsBody.innerHTML = '<div class="card"><div id="ddl-list"><div class="ddl-line">快照待办</div></div></div>';
   affairsBody.querySelector = () => affairs.card;
   DOM['#affairs-body'] = affairsBody;
-  LAST_AFFAIRS = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']).affairs;
-  AFFAIRS_DATA = null;
+  state.LAST_AFFAIRS = JSON.parse(localStorage._data['folioforge_home_snapshot_v1']).affairs;
+  state.AFFAIRS_DATA = null;
   await loadAffairs();
   out.affairs = { html: affairsBody.innerHTML, hints: hintTexts(affairs) };
 
@@ -519,8 +528,8 @@ function hintTexts(card){ return card.actions.children.map(n => n.textContent); 
   hydrateHomeFromCache();
   await loadHealth();
   out.healthCached = {
-    stateValue: HEALTH_STATE,
-    healthy: HEALTH && HEALTH.healthy,
+    stateValue: state.HEALTH_STATE,
+    healthy: state.HEALTH && state.HEALTH.healthy,
     html: healthBody.innerHTML,
     hints: hintTexts(health),
     statusText: DOM['#service-status-text'].textContent
@@ -537,7 +546,7 @@ function hintTexts(card){ return card.actions.children.map(n => n.textContent); 
   hydrateHomeFromCache();
   await loadHealth();
   out.healthEmpty = {
-    stateValue: HEALTH_STATE,
+    stateValue: state.HEALTH_STATE,
     html: healthBody2.innerHTML,
     hints: hintTexts(health2)
   };

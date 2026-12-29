@@ -748,7 +748,7 @@ def _parse_month(value: Any) -> tuple[int, int] | None:
 
 def build_grid(workspace: Workspace, *, now: datetime | None = None,
                view: str = "week", week: Any = None,
-               month: Any = None) -> dict[str, Any]:
+               month: Any = None, date: Any = None) -> dict[str, Any]:
     """教学周推算 + 周 / 月可视化数据聚合（课程、待办、考试）。
 
     * 第 1 教学周从学期 ``start_date`` 当天（周一）开始；
@@ -822,10 +822,20 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
             requested = int(week)
         except (TypeError, ValueError):
             requested = None
+        target_date = None
+        date_text = str(date or "").strip()[:10]
+        if date_text:
+            try:
+                target_date = datetime.fromisoformat(date_text).date()
+            except ValueError:
+                target_date = None
         if start is None:
-            anchor = today - timedelta(days=today.isoweekday() - 1)
+            ref = target_date or today
+            anchor = ref - timedelta(days=ref.isoweekday() - 1)
             number = None
         else:
+            if requested is None and target_date is not None:
+                requested = ((target_date - start).days // 7) + 1
             if requested is None:
                 requested = current_week if (current_week or 0) >= 1 else 1
             number = max(1, min(GRID_MAX_WEEK, int(requested)))
@@ -883,7 +893,7 @@ def get_grid(workspace: Workspace, payload: dict[str, Any] | None = None,
         return values[0] if isinstance(values, list) else values
 
     return build_grid(workspace, view=first("view"), week=first("week"),
-                      month=first("month"))
+                      month=first("month"), date=first("date"))
 
 
 # ------------------------------------------------------------ Gist 推送 ----

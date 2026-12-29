@@ -23,7 +23,9 @@ sys.path.insert(0, str(ROOT))
 from _demo_support import copy_demo  # noqa: E402
 from src.web import data as web_data  # noqa: E402
 from src.web import server as web_server  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import (  # noqa: E402
     CHAT_RESULT_TTL_SEC,
     chat_message_id,
@@ -250,9 +252,9 @@ const apiFactory = (states) => {
   return {api, calls};
 };
 const load = (api) => new Function(
-  'api', 'CLIENT_ID', 'setTimeout', 'clearTimeout', 'localStorage', 'navigator',
+  'api', 'state', 'setTimeout', 'clearTimeout', 'localStorage', 'navigator',
   code + '; return {newChatMessageId, chatStatusPath, waitForChatResult, savePendingChat, readPendingChat, clearPendingChat};'
-)(api, 'cli/1', fastTimeout, () => {}, localStorage, {onLine: true});
+)(api, {CLIENT_ID: 'cli/1'}, fastTimeout, () => {}, localStorage, {onLine: true});
 (async () => {
   const out = {};
   const first = load(async () => ({}));

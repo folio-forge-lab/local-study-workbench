@@ -90,7 +90,8 @@ _MULTI_INDEX_AMBIGUOUS_RE = re.compile(
 _INDEX_CMD_RE = re.compile(
     r"^\s*(?:把|将)?\s*(?:第\s*)?(\d{1,2})\s*(?:条|个|项|号)?\s*"
     r"(完成|标记完成|已交|做完|done|删掉|删除|移除|del|delete|"
-    r"(?:推迟|延后|延期|改到|改为).+?)\s*[。.!！]?\s*$", re.I
+    r"转通知|转为通知|设为通知|改成通知|"
+    r"(?:\+|推迟|延后|延期|改到|改为).+?)\s*[。.!！]?\s*$", re.I
 )
 TIMETABLE_ACTIONS = {"timetable_add", "timetable_update", "timetable_delete"}
 READ_ACTIONS = {"status", "today", "timetable", "brick_search",
@@ -3125,12 +3126,13 @@ class CommandRouter:
         elif "今天" in text or "今日" in text:
             day_offset = 0
         else:
-            days_m = re.search(r"(?:推迟|延后|延期)\s*(\d{1,2})\s*天", text)
+            days_m = re.search(r"(?:\+|推迟|延后|延期)\s*(\d{1,2})\s*天", text)
             if days_m:
                 day_offset = int(days_m.group(1))
         if day_offset is not None:
             anchor = now.date()
-            if "推迟" in text and base_due and day_offset not in (0, 1, 2, 3):
+            if ("推迟" in text or "+" in text) and base_due and (
+                    "+" in text or day_offset not in (0, 1, 2, 3)):
                 try:
                     anchor = datetime.fromisoformat(base_due[:10]).date()
                 except ValueError:
@@ -3208,6 +3210,9 @@ class CommandRouter:
         elif low_op in ("删掉", "删除", "移除", "del", "delete"):
             action, action_args = "ddl_delete", {"id": ddl_id}
             summary = f"删除序号 [{idx}] 对应的 DDL #{ddl_id}（{title}）"
+        elif low_op in ("转通知", "转为通知", "设为通知", "改成通知"):
+            action, action_args = "ddl_update", {"id": ddl_id, "kind": "notice"}
+            summary = f"将序号 [{idx}] 对应的 DDL #{ddl_id}（{title}）转为通知"
         else:
             new_due = self._parse_relative_due(
                 op, str(item.get("due") or ""), now)

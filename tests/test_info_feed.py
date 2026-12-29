@@ -1092,7 +1092,8 @@ class FeedWiringTests(unittest.TestCase):
             self.assertIn(token, js, token)
         self.assertNotIn("已加待办", js)
         self.assertNotIn("取消已阅", js)
-        page = (ROOT / "src" / "web" / "page.py").read_text(encoding="utf-8")
+        from src.web.page import combined_page_source
+        page = combined_page_source()
         for token in ("tab-unread", "setTabBadge", "renderTabBadge",
                       "通知入库", "source_label === \"info_feed\"",
                       "手机配对", 'title="手机访问 / 配对码"',
@@ -1406,6 +1407,40 @@ toggleCardSubscription(b1).then(()=>{
         self.assertTrue(out["b2"]["sub"])
         self.assertFalse(out["b2"]["disabled"])
         self.assertTrue(out["itemSub"])
+
+    def test_info_feed_calendar_button_only_for_dated_items(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const s1 = src.indexOf('const WEEKDAYS =');
+const e1 = src.indexOf('function kindMeta(', s1);
+const s2 = src.indexOf('function itemCard(item){');
+const e2 = src.indexOf('function renderTimeline(', s2);
+const pad2 = n => String(n).padStart(2, '0');
+const esc = s => String(s == null ? '' : s);
+const badge = (c, t) => `<span>${t}</span>`;
+const channelMeta = () => null;
+const kindMeta = () => null;
+const CATEGORY_TONES = {};
+const precisionLabel = v => String(v || '');
+const F = { fmtWhen: s => String(s || ''), esc: s => String(s == null ? '' : s), badge: (c, t) => `<span>${t}</span>` };
+eval(src.slice(s1, e1) + '\n' + src.slice(s2, e2));
+const datedHtml = itemCard({id: 'd1', title: '带期中时间', deadline: '2026-10-20 18:00'});
+const rangeHtml = itemCard({id: 'd2', title: '讲座时段', event_time: '2026-10-22 14:00', event_end: '2026-10-22 16:00'});
+const plainHtml = itemCard({id: 'd3', title: '纯通知无日程', published_at: '2026-10-18 09:00'});
+process.stdout.write(JSON.stringify({datedHtml, rangeHtml, plainHtml}));
+"""
+        cp = subprocess.run([NODE, "-e", harness, str(js_path)],
+                            capture_output=True, text=True,
+                            encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertIn('data-feed-calendar="2026-10-20"', res["datedHtml"])
+        self.assertIn("在日历中查看", res["datedHtml"])
+        self.assertIn('data-feed-calendar="2026-10-22"', res["rangeHtml"])
+        self.assertNotIn("data-feed-calendar", res["plainHtml"])
+        self.assertNotIn("在日历中查看", res["plainHtml"])
 
 
 if __name__ == "__main__":

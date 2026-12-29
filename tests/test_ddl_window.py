@@ -32,7 +32,9 @@ from src.planner.ddl import (  # noqa: E402
 )
 from src.planner.ics import build_calendar  # noqa: E402
 from src.web import affairs_tools  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))
@@ -598,6 +600,7 @@ const helpers = [
   'const DDL_KIND_LABELS = {assignment:"作业",exam:"考试",event:"日程",notice:"通知",other:"其他"};',
   'const REPEAT_LABELS = {daily:"每天",weekly:"每周"};',
   'const CAT_BADGE = {};',
+  'const state = {DDL_SUBMIT_ENABLED: false};',
   'const DDL_SUBMIT_ENABLED = false;',
   'const READ_ONLY = ()=>false;',
   'const esc = v => String(v ?? "");',
@@ -648,6 +651,46 @@ process.stdout.write(JSON.stringify({noticeTone, html, noticeHtml}));
         self.assertIn("恢复为待办", data["noticeHtml"])
         self.assertIn('data-ddl-unnotice="100"', data["noticeHtml"])
         self.assertIn('id="ddl-edit-kind"', PAGE)
+        self.assertIn('data-ddl-select="99"', html)
+        self.assertIn('data-ddl-resched="99"', html)
+        self.assertNotIn('data-ddl-resched="100"', data["noticeHtml"])
+
+    def test_affairs_quick_reschedule_date_math_boundaries(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        affairs_js = (ROOT / "src" / "web" / "assets" / "app"
+                      / "affairs.js").read_text(encoding="utf-8")
+        start = affairs_js.index("function computeQuickReschedule(")
+        end = affairs_js.index("function renderDdl(", start)
+        block = affairs_js[start:end]
+        harness = r"""
+const fs = require('fs');
+const code = process.argv[1];
+const computeQuickReschedule = new Function(code + '; return computeQuickReschedule;')();
+const out = {
+  monthEnd: computeQuickReschedule({due: '2026-01-31 18:00'}, '1d'),
+  febEnd: computeQuickReschedule({due: '2026-02-28'}, '1d'),
+  yearEnd: computeQuickReschedule({due: '2026-12-30 23:59'}, '7d'),
+  friToMon: computeQuickReschedule({due: '2026-12-18 14:30'}, 'next_mon'),
+  monToNextMon: computeQuickReschedule({due: '2026-12-21 09:00'}, 'next_mon'),
+  withStart: computeQuickReschedule({start_at: '2026-12-18 08:00', due: '2026-12-18 10:00'}, '1d'),
+  noDue: computeQuickReschedule({due: ''}, '1d', new Date(2026, 11, 31)),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+        cp = subprocess.run([NODE, "-e", harness, block],
+                            capture_output=True, text=True,
+                            encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertEqual(res["monthEnd"]["due"], "2026-02-01 18:00")
+        self.assertEqual(res["febEnd"]["due"], "2026-03-01")
+        self.assertEqual(res["yearEnd"]["due"], "2027-01-06 23:59")
+        self.assertEqual(res["friToMon"]["due"], "2026-12-21 14:30")
+        self.assertEqual(res["monToNextMon"]["due"], "2026-12-28 09:00")
+        self.assertEqual(res["withStart"]["start_at"], "2026-12-19 08:00")
+        self.assertEqual(res["withStart"]["due"], "2026-12-19 10:00")
+        self.assertEqual(res["noDue"]["due"], "2027-01-01")
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ sys.path.insert(0, str(ROOT))
 
 from _demo_support import copy_demo, load_json  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 from plugins.study_pack import compendiums, notes  # noqa: E402

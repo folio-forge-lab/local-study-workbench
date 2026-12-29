@@ -26,7 +26,9 @@ from src.web.daemon_heartbeats import (  # noqa: E402
     build_heartbeat_payload,
     resolve_heartbeat_file,
 )
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))

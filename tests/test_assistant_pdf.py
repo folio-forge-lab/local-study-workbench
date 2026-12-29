@@ -534,7 +534,8 @@ class UploadPdfMetaTests(unittest.TestCase):
 
 class FrontendPdfChipTests(unittest.TestCase):
     def test_page_contains_pdf_chip_markers(self) -> None:
-        from src.web.page import PAGE
+        from src.web.page import combined_page_source
+        PAGE = combined_page_source()
         for marker in ("chat-att-pdf-badge", "chat-att-meta", "chat-att-pdf-hint",
                        "chat-msg-att-pdf", "chat-msg-att-meta",
                        "PDF · 已加密", "PDF · 无法读取", "无文本层",
@@ -545,7 +546,8 @@ class FrontendPdfChipTests(unittest.TestCase):
     def test_chat_attachment_preview_item_pdf_labels_in_node(self) -> None:
         import shutil
         import subprocess
-        from src.web.page import PAGE
+        from src.web.page import combined_page_source
+        PAGE = combined_page_source()
         node = shutil.which("node")
         if not node:
             self.skipTest("node 不可用")

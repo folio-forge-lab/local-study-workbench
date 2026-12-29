@@ -16,7 +16,9 @@ ROOT = TESTS_DIR.parent
 sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(ROOT))
 
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 
 NODE = shutil.which("node")
 NOTES_JS = (ROOT / "registry" / "bundles" / "study_pack" / "web"

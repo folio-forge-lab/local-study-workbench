@@ -206,7 +206,8 @@ class DemoPolishTests(unittest.TestCase):
 
 class Day0UiWiringTests(unittest.TestCase):
     def test_page_and_feed_wiring(self):
-        from src.web.page import PAGE
+        from src.web.page import combined_page_source
+        PAGE = combined_page_source()
         for token in (
                 "quick-ddl-date", "quick-ddl-time", "quick-ddl-priority",
                 "quick-ddl-smart-fold", "quick-ddl-smart-fill",

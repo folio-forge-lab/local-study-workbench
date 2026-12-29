@@ -848,7 +848,13 @@ class DeviceBridgeWebTests(unittest.TestCase):
 
     def test_mobile_and_tablet_page_markup(self):
         status, _headers, body = self._get("/")
-        html = body.decode("utf-8")
+        parts = [body.decode("utf-8")]
+        for mod in ("/assets/styles/layout.css", "/assets/styles/mobile.css",
+                    "/assets/app/core.js", "/assets/app/main.js"):
+            m_status, _m_headers, m_body = self._get(mod)
+            self.assertEqual(m_status, 200)
+            parts.append(m_body.decode("utf-8"))
+        html = "\n".join(parts)
         self.assertIn('id="mobile-nav"', html)
         self.assertIn('id="tablet-workspace"', html)
         self.assertIn("layout-", html)
@@ -972,7 +978,12 @@ class DeviceBridgeWebTests(unittest.TestCase):
                        "OFFLINE_DIAG", "indexedDB"):
             self.assertIn(marker, sw)
         status, _headers, body = self._get("/")
-        html = body.decode("utf-8")
+        parts = [body.decode("utf-8")]
+        for mod in ("/assets/app/core.js", "/assets/app/main.js"):
+            m_status, _m_headers, m_body = self._get(mod)
+            self.assertEqual(m_status, 200)
+            parts.append(m_body.decode("utf-8"))
+        html = "\n".join(parts)
         for marker in ("/assets/bridge-router.js", "bridgeFetch",
                        "BridgeRouterCore", "enqueueOutbox", "heartbeat",
                        "22000", "visibilitychange", "outboxEligible",
@@ -986,7 +997,13 @@ class DeviceBridgeWebTests(unittest.TestCase):
 
     def test_pairing_entry_button_and_modal_markup(self):
         status, _headers, body = self._get("/")
-        html = body.decode("utf-8")
+        parts = [body.decode("utf-8")]
+        for mod in ("/assets/styles/layout.css", "/assets/styles/mobile.css",
+                    "/assets/app/core.js", "/assets/app/main.js"):
+            m_status, _m_headers, m_body = self._get(mod)
+            self.assertEqual(m_status, 200)
+            parts.append(m_body.decode("utf-8"))
+        html = "\n".join(parts)
         self.assertIn('id="pairing-toggle"', html)
         self.assertIn("手机访问 / 配对码", html)
         self.assertIn('id="service-status"', html)

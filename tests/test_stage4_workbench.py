@@ -18,7 +18,9 @@ sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(ROOT))
 
 from _demo_support import copy_demo  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 from src.web.weakness_summary import build_weakness_payload  # noqa: E402
 
@@ -207,12 +209,15 @@ class WorkbenchStage4ApiTests(unittest.TestCase):
         self.assertEqual(row2["due_at"], "2026-12-17T09:00:00")
 
     def test_page_wiring_collapse_filter_and_foreground_refresh(self) -> None:
-        status, _body, = None, None
-        request = urllib.request.Request(self.base + "/")
-        with urllib.request.urlopen(request, timeout=30) as response:
-            status = response.status
-            page = response.read().decode("utf-8")
-        self.assertEqual(status, 200)
+        parts = []
+        for path in ("/", "/assets/styles/layout.css", "/assets/styles/mobile.css",
+                     "/assets/app/core.js", "/assets/app/today.js",
+                     "/assets/app/main.js"):
+            request = urllib.request.Request(self.base + path)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                self.assertEqual(response.status, 200)
+                parts.append(response.read().decode("utf-8"))
+        page = "\n".join(parts)
         for marker in ("weakness-card", "考前速查 / 薄弱点",
                        "weakness-toggle", "weakness-body",
                        "loadWeaknessSummary", "/api/study/weakness_summary",
@@ -224,7 +229,7 @@ class WorkbenchStage4ApiTests(unittest.TestCase):
         end = page.index("function installForegroundInstantSync(", start)
         self.assertIn("loadWeaknessSummary()", page[start:end])
         today_start = page.index("async function loadToday(){")
-        today_end = page.index("async function", today_start + 10)
+        today_end = page.index("state.loaders.loadToday", today_start + 10)
         self.assertIn("loadWeaknessSummary()", page[today_start:today_end])
 
     def test_frontend_weakness_renderer(self) -> None:

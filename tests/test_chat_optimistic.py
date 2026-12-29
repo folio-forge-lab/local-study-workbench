@@ -15,7 +15,9 @@ TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
 sys.path.insert(0, str(ROOT))
 
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 
 NODE = shutil.which("node")
 
@@ -31,7 +33,7 @@ class ChatOptimisticPageTests(unittest.TestCase):
                 "appendChatOptimisticUser", "appendChatThinking",
                 "replaceChatPlaceholderError", "setChatSending",
                 "normalizeChatSendText", "chatAttachmentPreviewItem",
-                "chatErrorBubbleText", "CHAT_SENDING",
+                "chatErrorBubbleText", "state.CHAT_SENDING",
                 "timeoutMs:CHAT_REQUEST_TIMEOUT_MS",
                 "clearChatAttachments({keepUrls: true})",
                 "loadChat({fromSend: true})", "Promise.race"):
@@ -43,7 +45,7 @@ class ChatOptimisticPageTests(unittest.TestCase):
         end = PAGE.index('$("#chat-form").onsubmit', start)
         block = PAGE[start:end]
         request_at = block.index('api("/api/chat"')
-        self.assertLess(block.index("if(CHAT_SENDING) return;"), request_at)
+        self.assertLess(block.index("if(state.CHAT_SENDING) return;"), request_at)
         self.assertLess(block.index("setChatSending(true)"), request_at)
         self.assertLess(block.index("clearChatAttachments({keepUrls: true})"),
                         request_at)
@@ -58,11 +60,11 @@ class ChatOptimisticPageTests(unittest.TestCase):
         load_start = PAGE.index("async function loadChat(options){")
         load_end = PAGE.index("async function sendChatMessage(", load_start)
         load_block = PAGE[load_start:load_end]
-        self.assertIn("if(CHAT_SENDING && !options.fromSend) return false;",
+        self.assertIn("if(state.CHAT_SENDING && !options.fromSend) return false;",
                       load_block)
         self.assertIn("return true;", load_block)
         submit_block = PAGE[PAGE.index('$("#chat-form").onsubmit'):]
-        self.assertIn("if(CHAT_SENDING) return;", submit_block)
+        self.assertIn("if(state.CHAT_SENDING) return;", submit_block)
 
     def test_pure_chat_helpers_in_node(self) -> None:
         if not NODE:

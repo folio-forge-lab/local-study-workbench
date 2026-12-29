@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,37 +86,60 @@ class WebTests(unittest.TestCase):
         health_payload = json.loads(self._get("/api/health")[1])
         boot_ver = str(health_payload.get("asset_version") or "")
         self.assertTrue(boot_ver)
-        self.assertIn(f'const ASSET_VERSION = "{boot_ver}";', page)
-        self.assertIn('const ASSET_PLACEHOLDER = "__FOLIO_" + "ASSET_V__";', page)
-        self.assertIn("pluginAssetVer(", page)
-        self.assertIn("Study Pack", page)
+        self.assertIn(f'window.__FOLIO_RUNTIME_ASSET_V__ = "{boot_ver}";', page)
+        core_js = self._get("/assets/app/core.js")[1].decode("utf-8")
+        css_base = self._get("/assets/styles/base.css")[1].decode("utf-8")
+        self.assertIn('const ASSET_PLACEHOLDER = "__FOLIO_" + "ASSET_V__";',
+                      core_js)
+        self.assertIn("pluginAssetVer(", core_js)
+        self.assertIn("Study Pack", core_js)
         self.assertIn("全部展开", page)
         self.assertIn("全部收起", page)
-        self.assertIn("--radius", page)
-        self.assertIn("/api/v1/studio/open", page)
-        self.assertIn("三步打造你的个人事务与资料空间", page)
-        self.assertIn("margin-top:auto;width:100%;min-height:34px", page)
-        self.assertIn("今天没有逾期或临期待办；先按上方三步引导开始", page)
-        self.assertIn("还没有空间；先按上方三步引导创建一个", page)
-        self.assertIn("选择你的工作台模块", page)
-        self.assertIn("插件市场", page)
-        self.assertIn("通过仓库 URL 安装", page)
-        self.assertIn("不保证适配性与安全性", page)
+        self.assertIn("--radius", css_base)
+        self.assertIn("/api/v1/studio/open", core_js)
+        css_layout = self._get("/assets/styles/layout.css")[1].decode("utf-8")
+        today_js = self._get("/assets/app/today.js")[1].decode("utf-8")
+        all_assets = core_js + "\n" + today_js + "\n" + css_base + "\n" + css_layout
+        self.assertIn("三步打造你的个人事务与资料空间", core_js)
+        self.assertIn("margin-top:auto;width:100%;min-height:34px", css_layout)
+        self.assertIn("今天没有逾期或临期待办；先按上方三步引导开始", today_js)
+        self.assertIn("还没有空间；先按上方三步引导创建一个", today_js)
+        self.assertIn("选择你的工作台模块", core_js)
+        self.assertIn("插件市场", core_js)
+        self.assertIn("通过仓库 URL 安装", core_js)
+        self.assertIn("不保证适配性与安全性", core_js)
         self.assertIn('id="semester-select"', page)
         self.assertIn('id="teaching-week"', page)
         self.assertIn('id="overview-health"', page)
-        self.assertIn('id="smart-parse-text"', page)
-        self.assertIn("智能文本解析（可选）：粘贴通知自动填表", page)
-        self.assertIn("quick-ddl-priority", page)
-        self.assertIn("跨学期全局搜索", page)
-        self.assertIn("/api/v1/setup/status", page)
-        self.assertIn("/api/v1/plugins/catalog", page)
-        self.assertNotIn("localhost:8768", page)
-        self.assertNotIn("工作台同样可以生成知识砖", page)
-        self.assertNotIn("先在工作区 courses.json", page)
+        self.assertIn('id="smart-parse-text"', core_js)
+        self.assertNotIn("localhost:8768", page + all_assets)
+        self.assertNotIn("工作台同样可以生成知识砖", page + all_assets)
+        self.assertNotIn("先在工作区 courses.json", page + all_assets)
         self.assertIn("/assets/katex/katex.min.css", page)
         self.assertIn("/assets/katex/contrib/auto-render.min.js", page)
+        self.assertIn("/assets/app/main.js", page)
         self.assertNotIn("cdn.", page.lower())
+        css_status, css_body, css_headers = self._get(
+            "/assets/styles/base.css")
+        self.assertEqual(css_status, 200)
+        self.assertIn("text/css", css_headers.get("Content-Type", ""))
+        self.assertIn("--bg:", css_body.decode("utf-8"))
+        app_bundle = []
+        for mod in ("rich_text.js", "core.js", "today.js",
+                    "spaces.js", "affairs.js", "chat.js", "main.js"):
+            m_status, m_body, m_headers = self._get(f"/assets/app/{mod}")
+            self.assertEqual(m_status, 200)
+            self.assertIn("text/javascript",
+                          m_headers.get("Content-Type", ""))
+            app_bundle.append(m_body.decode("utf-8"))
+        merged = page + "\n" + "\n".join(app_bundle)
+        for token in ("智能文本解析（可选）：粘贴通知自动填表", "quick-ddl-priority",
+                      "跨学期全局搜索", "/api/v1/setup/status",
+                      "/api/v1/plugins/catalog"):
+            self.assertIn(token, merged, token)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/assets/app/../server.py")
+        self.assertEqual(ctx.exception.code, 404)
 
         plugins = json.loads(self._get("/api/plugins?probe=0")[1])
         self.assertTrue(plugins["ok"])
@@ -528,9 +552,10 @@ class EmptyOnboardingWebTests(unittest.TestCase):
         status, body, _headers = self._get("/")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
-        self.assertIn("三步打造你的个人事务与资料空间", page)
-        self.assertIn("/api/v1/studio/open", page)
-        self.assertNotIn("先在工作区 courses.json", page)
+        core_js = self._get("/assets/app/core.js")[1].decode("utf-8")
+        self.assertIn("三步打造你的个人事务与资料空间", core_js)
+        self.assertIn("/api/v1/studio/open", core_js)
+        self.assertNotIn("先在工作区 courses.json", page + core_js)
         overview = json.loads(self._get("/api/overview")[1])
         self.assertEqual(overview["spaces"], [])
         self.assertTrue(overview["demo"]["can_load"])
@@ -632,6 +657,196 @@ class EmptyOnboardingWebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(payload["ready"])
         self.assertEqual(payload["status"], "studio_not_installed")
+
+
+class Wave3aFrontendAndPrefsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        self.server = create_web_server(
+            self.wb, host=LOOPBACK, port=0, require_token=False,
+        )
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://{LOOPBACK}:{self.server.server_port}"
+
+    def test_ui_prefs_whitelist_validation_and_persistence(self) -> None:
+        with urllib.request.urlopen(self.base + "/api/ui_prefs", timeout=15) as r:
+            initial = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(initial["ok"])
+        self.assertEqual(initial["prefs"], {
+            "affairs_view": "list",
+            "cal_compact_hours": False,
+            "chat_trace_level": "concise",
+            "exam_basket": [],
+        })
+
+        req = urllib.request.Request(
+            self.base + "/api/ui_prefs",
+            data=json.dumps({
+                "affairs_view": "calendar",
+                "cal_compact_hours": True,
+                "chat_trace_level": "detailed",
+                "exam_basket": [{"id": "q1", "blank_lines": 2}],
+                "unknown_future_key": "keep_compat_ignored",
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            updated = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(updated["ok"])
+        self.assertEqual(updated["prefs"]["affairs_view"], "calendar")
+        self.assertTrue(updated["prefs"]["cal_compact_hours"])
+        self.assertEqual(updated["prefs"]["chat_trace_level"], "detailed")
+        self.assertEqual(updated["prefs"]["exam_basket"],
+                         [{"id": "q1", "blank_lines": 2}])
+        self.assertNotIn("unknown_future_key", updated["prefs"])
+        saved = load_json(self.wb / "state" / "ui_prefs.json")
+        self.assertEqual(saved["prefs"]["affairs_view"], "calendar")
+
+        # 局部更新不影响其余字段
+        req2 = urllib.request.Request(
+            self.base + "/api/ui_prefs",
+            data=json.dumps({"chat_trace_level": "full"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=15) as r:
+            partial = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(partial["prefs"]["chat_trace_level"], "full")
+        self.assertTrue(partial["prefs"]["cal_compact_hours"])
+
+        # 非法类型与非法枚举返回 HTTP 400
+        for bad_body in (
+            {"affairs_view": "timeline"},
+            {"cal_compact_hours": "yes"},
+            {"chat_trace_level": "debug"},
+            {"exam_basket": ["not-dict"]},
+        ):
+            bad_req = urllib.request.Request(
+                self.base + "/api/ui_prefs",
+                data=json.dumps(bad_body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_req, timeout=15)
+            self.assertEqual(ctx.exception.code, 400, bad_body)
+
+    def test_assets_version_watches_styles_and_app_modules(self) -> None:
+        from src.web import assets_version
+        watched = {p.name for p in assets_version._iter_watched_files(None)}
+        for expected in (
+            "base.css", "layout.css", "reader.css", "mobile.css",
+            "rich_text.js", "core.js", "today.js", "spaces.js",
+            "affairs.js", "chat.js", "main.js",
+        ):
+            self.assertIn(expected, watched, expected)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_app = Path(tmp) / "fake_app.js"
+            fake_app.write_text("console.log('v1');\n", encoding="utf-8")
+            with patch.object(assets_version, "_iter_watched_files",
+                              return_value=[fake_app]):
+                assets_version._CACHE_ENTRY = None
+                v1 = assets_version.compute_asset_version()
+                fake_app.write_text("console.log('v2_updated');\n", encoding="utf-8")
+                v2 = assets_version.compute_asset_version()
+            self.assertNotEqual(v1, v2)
+
+    def test_rich_text_exports_xss_currency_and_latex(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        rich_path = ROOT / "src" / "web" / "assets" / "app" / "rich_text.js"
+        harness = r"""
+import { pathToFileURL } from 'url';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const out = {
+  exports: ['esc', 'mdInline', 'mdToHtml', 'renderMath', 'decorateTimestamps']
+    .map(k => typeof mod[k]),
+  xss: mod.mdToHtml('<script>alert(1)</script> [x](javascript:alert(2))'),
+  currency: mod.mdInline('价格 $10 至 $20 之间，另有 $x_1 * y_2$'),
+  boxed: mod.mdInline('结论 \\boxed{\\frac{a_1}{b_2}} 成立'),
+  code: mod.mdToHtml('```py\n$10 + <b>x</b>\n```'),
+  bracketMath: mod.mdToHtml('\\[\n\\int_0^1 x^2 dx\n\\]'),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+        cp = subprocess.run(
+            [node, "--input-type=module", "-e", harness, str(rich_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertEqual(res["exports"], ["function"] * 5)
+        self.assertNotIn("<script>", res["xss"])
+        self.assertNotIn("<a ", res["xss"])
+        self.assertNotIn("href=", res["xss"])
+        self.assertIn("&lt;script&gt;", res["xss"])
+        self.assertIn('<span class="nt-currency">$</span>10 至 <span class="nt-currency">$</span>20',
+                      res["currency"])
+        self.assertIn("$x_1 * y_2$", res["currency"])
+        self.assertNotIn("<em>", res["currency"])
+        self.assertIn("$\\boxed{\\frac{a_1}{b_2}}$", res["boxed"])
+        self.assertIn("<pre><code>$10 + &lt;b&gt;x&lt;/b&gt;</code></pre>",
+                      res["code"])
+        self.assertIn('<div class="math-block">$$', res["bracketMath"])
+
+    def test_spaces_lazy_render_mounts_headers_only_before_expand(self) -> None:
+        spaces_js = (ROOT / "src" / "web" / "assets" / "app"
+                     / "spaces.js").read_text(encoding="utf-8")
+        for token in ("ensureSpaceBody", "renderSpaceBodyHtml", "data-loaded",
+                      "点击课程卡片展开加载资料与讲义"):
+            self.assertIn(token, spaces_js, token)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        spaces_path = ROOT / "src" / "web" / "assets" / "app" / "spaces.js"
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const start = src.indexOf('function renderSpaceBodyHtml(');
+const end = src.indexOf('/* ---------- 空间导入', start);
+const block = src.slice(start, end);
+const state = { ALL_OPEN: false, FILTER: {q:'', category:'', year:'', status:''} };
+const esc = s => String(s == null ? '' : s);
+const badge = (c, t) => `<span class="badge ${c}">${t}</span>`;
+const spaceCategoryBadge = () => '<span>学习</span>';
+const materialMatches = () => true;
+const renderMaterial = m => `<div class="material">${m.name}</div>`;
+const artifactCell = () => '';
+const CAT_BADGE = {};
+const LECTURE_BADGE = {};
+const fn = new Function('state', 'esc', 'badge', 'spaceCategoryBadge',
+  'materialMatches', 'renderMaterial', 'artifactCell', 'CAT_BADGE', 'LECTURE_BADGE',
+  block + '; return {renderSpace, renderSpaceBodyHtml};')(
+    state, esc, badge, spaceCategoryBadge, materialMatches, renderMaterial,
+    artifactCell, CAT_BADGE, LECTURE_BADGE);
+const sample = {
+  slug: 'calc', name: '微积分',
+  items: [{name: 'exam.pdf', category: '真题', year: '2026'}],
+  lectures: [{stem: '01', title: '极限', kind: 'lecture'}],
+};
+const collapsed = fn.renderSpace(sample);
+state.ALL_OPEN = true;
+const expanded = fn.renderSpace(sample);
+process.stdout.write(JSON.stringify({collapsed, expanded}));
+"""
+        cp = subprocess.run([node, "-e", harness, str(spaces_path)],
+                            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertNotIn('class="material"', res["collapsed"])
+        self.assertNotIn('class="lecture"', res["collapsed"])
+        self.assertIn('data-loaded="0"', res["collapsed"])
+        self.assertIn('class="material"', res["expanded"])
+        self.assertIn('class="lecture"', res["expanded"])
+        self.assertIn('data-loaded="1"', res["expanded"])
 
 
 if __name__ == "__main__":

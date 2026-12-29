@@ -24,7 +24,9 @@ from _demo_support import copy_demo, load_json, save_json  # noqa: E402
 from src.common import timetable as timetable_mod  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.planner.ddl import add_ddl  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 BUNDLE = ROOT / "registry" / "bundles" / "calendar_sync"
@@ -725,6 +727,18 @@ process.stdout.write(JSON.stringify({gapsOff, gapsOn, scaleOff, scaleOn, roundOf
                     self.assertEqual(row["inv"], row["m"])
         self.assertEqual(data["countZero"], 0)
         self.assertEqual(data["countTwo"], 2)
+
+    def test_build_grid_resolves_target_date_to_week(self) -> None:
+        # 1) 未配置开学日期时按目标日期所在自然周展开
+        natural = plugin.build_grid(self.workspace, view="week", date="2026-09-23")
+        self.assertTrue(any(d["date"] == "2026-09-23" for d in natural["week"]["days"]))
+        # 2) 配置开学日期 2026-09-07（第 1 周）后，2026-09-23 应精确落在第 3 教学周
+        self.workspace.register_semester(
+            self.workspace.semester_id, start_date="2026-09-07",
+        )
+        grid = plugin.build_grid(self.workspace, view="week", date="2026-09-23")
+        self.assertEqual(grid["week"]["number"], 3)
+        self.assertTrue(any(d["date"] == "2026-09-23" for d in grid["week"]["days"]))
 
 
 if __name__ == "__main__":

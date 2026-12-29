@@ -15,7 +15,9 @@ ROOT = TESTS_DIR.parent
 sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(0, str(ROOT))
 
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 
 NODE = shutil.which("node")
 
@@ -76,7 +78,7 @@ class FastLoadWiringTests(unittest.TestCase):
         self.assertIn("writeHomeSnapshot({weakness: WEAKNESS_SUMMARY})", weakness)
         timetable = self._slice("async function loadTimetable(){",
                                 "function openTimetableEditor")
-        self.assertIn("writeHomeSnapshot({timetable: TIMETABLE})", timetable)
+        self.assertIn("writeHomeSnapshot({timetable: state.TIMETABLE})", timetable)
 
     def test_pure_css_mobile_first_frame_layout(self) -> None:
         start = PAGE.index("@media(max-width:768px)")
@@ -150,12 +152,8 @@ const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('const HOME_SNAPSHOT_KEY =');
 const end = src.indexOf('function renderHealthStrip(data){', start);
 if (start < 0 || end < 0) throw new Error('cache block missing');
-let LAST_OVERVIEW = null;
-let LAST_AFFAIRS = null;
-let HEALTH = null;
 let DAEMON_HEARTBEATS = null;
 let WEAKNESS_SUMMARY = null;
-let TIMETABLE = null;
 const rendered = [];
 const renderOnboarding = () => rendered.push('onboarding');
 const renderOverviewKpis = () => rendered.push('kpis');
@@ -168,6 +166,21 @@ const renderDaemonHeartbeatCards = () => rendered.push('heartbeats');
 const renderWeaknessCard = () => rendered.push('weakness');
 const renderHealthBrief = () => rendered.push('health');
 const setTabBadge = (id, count) => rendered.push('badge:' + id + ':' + count);
+let checkCalls = 0;
+const checkService = () => { checkCalls += 1; return Promise.resolve({ok: true}); };
+const infoCalls = [];
+const refreshInfoFeedUnread = (reason) => { infoCalls.push(reason); return Promise.resolve({}); };
+const state = {
+  LAST_OVERVIEW: null,
+  LAST_AFFAIRS: null,
+  HEALTH: null,
+  TIMETABLE: null,
+  loaders: {
+    renderOverviewKpis, renderSprintCard, renderExamCard, renderTodayDdls,
+    renderTodayTimetable, renderTimetableBody, renderHealthBrief,
+    checkService, refreshInfoFeedUnread,
+  },
+};
 const events = [];
 const document = { dispatchEvent: ev => events.push(ev) };
 const CustomEvent = function(name, init){ this.type = name; this.detail = init && init.detail; };
@@ -190,10 +203,6 @@ const localStorage = {
   getItem(k){ return Object.prototype.hasOwnProperty.call(this._data, k) ? this._data[k] : null; },
   setItem(k, v){ this._data[k] = String(v); }
 };
-let checkCalls = 0;
-const checkService = () => { checkCalls += 1; return Promise.resolve({ok: true}); };
-const infoCalls = [];
-const refreshInfoFeedUnread = (reason) => { infoCalls.push(reason); return Promise.resolve({}); };
 const daemonCalls = [];
 const loadDaemonHeartbeats = () => { daemonCalls.push(1); return Promise.resolve({}); };
 const weakCalls = [];
@@ -214,12 +223,12 @@ eval(src.slice(start, end));
 const hydrated = hydrateHomeFromCache();
 const before = rendered.slice();
 const snapshotBefore = {
-  overview: LAST_OVERVIEW && LAST_OVERVIEW.spaces && LAST_OVERVIEW.spaces[0].name,
-  affairs: LAST_AFFAIRS && LAST_AFFAIRS.pending_ddls.length,
-  timetable: TIMETABLE && TIMETABLE.entries && TIMETABLE.entries[0].id,
+  overview: state.LAST_OVERVIEW && state.LAST_OVERVIEW.spaces && state.LAST_OVERVIEW.spaces[0].name,
+  affairs: state.LAST_AFFAIRS && state.LAST_AFFAIRS.pending_ddls.length,
+  timetable: state.TIMETABLE && state.TIMETABLE.entries && state.TIMETABLE.entries[0].id,
   daemon: DAEMON_HEARTBEATS && DAEMON_HEARTBEATS.available,
   weakness: WEAKNESS_SUMMARY && WEAKNESS_SUMMARY.available,
-  health: HEALTH && HEALTH.status,
+  health: state.HEALTH && state.HEALTH.status,
   events: events.map(ev => ev.type + ':' + (ev.detail && ev.detail.reason)),
   callsDuringHydrate: apiCalls.length
 };
@@ -232,8 +241,8 @@ const savedBeforeRefresh = JSON.parse(localStorage._data['folioforge_home_snapsh
     hydrated, before, snapshotBefore, savedWeakness: savedBeforeRefresh.weakness.available,
     savedToday: Boolean(savedBeforeRefresh.today),
     savedOverview: Boolean(savedBeforeRefresh.overview),
-    afterOverview: LAST_OVERVIEW && LAST_OVERVIEW.spaces && LAST_OVERVIEW.spaces[0].name,
-    afterTimetable: TIMETABLE && TIMETABLE.entries && TIMETABLE.entries[0].id,
+    afterOverview: state.LAST_OVERVIEW && state.LAST_OVERVIEW.spaces && state.LAST_OVERVIEW.spaces[0].name,
+    afterTimetable: state.TIMETABLE && state.TIMETABLE.entries && state.TIMETABLE.entries[0].id,
     afterTodaySnapshot: Boolean(afterSaved.today && afterSaved.overview && afterSaved.timetable),
     checkCalls, infoCalls, daemonCalls: daemonCalls.length, weakCalls: weakCalls.length,
     apiCalls, settledCount: Array.isArray(settled) ? settled.length : -1

@@ -21,7 +21,9 @@ from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import assistant_state, exam_room, tool_trace  # noqa: E402
 from src.gateway.router import CommandRouter  # noqa: E402
 from src.planner.ddl import add_ddl  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 
 EXAM_NOTE = (
     "各位同学，期末考试将于12月31日(周四)上午8:30-10:30进行，请按时参加考试。\n"
@@ -680,6 +682,82 @@ class Batch2ChatTraceAndIndexTests(unittest.TestCase):
         for row in saved_traces:
             self.assertLessEqual(
                 len(json.dumps(row, ensure_ascii=False).encode("utf-8")), 2048)
+
+    def test_chat_index_inline_actions_confirm_gate_and_stale_disable(self) -> None:
+        from src.common.workspace import Workspace
+        from src.gateway.router import CommandRouter
+
+        ws = Workspace.open(self.wb)
+        router = CommandRouter(ws)
+        listed = router.handle({"text": "/ddl list pending", "session": "inline-s1",
+                                "request_id": "m-list-1"})
+        first_id = int(listed["index_map"]["1"])
+
+        # +1天与转通知均必须经过确认门禁，不静默写盘
+        shift = router.handle({"text": "1 +1天", "session": "inline-s1",
+                               "target_message_id": "m-list-1"})
+        self.assertTrue(shift["ok"])
+        self.assertIsNotNone(shift.get("confirm"))
+        self.assertEqual(shift["result"]["ddl_id"], first_id)
+        router.handle({"text": "取消", "session": "inline-s1"})
+
+        notice = router.handle({"text": "1 转通知", "session": "inline-s1",
+                                "target_message_id": "m-list-1"})
+        self.assertTrue(notice["ok"])
+        self.assertIsNotNone(notice.get("confirm"))
+        self.assertIn("转为通知", notice["confirm"]["summary"])
+        router.handle({"text": "取消", "session": "inline-s1"})
+
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        chat_js = (ROOT / "src" / "web" / "assets" / "app"
+                   / "chat.js").read_text(encoding="utf-8")
+        start = chat_js.index("function buildChatIndexBadgesNode(")
+        end = chat_js.index("let CHAT_ATTACHMENTS =", start)
+        block = chat_js[start:end]
+        harness = r"""
+const code = process.argv[1];
+const makeEl = tag => {
+  const el = {
+    tagName: tag, className: '', attrs: {}, children: [],
+    disabled: false, title: '', innerHTML: '', textContent: '', dataset: {},
+    setAttribute(k, v){ this.attrs[k] = String(v); },
+    appendChild(c){ this.children.push(c); return c; },
+  };
+  return el;
+};
+const document = { createElement: makeEl };
+const esc = v => String(v == null ? '' : v);
+const $ = () => null;
+const sent = [];
+const sendChatMessage = m => sent.push(m);
+const fn = new Function('document', 'esc', '$', 'sendChatMessage',
+  code + '; return buildChatIndexBadgesNode;')(document, esc, $, sendChatMessage);
+const msg = { list_message_id: 'm1', items_preview: [{index: 1, id: 42}] };
+const fresh = fn(msg, true);
+const stale = fn(msg, false);
+fresh.children[0].children[2].onclick();
+stale.children[0].children[1].onclick();
+process.stdout.write(JSON.stringify({
+  freshOps: fresh.children[0].children.slice(1).map(b => ({t: b.textContent, d: b.disabled})),
+  staleClass: stale.className,
+  staleOps: stale.children[0].children.slice(1).map(b => ({t: b.textContent, d: b.disabled})),
+  sent,
+}));
+"""
+        cp = subprocess.run([node, "-e", harness, block],
+                            capture_output=True, text=True,
+                            encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertIn("is-stale", res["staleClass"])
+        self.assertEqual([x["t"] for x in res["freshOps"]], ["完成", "+1天", "转通知"])
+        self.assertTrue(all(not x["d"] for x in res["freshOps"]))
+        self.assertTrue(all(x["d"] for x in res["staleOps"]))
+        self.assertEqual(res["sent"], ["1 +1天"])
 
 
 if __name__ == "__main__":

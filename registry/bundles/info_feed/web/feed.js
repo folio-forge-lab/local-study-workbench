@@ -278,6 +278,16 @@
     return isNaN(day.getTime()) ? null : day;
   }
 
+  function feedItemCalendarDate(item){
+    if(!item || typeof item !== "object") return "";
+    const candidates = [item.event_time, item.event_end, item.due_at, item.deadline];
+    for(const raw of candidates){
+      const parsed = parseFeedDate(raw);
+      if(parsed) return fmtDate(parsed);
+    }
+    return "";
+  }
+
   function feedDateLabel(value, today){
     const day = parseFeedDate(value);
     if(!day) return "日期待定";
@@ -795,6 +805,7 @@
         <button type="button" class="btn small ${item.added ? "" : "primary"}"
           data-add="${esc(item.id)}" ${item.added ? "disabled" : ""}>
           ${item.added ? "已转 DDL" : "一键转为 DDL"}</button>
+        ${(()=>{ const calDate = feedItemCalendarDate(item); return calDate ? `<button type="button" class="btn ghost small" data-feed-calendar="${esc(calDate)}">在日历中查看</button>` : ""; })()}
         <button type="button" class="btn ghost small"
           data-read-toggle="${esc(item.id)}" data-read-state="${item.read ? "1" : "0"}">
           ${item.read ? "标为未读" : "标为已读"}</button>
@@ -848,6 +859,16 @@
     });
     box.querySelectorAll("[data-sub-toggle]").forEach(btn=>{
       btn.onclick = ()=>toggleCardSubscription(btn);
+    });
+    box.querySelectorAll("[data-feed-calendar]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const date = String(btn.dataset.feedCalendar || "").trim();
+        if(typeof F.openCalendarWeek === "function"){
+          F.openCalendarWeek(date ? {date} : {});
+        }else if(typeof F.switchTab === "function"){
+          F.switchTab("affairs");
+        }
+      };
     });
   }
 

@@ -28,7 +28,9 @@ from src.common.workspace import Workspace  # noqa: E402
 from src.gateway import assistant as assistant_ops  # noqa: E402
 from src.gateway.router import CommandRouter  # noqa: E402
 from src.gateway.server import create_server  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 from src.web.server import create_web_server  # noqa: E402
 
 LOOPBACK = ".".join(("127", "0", "0", "1"))

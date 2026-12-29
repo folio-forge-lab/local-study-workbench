@@ -27,6 +27,12 @@ def _iter_watched_files(plugins_dir: Path | None) -> list[Path]:
         auto_render = katex_dir / "contrib" / "auto-render.min.js"
         if auto_render.is_file():
             files.append(auto_render)
+    for sub_name in ("styles", "app"):
+        sub_dir = web_dir / "assets" / sub_name
+        if sub_dir.is_dir():
+            for item in sorted(sub_dir.rglob("*")):
+                if item.is_file() and item.suffix.lower() in _ASSET_SUFFIXES:
+                    files.append(item)
     if plugins_dir is not None and plugins_dir.is_dir():
         for plugin_root in sorted(plugins_dir.iterdir()):
             if not plugin_root.is_dir():

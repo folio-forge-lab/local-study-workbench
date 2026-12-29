@@ -78,7 +78,8 @@ from .weakness_summary import (
 MAX_BODY_BYTES = 2 * 1024 * 1024
 GZIP_MIN_BYTES = 1024
 GZIP_CONTENT_TYPES = (
-    "application/javascript", "application/json", "application/xml",
+    "application/javascript", "text/javascript", "text/css",
+    "application/json", "application/xml",
     "application/xhtml+xml", "application/rss+xml", "image/svg+xml",
 )
 # 声明 binary: true 的插件路由（如本地 PDF 上传）使用独立上限。
@@ -115,13 +116,15 @@ CHAT_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 BRIDGE_ROUTER_ASSET = Path(__file__).resolve().parent / "bridge_router.js"
 COOKIE_NAME = "folioforge_token"
 LOCAL_HOSTS = {"localhost", "::1"}
-ASSET_ROOT = Path(__file__).resolve().parent / "assets" / "katex"
+WEB_ASSETS_ROOT = Path(__file__).resolve().parent / "assets"
+ASSET_ROOT = WEB_ASSETS_ROOT / "katex"
 PLUGIN_ASSET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PLUGIN_ASSET_SUFFIXES = {".js", ".mjs", ".css", ".json", ".svg", ".png",
                          ".jpg", ".jpeg", ".webp", ".gif"}
+WEB_STATIC_SUFFIXES = {".js", ".mjs", ".css"}
 CONTENT_TYPES = {
-    ".js": "application/javascript; charset=utf-8",
-    ".mjs": "application/javascript; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".json": "application/json; charset=utf-8",
@@ -735,6 +738,16 @@ class WebHandler(BaseHTTPRequestHandler):
         if path.startswith("/assets/katex/"):
             self._serve_asset(path[len("/assets/katex/"):], ASSET_ROOT)
             return
+        if path.startswith("/assets/styles/"):
+            self._serve_asset(path[len("/assets/styles/"):],
+                              WEB_ASSETS_ROOT / "styles",
+                              allowed_suffixes=WEB_STATIC_SUFFIXES)
+            return
+        if path.startswith("/assets/app/"):
+            self._serve_asset(path[len("/assets/app/"):],
+                              WEB_ASSETS_ROOT / "app",
+                              allowed_suffixes=WEB_STATIC_SUFFIXES)
+            return
         if path.startswith("/plugin-assets/"):
             self._serve_plugin_asset(path[len("/plugin-assets/"):])
             return
@@ -809,6 +822,10 @@ class WebHandler(BaseHTTPRequestHandler):
             config = load_llm_config(workspace)
             self._json({"ok": True, "llm": mask_llm_config(config),
                         "enabled": bool(config.get("enabled"))})
+            return
+        if path == "/api/ui_prefs":
+            workspace = Workspace.open(self.server.data_dir)
+            self._json({"ok": True, "prefs": data.get_ui_prefs(workspace)})
             return
         query = parse_qs(parsed.query or "")
         if path == "/api/semesters":
@@ -1141,7 +1158,8 @@ class WebHandler(BaseHTTPRequestHandler):
                    extra_headers=dict(headers)
                    if isinstance(headers, dict) else None)
 
-    def _serve_asset(self, relative: str, base_root: Path) -> None:
+    def _serve_asset(self, relative: str, base_root: Path,
+                     *, allowed_suffixes: set[str] | None = None) -> None:
         base = base_root.resolve()
         try:
             target = (base / relative).resolve()
@@ -1150,6 +1168,10 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return
         if not target.is_file():
+            self._json({"ok": False, "error": "Not Found"}, status=404)
+            return
+        if allowed_suffixes is not None and \
+                target.suffix.lower() not in allowed_suffixes:
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return
         content_type = CONTENT_TYPES.get(target.suffix.lower(),
@@ -1414,6 +1436,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "registered": registered})
                 return
             base_workspace = Workspace.open(self.server.data_dir)
+            if path == "/api/ui_prefs":
+                self._json({
+                    "ok": True,
+                    "prefs": data.update_ui_prefs(base_workspace, payload),
+                })
+                return
             if path == "/api/semesters/active":
                 semester_id = str(payload.get("id")
                                   or payload.get("semester") or "").strip()

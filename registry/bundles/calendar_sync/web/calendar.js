@@ -35,6 +35,7 @@
   let MODE = "week";
   let WEEK = null;
   let MONTH = null;
+  let FOCUS_DATE = "";
   let SHOW_OFFWEEK = false;
   let COMPACT_HOURS = false;
   let MOBILE_OPTS_OPEN = false;
@@ -358,6 +359,7 @@
   async function apiGrid(){
     const params = ["view=" + encodeURIComponent(MODE)];
     if(MODE === "week" && WEEK) params.push("week=" + encodeURIComponent(WEEK));
+    else if(MODE === "week" && FOCUS_DATE) params.push("date=" + encodeURIComponent(FOCUS_DATE));
     if(MODE === "month" && MONTH) params.push("month=" + encodeURIComponent(MONTH));
     return F.api("/api/plugins/calendar_sync/grid?" + params.join("&"));
   }
@@ -367,6 +369,7 @@
     BUSY = true;
     try{
       const data = await apiGrid();
+      FOCUS_DATE = "";
       GRID = applyFilters(data);
       if(MODE === "week" && GRID.week) WEEK = GRID.week.number;
       if(MODE === "month" && GRID.month){
@@ -511,6 +514,7 @@
       compactChk.addEventListener("change", () => {
         COMPACT_HOURS = Boolean(compactChk.checked);
         try{ localStorage.setItem(COMPACT_STORAGE_KEY, COMPACT_HOURS ? "1" : "0"); }catch(err){}
+        if(typeof F.saveUiPref === "function") F.saveUiPref({cal_compact_hours: COMPACT_HOURS});
         paint();
         if(MODE === "week"){
           applyWeekLayout();
@@ -1094,8 +1098,16 @@
     OPTIONS = options || {};
     MODE = OPTIONS.mode === "month" ? "month" : "week";
     WEEK = OPTIONS.week || null;
+    FOCUS_DATE = String(OPTIONS.date || "").trim().slice(0, 10);
     MONTH = OPTIONS.month || null;
     SHOW_OFFWEEK = Boolean(OPTIONS.showOffWeek);
+    if(typeof F.getUiPref === "function"){
+      const prefCompact = F.getUiPref("cal_compact_hours", null);
+      if(typeof prefCompact === "boolean"){
+        COMPACT_HOURS = prefCompact;
+        try{ localStorage.setItem(COMPACT_STORAGE_KEY, COMPACT_HOURS ? "1" : "0"); }catch(err){}
+      }
+    }
     ROOT.classList.add("cal-host");
     ROOT.innerHTML = `<div class="cal-shell"><div class="cal-card">
       <div class="empty">正在加载日历…</div></div></div>`;

@@ -17,7 +17,9 @@ from _demo_support import copy_demo, load_json, save_json  # noqa: E402
 from src.common.workspace import Workspace  # noqa: E402
 from src.plugins import PluginRegistry  # noqa: E402
 from src.web import data as web_data  # noqa: E402
-from src.web.page import PAGE  # noqa: E402
+from src.web.page import combined_page_source  # noqa: E402
+
+PAGE = combined_page_source()
 
 
 KEY = "星云检索关键词"
