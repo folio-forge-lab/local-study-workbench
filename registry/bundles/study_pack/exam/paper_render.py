@@ -73,6 +73,26 @@ def _paper_title_text(paper: dict[str, Any], display_name: str,
 ANSWER_PLACEMENTS = ("inline", "appendix", "none")
 
 
+def _question_points(question: dict[str, Any]) -> int:
+    """题目分值：points 优先，兼容只带 score 的试卷 dict；非法/缺失按 0 处理。"""
+    raw = question.get("points")
+    if raw is None or raw == "":
+        raw = question.get("score")
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _question_heading(index: int, question: dict[str, Any]) -> str:
+    qtitle = str(question.get("title") or "").strip()
+    heading = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "")
+    points = _question_points(question)
+    if points > 0:
+        heading += f"（{points} 分）"
+    return heading
+
+
 def normalize_answer_placement(value: str | None, *,
                                default: str = "appendix") -> str:
     raw = str(value or "").strip().lower()
@@ -92,19 +112,18 @@ def render_student_markdown(paper: dict[str, Any], display_name: str) -> str:
         f"# {title}",
         "",
         f"- 试卷号：`{paper.get('exam_id') or ''}`",
-        f"- 生成时间：{paper.get('generated_at') or ''}",
+    ]
+    generated_at = str(paper.get("generated_at") or "").strip()
+    if generated_at:
+        lines.append(f"- 生成时间：{generated_at}")
+    lines += [
         f"- 限时：{int(paper.get('duration_min') or 120)} 分钟",
         f"- 题量：{int(counts.get('questions') or len(paper.get('questions') or []))} 题 / "
         f"总分 {int(counts.get('points_total') or 100)}",
         "",
     ]
     for index, question in enumerate(paper.get("questions") or [], 1):
-        qtitle = str(question.get("title") or "").strip()
-        heading = f"## 第 {index} 题"
-        if qtitle:
-            heading += f" · {qtitle}"
-        heading += f"（{int(question.get('points') or 0)} 分）"
-        lines.append(heading)
+        lines.append(f"## {_question_heading(index, question)}")
         lines.append("")
         stem = str(question.get("stem_md") or "").strip()
         if stem:
@@ -152,7 +171,11 @@ def render_teacher_markdown(paper: dict[str, Any], display_name: str, *,
         f"# {title}",
         "",
         f"- 试卷号：`{paper.get('exam_id') or ''}`",
-        f"- 生成时间：{paper.get('generated_at') or ''}",
+    ]
+    generated_at = str(paper.get("generated_at") or "").strip()
+    if generated_at:
+        lines.append(f"- 生成时间：{generated_at}")
+    lines += [
         f"- 限时：{int(paper.get('duration_min') or 120)} 分钟",
         f"- 题量：{int(counts.get('questions') or len(paper.get('questions') or []))} 题 / "
         f"总分 {int(counts.get('points_total') or 100)}",
@@ -167,11 +190,8 @@ def render_teacher_markdown(paper: dict[str, Any], display_name: str, *,
     appendix_lines: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
         qtitle = str(question.get("title") or "").strip()
-        heading = f"## 第 {index} 题"
-        if qtitle:
-            heading += f" · {qtitle}"
-        heading += f"（{int(question.get('points') or 0)} 分）"
-        lines.append(heading)
+        heading = _question_heading(index, question)
+        lines.append(f"## {heading}")
         lines.append("")
         meta_parts = _question_meta_parts(question)
         if placement == "inline" and meta_parts:
@@ -314,9 +334,7 @@ def render_paper_tex(paper: dict[str, Any], display_name: str,
     sections: list[str] = []
     appendix_sections: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
-        qtitle = str(question.get("title") or "").strip()
-        head = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "") + \
-               f"（{int(question.get('points') or 0)} 分）"
+        head = _question_heading(index, question)
         sections.append(f"\\subsection*{{{_escape_plain_tex(head)}}}")
         stem_tex = _md_text_to_tex(str(question.get("stem_md") or ""))
         if stem_tex:
@@ -499,12 +517,14 @@ def render_paper_html(paper: dict[str, Any], display_name: str, *,
     counts = paper.get("counts") or {}
     q_count = int(counts.get("questions") or len(paper.get("questions") or []))
     points_total = int(counts.get("points_total") or 100)
-    meta = [
-        f"试卷号：{paper.get('exam_id') or ''}",
-        f"生成时间：{paper.get('generated_at') or ''}",
+    meta = [f"试卷号：{paper.get('exam_id') or ''}"]
+    generated_at = str(paper.get("generated_at") or "").strip()
+    if generated_at:
+        meta.append(f"生成时间：{generated_at}")
+    meta.extend([
         f"限时：{int(paper.get('duration_min') or 120)} 分钟",
         f"题量：{q_count} 题 / 总分 {points_total}",
-    ]
+    ])
     if placement != "none" or role == "review":
         placement_labels = {
             "inline": "答案随题",
@@ -545,9 +565,7 @@ def render_paper_html(paper: dict[str, Any], display_name: str, *,
     cards: list[str] = []
     appendix_cards: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
-        qtitle = str(question.get("title") or "").strip()
-        heading = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "")
-        heading += f"（{int(question.get('points') or 0)} 分）"
+        heading = _question_heading(index, question)
         sub_meta = ""
         if not is_student:
             parts = _question_meta_parts(question)

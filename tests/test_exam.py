@@ -513,6 +513,67 @@ class CustomExamAndDualExportTests(unittest.TestCase):
             self.assertTrue(Path(fb["paths"]["student_md"]).is_file())
             self.assertTrue(Path(fb["paths"]["teacher_md"]).is_file())
 
+    def test_appendix_paper_hides_zero_points_and_missing_generated_at(self) -> None:
+        from registry.bundles.study_pack.exam.paper_render import (
+            render_paper_html,
+            render_paper_tex,
+            render_student_markdown,
+            render_teacher_markdown,
+        )
+
+        paper = {
+            "exam_id": "appendix-style-001",
+            "mode": "written",
+            "duration_min": 60,
+            "counts": {"questions": 3, "points_total": 15},
+            "questions": [{
+                "question_id": "q-scored",
+                "title": "计分题",
+                "points": 10,
+                "score": 10,
+                "stem_md": "计分题题干",
+                "answer_md": "计分题答案",
+                "hints": [],
+                "blank_lines": 1,
+            }, {
+                "question_id": "q-unscored",
+                "title": "未计分练习",
+                "points": 0,
+                "score": 0,
+                "stem_md": "未计分练习题干",
+                "answer_md": "未计分练习答案",
+                "hints": [],
+                "blank_lines": 1,
+            }, {
+                "question_id": "q-score-only",
+                "title": "仅分数键题",
+                "score": 5,
+                "stem_md": "仅分数键题题干",
+                "answer_md": "仅分数键题答案",
+                "hints": [],
+                "blank_lines": 1,
+            }],
+        }
+        rendered = [
+            render_student_markdown(paper, "样式校验"),
+            render_teacher_markdown(paper, "样式校验", answer_placement="appendix"),
+            render_paper_html(paper, "样式校验", role="student"),
+            render_paper_html(paper, "样式校验", role="review",
+                              answer_placement="appendix"),
+            render_paper_tex(paper, "样式校验", role="student"),
+        ]
+        for text in rendered:
+            self.assertNotIn("生成时间：", text)
+            self.assertIn("（10 分）", text)
+            self.assertIn("（5 分）", text)
+            self.assertNotIn("（0 分）", text)
+
+        dated = dict(paper, generated_at="2026-12-29T10:00:00+08:00")
+        self.assertIn("生成时间：2026-12-29T10:00:00+08:00",
+                      render_paper_html(dated, "样式校验", role="student"))
+        self.assertIn("- 生成时间：2026-12-29T10:00:00+08:00",
+                      render_student_markdown(dated, "样式校验"))
+
     def test_missing_cjk_system_font_skips_browser_pdf_binary(self) -> None:
         from types import SimpleNamespace
         from unittest.mock import patch
