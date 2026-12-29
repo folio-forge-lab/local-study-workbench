@@ -50,12 +50,13 @@ def _has_cjk_system_font() -> bool:
                 [fc_list, ":lang=zh", "family"],
                 capture_output=True, text=True, timeout=5,
             )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return True
+            if proc.returncode == 0:
+                return bool(proc.stdout.strip())
         except (OSError, subprocess.SubprocessError):
             pass
-    cjk_markers = ("noto", "cjk", "wqy", "zenhei", "sourcehan", "han",
-                   "uming", "ukai", "simsun", "yahei", "pingfang")
+    cjk_markers = ("cjk", "wqy", "zenhei", "sourcehan", "notosanssc",
+                   "notoserifsc", "uming", "ukai", "simsun", "simhei",
+                   "yahei", "pingfang", "hiragino")
     for root in (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
                  Path.home() / ".local" / "share" / "fonts"):
         if not root.is_dir():

@@ -197,6 +197,7 @@ button{font:inherit}
   .topbar .top-actions .week-badge{display:none}
   .topbar .top-actions .svc{padding:3px 6px;font-size:11px}
 }
+@media(max-width:1440px){.topbar .tab{padding:4px 6px}}
 @media(max-width:1024px){
   .topbar .brand>div{display:none}
   .topbar .top-actions .svc span{display:none}

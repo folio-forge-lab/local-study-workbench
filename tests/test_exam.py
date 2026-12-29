@@ -514,12 +514,26 @@ class CustomExamAndDualExportTests(unittest.TestCase):
             self.assertTrue(Path(fb["paths"]["teacher_md"]).is_file())
 
     def test_missing_cjk_system_font_skips_browser_pdf_binary(self) -> None:
+        from types import SimpleNamespace
         from unittest.mock import patch
         from plugins.study_pack import export_html
 
+        export_html._has_cjk_system_font.cache_clear()
         with patch.object(export_html, "_has_cjk_system_font", return_value=False), \
                 patch.object(export_html.shutil, "which", return_value="/usr/bin/google-chrome"):
             self.assertIsNone(export_html.find_browser_pdf_binary())
+
+        # 模拟 Linux 下 fc-list :lang=zh 返回空（即便系统装有纯拉丁 NotoSerif-Regular）
+        export_html._has_cjk_system_font.cache_clear()
+        try:
+            with patch.object(export_html.os, "name", "posix"), \
+                    patch.object(export_html.sys, "platform", "linux"), \
+                    patch.object(export_html.shutil, "which", return_value="/usr/bin/fc-list"), \
+                    patch.object(export_html.subprocess, "run",
+                                 return_value=SimpleNamespace(returncode=0, stdout="")):
+                self.assertFalse(export_html._has_cjk_system_font())
+        finally:
+            export_html._has_cjk_system_font.cache_clear()
 
 
 if __name__ == "__main__":
