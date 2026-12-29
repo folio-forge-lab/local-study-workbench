@@ -30,16 +30,25 @@
     active: false, slug: "", panel: null, from: "home",
     data: null, loading: false, error: "",
     sectionIndex: 0, viewMode: "compact",
+    filterMode: "all", focusItemIdx: -1, helpOpen: false,
     revealed: {}, readState: {}, lastViewed: {},
     tocOpenMobile: false, token: 0, keybound: false,
+    basketSubDone: false,
     scrollY: 0,
   };
 
   function isTypingTarget(target){
     if(!target) return false;
     const tag = String(target.tagName || "").toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select" ||
-      !!target.isContentEditable;
+    if(tag === "input" || tag === "textarea" || tag === "select" ||
+       !!target.isContentEditable) return true;
+    return Boolean(target.closest && target.closest("input, textarea, select, [contenteditable]"));
+  }
+  function hasOpenModal(){
+    if(document.body.classList.contains("drawer-open")) return true;
+    const m = document.getElementById("modal-mask");
+    if(m && (m.classList.contains("show") || m.classList.contains("open"))) return true;
+    return Boolean(document.querySelector(".nt-modal-mask"));
   }
   function currentSection(){
     const sections = (R.data && R.data.sections) || [];
@@ -220,6 +229,12 @@
       .kp-footer-keys{flex:1 1 100%;font-size:11px;color:var(--faint,#64748b);line-height:1.5}
       .kp-empty-gap{border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:12px 14px;margin:12px 0;color:#78350f;line-height:1.7}
       .kp-loader{padding:26px 10px;text-align:center;color:var(--muted)}
+      .kp-prog-wrap{width:100%;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px dashed var(--line);margin-top:4px}
+      .kp-prog-track{flex:1 1 160px;height:7px;background:#e2e8f0;border-radius:999px;overflow:hidden;min-width:120px}
+      .kp-prog-track>i{display:block;height:100%;background:linear-gradient(90deg,#2563eb,#16a34a);border-radius:999px;transition:width .2s ease}
+      .kp-item-focus{outline:2px solid var(--blue,#2563eb);outline-offset:3px;border-radius:10px;background:#f8fbff}
+      .kp-kbd-popover{margin:0 0 12px;padding:10px 14px;border:1px solid #bfdbfe;border-radius:12px;background:#eff6ff;font-size:12.5px;line-height:1.7;color:#1e3a8a;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+      .kp-kbd-popover kbd{display:inline-block;padding:1px 6px;border:1px solid #93c5fd;border-radius:5px;background:#fff;font-family:var(--mono,monospace);font-size:11px;color:#1d4ed8}
       .kp-tb-row{display:flex;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line);font-size:13.5px;line-height:1.6}
       .kp-tb-row b{flex:0 0 84px;color:var(--muted);font-weight:600}
       .kp-lecture-row{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:7px 0}
@@ -268,11 +283,34 @@
         <button class="btn small ghost" data-kp-exit>← 返回教材目录</button></div></div>
       <div class="sprint-card"><div class="empty">${esc(message || "加载失败")}</div></div></div>`;
   }
+  function sectionItemMastery(item){
+    const raw = String((item && (item.status || item.mastery_status)) || "").toLowerCase();
+    return raw;
+  }
+  function itemMatchesFilter(item, sec){
+    if(R.filterMode === "all") return true;
+    const m = sectionItemMastery(item);
+    const sStatus = sec ? statusOf(sec.section_id) : "unseen";
+    if(R.filterMode === "unread"){
+      if(m === "green") return false;
+      if(!m && sStatus === "skimmed") return false;
+      return true;
+    }
+    if(R.filterMode === "weak"){
+      if(m === "red" || m === "yellow") return true;
+      if(sStatus === "flagged") return true;
+      if(item && item.group === "pitfall") return true;
+      const wrongOpen = Number(((sec && sec.practice) || {}).wrong_open || 0);
+      return wrongOpen > 0 && m !== "green";
+    }
+    return true;
+  }
   function headHtml(data, sections){
     const sec = currentSection();
     const chapter = data.chapter || {};
     const title = (chapter.display_title || (sec && sec.chapter_title) || "知识点速读");
     const skimmed = sections.filter(s=>statusOf(s.section_id) === "skimmed").length;
+    const pct = sections.length ? Math.round(skimmed / sections.length * 100) : 0;
     const scopeLabel = data.scope === "chapter"
       ? `整章连读 · ${sections.length} 节 · 已过 ${skimmed}/${sections.length}`
       : "单节速读";
@@ -288,13 +326,33 @@
         </div>
       </div>
       <div class="kp-head-right">
+        <div class="kp-seg" role="group" aria-label="知识点筛选" data-kp-filter-group>
+          <button type="button" data-kp-filter="all" class="${R.filterMode === "all" ? "active" : ""}">全部</button>
+          <button type="button" data-kp-filter="unread" class="${R.filterMode === "unread" ? "active" : ""}">仅未读</button>
+          <button type="button" data-kp-filter="weak" class="${R.filterMode === "weak" ? "active" : ""}">仅薄弱或错题</button>
+        </div>
         <div class="kp-seg" role="group" aria-label="阅读模式">
           <button type="button" data-kp-viewmode="compact" class="${R.viewMode === "compact" ? "active" : ""}">精简速览</button>
           <button type="button" data-kp-viewmode="quiz" class="${R.viewMode === "quiz" ? "active" : ""}">自测遮罩</button>
         </div>
+        <button type="button" class="btn small ghost" data-kp-help-toggle title="快捷键帮助 (?)">?</button>
         ${data.scope === "chapter" ? `<button class="btn small ghost kp-toc-toggle" data-kp-toc-toggle>${R.tocOpenMobile ? "收起目录 ▴" : "目录 ▾"}</button>` : ""}
       </div>
-    </div>`;
+      <div class="kp-prog-wrap">
+        <span class="meta">章节进度 ${skimmed}/${sections.length || 1} 节（${pct}%）</span>
+        <div class="kp-prog-track" aria-label="阅读进度 ${pct}%"><i style="width:${pct}%"></i></div>
+      </div>
+    </div>
+    ${R.helpOpen ? `<div class="kp-kbd-popover" id="kp-kbd-help">
+      <span><kbd>j</kbd>/<kbd>↓</kbd> 下一条</span>
+      <span><kbd>k</kbd>/<kbd>↑</kbd> 上一条</span>
+      <span><kbd>←</kbd>/<kbd>→</kbd> 切节</span>
+      <span><kbd>Space</kbd> 揭晓/收起遮罩</span>
+      <span><kbd>m</kbd> 标记已过</span>
+      <span><kbd>b</kbd> 加入/移出组卷篮</span>
+      <span><kbd>s</kbd> 自测遮罩模式</span>
+      <span><kbd>?</kbd> 关闭提示</span>
+    </div>` : ""}`;
   }
   function extraKpsHtml(){
     const extra = (R.data && R.data.chapter_extra_kps) || [];
@@ -461,7 +519,11 @@
     const drillDisabled = !!sec.out_of_scope || Number(practice.practice_total || 0) <= 0;
     let groupsHtml = "";
     if(itemCount > 0){
-      groupsHtml = groups.filter(g=>g.count > 0).map((group)=>{
+      const filteredGroups = groups.map(group=>{
+        const filteredItems = (group.items || []).filter(item=>itemMatchesFilter(item, sec));
+        return Object.assign({}, group, {items: filteredItems, count: filteredItems.length});
+      }).filter(g=>g.count > 0);
+      groupsHtml = filteredGroups.map((group)=>{
         const list = (group.items || []).map(item=>itemHtml(item, sec.section_id, sec)).join("");
         const gi = GROUP_ORDER.indexOf(group.key);
         return `<section class="kp-group" data-kp-group="${esc(group.key)}">
@@ -470,7 +532,7 @@
             <span class="kp-group-count">${Number(group.count || 0)}</span></h3>
           ${list}
         </section>`;
-      }).join("");
+      }).join("") || `<div class="empty">当前筛选下本节暂无匹配条目；可切回「全部」或按 ←/→ 切换小节。</div>`;
     }else{
       const note = sec.gap_note || "本节暂无匹配到可核验的知识砖，已诚实标为缺口。";
       groupsHtml = `<div class="kp-empty-gap">${esc(note)}</div>`;
@@ -515,7 +577,7 @@
       <button type="button" class="btn small primary" data-kp-mark-next ${disabled}>${hasNext ? "标记已过并下一节" : "标记本节已过"}</button>
       <button type="button" class="btn small" data-kp-flag ${disabled}>${flagLabel}</button>
       ${out ? `<span class="meta">范围外/略讲 · 供查阅，默认不计入主线进度</span>` : ""}
-      <span class="kp-footer-keys">快捷键：←/→ 或 j/k 切节 · s 自测遮罩 · m 标记已过 · d 刷本节 · Esc 返回教材目录</span>
+      <span class="kp-footer-keys">快捷键：←/→ 切节 · j/k 或 ↓/↑ 移项 · Space 揭晓/收起 · m 标记已过 · b 入篮 · s 自测遮罩 · ? 帮助 · Esc 返回</span>
     </div>`;
   }
   function render(panel){
@@ -557,6 +619,7 @@
         const item = itemMap[el.dataset.kpProofKey];
         if(item) renderRichMd(el, item.proof_md || "");
       });
+      applyItemFocusClass(box);
     }
     RT.renderMath(box);
     ensureSharedBasket(()=>{
@@ -749,6 +812,132 @@
       open(panel, slug, {section_id: sec.section_id, from: R.from});
     }
   }
+  function visibleItems(box){
+    const root = box || (R.panel && R.panel.querySelector("#sp-sprint"));
+    if(!root) return [];
+    return Array.from(root.querySelectorAll("[data-kp-item]"));
+  }
+  function applyItemFocusClass(box, shouldScroll){
+    const items = visibleItems(box);
+    if(!items.length){
+      R.focusItemIdx = -1;
+      return null;
+    }
+    if(R.focusItemIdx >= items.length) R.focusItemIdx = items.length - 1;
+    items.forEach((el, idx)=>{
+      el.classList.toggle("kp-item-focus", idx === R.focusItemIdx);
+    });
+    const activeEl = R.focusItemIdx >= 0 ? items[R.focusItemIdx] : null;
+    if(shouldScroll && activeEl && activeEl.scrollIntoView){
+      try{ activeEl.scrollIntoView({block: "nearest", behavior: "smooth"}); }
+      catch(e){ activeEl.scrollIntoView(); }
+    }
+    return activeEl;
+  }
+  function stepFocusItem(delta){
+    const items = visibleItems();
+    const sections = (R.data && R.data.sections) || [];
+    if(!items.length){
+      if(delta > 0 && R.sectionIndex < sections.length - 1) goSection(R.sectionIndex + 1);
+      else if(delta < 0 && R.sectionIndex > 0) goSection(R.sectionIndex - 1);
+      return;
+    }
+    if(R.focusItemIdx < 0){
+      R.focusItemIdx = delta >= 0 ? 0 : items.length - 1;
+    }else{
+      const next = R.focusItemIdx + delta;
+      if(next >= items.length){
+        if(R.sectionIndex < sections.length - 1){
+          R.focusItemIdx = 0;
+          goSection(R.sectionIndex + 1);
+          return;
+        }
+        R.focusItemIdx = items.length - 1;
+      }else if(next < 0){
+        if(R.sectionIndex > 0){
+          R.focusItemIdx = 0;
+          goSection(R.sectionIndex - 1);
+          return;
+        }
+        R.focusItemIdx = 0;
+      }else{
+        R.focusItemIdx = next;
+      }
+    }
+    applyItemFocusClass(null, true);
+  }
+  function findItemSpecById(brickId){
+    const sec = currentSection();
+    if(!sec) return null;
+    for(const group of (sec.groups || [])){
+      for(const item of (group.items || [])){
+        if(item && item.brick_id === brickId) return item;
+      }
+    }
+    return null;
+  }
+  function toggleFocusedReveal(){
+    const items = visibleItems();
+    if(!items.length) return false;
+    if(R.focusItemIdx < 0){
+      R.focusItemIdx = 0;
+      applyItemFocusClass(null, false);
+    }
+    const card = items[R.focusItemIdx];
+    if(!card) return false;
+    if(card.tagName && card.tagName.toLowerCase() === "details"){
+      card.open = !card.open;
+      return true;
+    }
+    const mask = card.querySelector("[data-kp-mask]");
+    if(mask){
+      if(R.viewMode !== "quiz"){
+        R.viewMode = "quiz";
+        render(R.panel);
+        const refreshed = visibleItems()[R.focusItemIdx];
+        const m2 = refreshed && refreshed.querySelector("[data-kp-mask]");
+        if(m2) toggleMask(m2);
+      }else{
+        toggleMask(mask);
+      }
+      return true;
+    }
+    const fold = card.querySelector("details.kp-fold");
+    if(fold){
+      fold.open = !fold.open;
+      return true;
+    }
+    return false;
+  }
+  function toggleFocusedBasket(){
+    const items = visibleItems();
+    if(!items.length) return false;
+    if(R.focusItemIdx < 0){
+      R.focusItemIdx = 0;
+      applyItemFocusClass(null, false);
+    }
+    const card = items[R.focusItemIdx];
+    if(!card) return false;
+    const brickId = card.dataset.kpItem || "";
+    const btn = card.querySelector("[data-basket-toggle]");
+    if(btn){
+      btn.click();
+      return true;
+    }
+    const item = findItemSpecById(brickId);
+    const sec = currentSection();
+    if(!item) return false;
+    ensureSharedBasket(()=>{
+      const basket = window.FolioForgeExamBasket;
+      const cardMod = window.FolioForgeItemCard;
+      if(!basket) return;
+      const res = basket.toggle(kpBasketItem(item, R.slug, sec));
+      if(res && !res.ok && res.reason === "limit") F.toast("组卷篮最多保存 100 道题");
+      else if(F && typeof F.toast === "function") F.toast(res.inBasket ? "已加入组卷篮" : "已从组卷篮移出");
+      if(cardMod && R.panel) cardMod.syncButtons(R.panel, basket);
+    });
+    return true;
+  }
   function toggleQuiz(){
     R.viewMode = R.viewMode === "quiz" ? "compact" : "quiz";
     if(R.viewMode === "quiz") R.revealed = {};
@@ -758,6 +947,13 @@
     if(R.viewMode !== "quiz" || !el || el.classList.contains("kp-revealed")) return;
     el.classList.add("kp-revealed");
     R.revealed[el.dataset.kpMask || ""] = true;
+  }
+  function toggleMask(el){
+    if(!el) return;
+    const key = el.dataset.kpMask || "";
+    const open = el.classList.toggle("kp-revealed");
+    if(open) R.revealed[key] = true;
+    else delete R.revealed[key];
   }
   function bind(panel, box){
     box.querySelectorAll("[data-kp-exit]").forEach(btn=>{
@@ -770,6 +966,19 @@
         render(panel);
       };
     });
+    box.querySelectorAll("[data-kp-filter]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const next = String(btn.dataset.kpFilter || "all");
+        R.filterMode = ["all", "unread", "weak"].includes(next) ? next : "all";
+        R.focusItemIdx = -1;
+        render(panel);
+      };
+    });
+    const helpBtn = box.querySelector("[data-kp-help-toggle]");
+    if(helpBtn) helpBtn.onclick = ()=>{
+      R.helpOpen = !R.helpOpen;
+      render(panel);
+    };
     const tocToggle = box.querySelector("[data-kp-toc-toggle]");
     if(tocToggle) tocToggle.onclick = ()=>{
       R.tocOpenMobile = !R.tocOpenMobile;
@@ -861,6 +1070,9 @@
     R.error = "";
     R.data = null;
     R.revealed = {};
+    R.filterMode = "all";
+    R.focusItemIdx = -1;
+    R.helpOpen = false;
     R.tocOpenMobile = false;
     R.viewMode = "compact";
     R.sectionIndex = 0;
@@ -919,21 +1131,52 @@
     if(!R.active) return;
     if(ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if(isTypingTarget(ev.target)) return;
-    if(document.body.classList.contains("drawer-open")) return;
+    if(hasOpenModal()) return;
     const key = String(ev.key || "");
     if(key === "Escape"){
       ev.preventDefault();
+      if(R.helpOpen){
+        R.helpOpen = false;
+        render(R.panel);
+        return;
+      }
       closeReader(R.panel);
       return;
     }
-    if(key === "ArrowLeft" || key === "k" || key === "K"){
+    if(key === "?" || (ev.shiftKey && key === "/")){
       ev.preventDefault();
+      R.helpOpen = !R.helpOpen;
+      render(R.panel);
+      return;
+    }
+    if(key === "ArrowLeft"){
+      ev.preventDefault();
+      R.focusItemIdx = -1;
       goSection(R.sectionIndex - 1);
       return;
     }
-    if(key === "ArrowRight" || key === "j" || key === "J"){
+    if(key === "ArrowRight"){
       ev.preventDefault();
+      R.focusItemIdx = -1;
       goSection(R.sectionIndex + 1);
+      return;
+    }
+    if(key === "j" || key === "J" || key === "ArrowDown"){
+      ev.preventDefault();
+      stepFocusItem(1);
+      return;
+    }
+    if(key === "k" || key === "K" || key === "ArrowUp"){
+      ev.preventDefault();
+      stepFocusItem(-1);
+      return;
+    }
+    if(ev.code === "Space" || key === " " || key === "Spacebar"){
+      const tgt = ev.target;
+      const inBtn = tgt && tgt.closest ? tgt.closest("button, a[href], summary") : null;
+      if(inBtn && !(tgt.closest && tgt.closest("[data-kp-mask]"))) return;
+      ev.preventDefault();
+      toggleFocusedReveal();
       return;
     }
     if(key === "s" || key === "S"){
@@ -949,6 +1192,11 @@
           render(R.panel);
         }
       });
+      return;
+    }
+    if(key === "b" || key === "B"){
+      ev.preventDefault();
+      toggleFocusedBasket();
       return;
     }
     if(key === "d" || key === "D"){

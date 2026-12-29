@@ -13,7 +13,12 @@ from src.web.ocr import resolve_vision_hook
 from . import compendiums, drill, notes, review_state, views
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
-from .exam import create_paper, grade_answer, reveal_hint
+from .exam import (
+    create_basket_review_paper,
+    create_paper,
+    grade_answer,
+    reveal_hint,
+)
 from .ingest import ingest_wrong_image
 
 
@@ -301,6 +306,48 @@ def action_exam_paper(workspace: Workspace,
         paper_title=str(args.get("paper_title") or ""),
         export_pdf=export_pdf,
         pdf_backend=args.get("pdf_backend"))
+
+
+def post_exam_basket_export(workspace: Workspace,
+                           payload: dict[str, Any] | None = None,
+                           query: dict[str, Any] | None = None
+                           ) -> dict[str, Any]:
+    return action_exam_basket_export(workspace, payload or {})
+
+
+def action_exam_basket_export(workspace: Workspace,
+                              args: dict[str, Any] | None = None
+                              ) -> dict[str, Any]:
+    args = args or {}
+    selected_items = args.get("selected_items")
+    if not isinstance(selected_items, list) or not selected_items:
+        raise ValueError("请先向组卷篮加入至少 1 道题目或知识砖。")
+    raw_course = str(args.get("course") or "").strip()
+    if not raw_course or raw_course == "all":
+        for row in selected_items:
+            if isinstance(row, dict) and str(row.get("course") or "").strip():
+                raw_course = str(row.get("course") or "").strip()
+                break
+    binding = _require_course(workspace, {"course": raw_course})
+    mode = str(args.get("mode") or "written").strip() or "written"
+    raw_export_pdf = args.get("export_pdf")
+    export_pdf = True if raw_export_pdf is None else bool(raw_export_pdf)
+    extra_dirs = {
+        row.course_slug: workspace.course_dir(row.course_slug)
+        for row in workspace.courses
+    }
+    return create_basket_review_paper(
+        workspace.course_dir(binding.course_slug),
+        binding.course_slug,
+        selected_items=selected_items,
+        paper_title=str(args.get("paper_title") or ""),
+        answer_placement=str(args.get("answer_placement") or "appendix"),
+        duration_min=int(args["duration"]) if args.get("duration") else None,
+        mode=mode,
+        export_pdf=export_pdf,
+        pdf_backend=args.get("pdf_backend"),
+        extra_course_dirs=extra_dirs,
+    )
 
 
 def action_exam_hint(workspace: Workspace,

@@ -13,6 +13,60 @@
   let heatCourse = "";
   let heatCollapsed = false;
   let page = 1;
+  let BASKET_SUB_DONE = false;
+
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+
+  function boardBasketPayload(brick){
+    return {
+      item_id: (brick && brick.brick_id) || "",
+      kind: (brick && brick.kind) || "brick",
+      course: (brick && brick.course) || "",
+      title: (brick && (brick.title || brick.brick_id)) || "",
+      source_stem: (brick && brick.lecture_stem) || "",
+    };
+  }
+
+  function syncBoardBasket(root, itemsByIdx){
+    ensureSharedBasket(()=>{
+      const cardMod = window.FolioForgeItemCard;
+      const basket = window.FolioForgeExamBasket;
+      if(!cardMod || !basket || !root) return;
+      if(Array.isArray(itemsByIdx)){
+        root.querySelectorAll(".item[data-brick-idx]").forEach(el=>{
+          const brick = itemsByIdx[Number(el.dataset.brickIdx)];
+          const actions = el.querySelector(".actions");
+          if(brick && actions && !actions.querySelector("[data-basket-toggle]")){
+            actions.insertAdjacentHTML("beforeend",
+              cardMod.basketToggleHtml(boardBasketPayload(brick), null, {basket, className: "btn small ghost"}));
+          }
+        });
+      }
+      cardMod.bindBasketButtons(root, null, basket);
+      cardMod.syncButtons(root, basket);
+    });
+  }
 
   function esc(value){ return RT.esc(value); }
   function badge(cls, text){ return F.badge(cls, text); }
@@ -317,19 +371,50 @@
     if(sub) sub.textContent = heatCourse
       ? `当前课程 ${bricks.length} 块 · 每页 ${PAGE_SIZE} 条`
       : `全部课程筛选结果 ${bricks.length} 块 · 每页 ${PAGE_SIZE} 条`;
-    box.innerHTML = shown.map((brick, index)=>{
+    const weakHeader = shown.length ? `<div class="toolbar" style="margin-bottom:8px;justify-content:flex-end">
+      <button type="button" class="btn small ghost" id="sp-board-weak-basket">当前薄弱项入篮</button>
+    </div>` : "";
+    box.innerHTML = weakHeader + (shown.map((brick, index)=>{
       const kb = F.KIND_BADGE[brick.kind] || ["slate", brick.kind_label || "砖块"];
-      return `<div class="item"><div class="title">${mdInline(brick.title)}
+      const cardMod = window.FolioForgeItemCard;
+      const basketBtn = cardMod
+        ? cardMod.basketToggleHtml(boardBasketPayload(brick), null,
+            {basket: window.FolioForgeExamBasket, className: "btn small ghost"})
+        : "";
+      return `<div class="item" data-brick-idx="${index}"><div class="title">${mdInline(brick.title)}
         ${badge(F.STATUS_CLS(brick.status), F.fmtStatus(brick.status))} ${badge(kb[0], kb[1])}</div>
         <div class="meta">${esc(brick.course_name)} · ${esc(brick.lecture_stem)} ·
           ${esc(brick.section || "")} · ${esc(brick.brick_id)}</div>
         <div class="actions">
           <button class="btn small" data-open="${index}">展开</button>
           <button class="btn small" data-lecture="${esc(brick.course)}|${esc(brick.lecture_stem)}">笔记预览</button>
+          ${basketBtn}
         </div></div>`;
     }).join("") || `<div class="empty">${(BOARD.bricks || []).length
-      ? "没有匹配砖块" : "还没有知识砖。先导入资料，或点「生成知识砖」。"}</div>`;
+      ? "没有匹配砖块" : "还没有知识砖。先导入资料，或点「生成知识砖」。"}</div>`);
     if(shown.length) RT.renderMath(box);
+    syncBoardBasket(box, shown);
+    const weakBatchBtn = box.querySelector("#sp-board-weak-basket");
+    if(weakBatchBtn){
+      weakBatchBtn.onclick = ()=>{
+        const weakRows = bricks.filter(b=>["red", "yellow"].includes(b.status));
+        const targets = weakRows.length ? weakRows : (filtering ? bricks : []);
+        if(!targets.length){
+          F.toast("当前没有红/黄薄弱知识砖");
+          return;
+        }
+        ensureSharedBasket(()=>{
+          const basket = window.FolioForgeExamBasket;
+          if(!basket) return;
+          const payloads = targets.map(boardBasketPayload);
+          const res = typeof basket.addMany === "function"
+            ? basket.addMany(payloads)
+            : {added: payloads.reduce((n, p)=>n + (basket.add(p).added ? 1 : 0), 0), skipped: 0};
+          F.toast(`新增 ${res.added || 0} 题 / 已在篮中 ${res.skipped || 0} 题`);
+          syncBoardBasket(box);
+        });
+      };
+    }
     const pageBar = bricks.length > PAGE_SIZE ? `<div class="page-bar">
       <button class="btn ghost small" data-page="prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
       <span class="meta">第 ${page} / ${totalPages} 页</span>
@@ -353,16 +438,23 @@
   function openBrick(panel, brick){
     if(!brick) return;
     const kb = F.KIND_BADGE[brick.kind] || ["slate", brick.kind_label || "砖块"];
+    const cardMod = window.FolioForgeItemCard;
+    const drawerBasket = cardMod
+      ? cardMod.basketToggleHtml(boardBasketPayload(brick), null,
+          {basket: window.FolioForgeExamBasket, className: "btn small ghost"})
+      : "";
     F.openDrawer(brick.title, `
       <div class="meta">${esc(brick.course_name)} · ${esc(brick.lecture_stem)} ·
         ${esc(brick.section || "")} · ${esc(brick.brick_id)} ${badge(kb[0], kb[1])}</div>
-      <div class="actions">${markButtonList(brick.course, brick.brick_id)}</div>
+      <div class="actions">${markButtonList(brick.course, brick.brick_id)} ${drawerBasket}</div>
       <div class="md" id="sp-brick-body"></div>
       <div class="actions"><button class="btn small" id="sp-brick-lecture">笔记预览</button></div>`);
     const body = document.getElementById("sp-brick-body");
     body.innerHTML = RT.mdToHtml(brick.body_md || "（无正文）");
     RT.renderMath(body);
-    bindMarks(document.getElementById("drawer-body"), ()=>load(panel));
+    const drawerBody = document.getElementById("drawer-body");
+    bindMarks(drawerBody, ()=>load(panel));
+    syncBoardBasket(drawerBody);
     const lectureBtn = document.getElementById("sp-brick-lecture");
     if(lectureBtn){
       lectureBtn.onclick = ()=>F.openLecture(brick.course + "|" + brick.lecture_stem);
@@ -384,6 +476,14 @@
   }
 
   function render(panel){
+    if(!BASKET_SUB_DONE && typeof document !== "undefined"){
+      BASKET_SUB_DONE = true;
+      document.addEventListener("study_pack:exam-basket-change", ()=>{
+        if(window.FolioForgeItemCard && window.FolioForgeExamBasket){
+          window.FolioForgeItemCard.syncButtons(panel, window.FolioForgeExamBasket);
+        }
+      });
+    }
     skeleton(panel);
     load(panel);
   }

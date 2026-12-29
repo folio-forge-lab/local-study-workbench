@@ -152,6 +152,11 @@
       "handler": "post_compendium_delete"
     },
     {
+      "method": "POST",
+      "path": "/api/exam/basket_export",
+      "handler": "post_exam_basket_export"
+    },
+    {
       "method": "GET",
       "path": "/api/drill/buckets",
       "handler": "get_drill_buckets"
@@ -228,6 +233,10 @@
     {
       "id": "exam.paper",
       "handler": "action_exam_paper"
+    },
+    {
+      "id": "exam.basket_export",
+      "handler": "action_exam_basket_export"
     },
     {
       "id": "exam.hint",

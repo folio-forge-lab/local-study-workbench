@@ -1203,7 +1203,15 @@
 
     const tbMeta = session.mode === "textbook_pass" ? (session.textbook || {}) : {};
     const kpJumpBtn = (tbMeta.section_id || tbMeta.chapter_id)
-      ? `<button type="button" class="btn small sp-kp-btn" data-kp-from-drill data-kp-section="${esc(tbMeta.section_id || "")}" data-kp-chapter="${esc(tbMeta.chapter_id || "")}">${tbMeta.section_id ? "本节知识点" : "本章知识点"}</button>`
+      ? `<button type="button" class="btn small sp-kp-btn" data-kp-from-drill data-kp-section="${esc(tbMeta.section_id || "")}" data-kp-chapter="${esc(tbMeta.chapter_id || "")}">${tbMeta.section_id ? "回到对应知识点" : "回到本章知识点"}</button>`
+      : "";
+    const firstCand = (candidates && candidates[0]) || {};
+    const noteAnchor = (problem.note_anchor && typeof problem.note_anchor === "object")
+      ? problem.note_anchor : {};
+    const jumpStem = String(problem.lecture_stem || noteAnchor.lecture_stem || firstCand.lecture_stem || "").trim();
+    const jumpBrickId = String(noteAnchor.brick_id || firstCand.brick_id || "").trim();
+    const noteJumpBtn = jumpStem
+      ? `<button type="button" class="btn small ghost" data-drill-jump-notes="${esc(jumpStem)}" data-drill-jump-brick="${esc(jumpBrickId)}">回到对应知识点/讲义</button>`
       : "";
     const cardMod = window.FolioForgeItemCard;
     const basket = window.FolioForgeExamBasket;
@@ -1244,6 +1252,7 @@
         </div>
         <div class="sp-drill-ai-row">
           ${variantControl}
+          ${noteJumpBtn}
           ${basketBtnHtml}
         </div>
         <span class="sp-drill-keys" data-drill-keys>快捷键：Space 提示/答案 · 1/2/3 红/黄/绿 · ←/→ 上一题/下一题 · k 知识点</span>
@@ -1405,6 +1414,22 @@
         if(sid){ opts.section_id = sid; if(cid) opts.chapter_id = ""; }
         else if(cid){ opts.chapter_id = cid; }
         F.openKpReader(panel, D.slug, opts);
+      };
+    });
+    box.querySelectorAll("[data-drill-jump-notes]").forEach(btn=>{
+      btn.onclick = (ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        const stem = btn.dataset.drillJumpNotes || "";
+        const brickId = btn.dataset.drillJumpBrick || "";
+        if(!stem){ F.toast("该题暂无关联讲义锚点"); return; }
+        if(F.openNotesLecture){
+          F.openNotesLecture(D.slug, stem, {
+            highlightBrick: brickId,
+            returnTab: "recall",
+            returnLabel: "← 返回刷题",
+          });
+        }
+        F.switchTab("notes");
       };
     });
     box.querySelectorAll("[data-drill-mode]").forEach(btn=>{

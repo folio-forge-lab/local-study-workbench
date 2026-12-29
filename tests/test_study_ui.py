@@ -134,13 +134,17 @@ class PageWiringTests(unittest.TestCase):
         board = (base / "board.js").read_text(encoding="utf-8")
         exam = (base / "exam.js").read_text(encoding="utf-8")
         for token in ("mdInline", "F.mdToHtml", "data-pill", "/api/sprint?course=",
-                      "PAGE_SIZE", "加载下一批", "queue_total"):
+                      "PAGE_SIZE", "加载下一批", "queue_total",
+                      "sp-recall-weak-basket", "sp-recall-kbd-help",
+                      "sp-card-focus", "onRecallKeydown"):
             self.assertIn(token, recall, token)
         for token in ("data-board-pill", "sp-board-status", "sp-board-lecture",
-                      "PAGE_SIZE", "setCourse", "renderMath"):
+                      "PAGE_SIZE", "setCourse", "renderMath",
+                      "sp-board-weak-basket"):
             self.assertIn(token, board, token)
         for token in ("stem_md", "answer_md", "显示解析", "mdInline",
-                      "F.mdToHtml"):
+                      "F.mdToHtml", "sp-paper-wrong-basket",
+                      "sp-basket-export", "data-exam-jump-notes"):
             self.assertIn(token, exam, token)
 
 

@@ -235,6 +235,66 @@
     return {ok: true, added: true, inBasket: true, item: item, count: ITEMS.length};
   }
 
+  function addMany(rawList, defaults){
+    hydrateSync();
+    const seen = new Set(ITEMS.map(x=>itemKey(x)));
+    let added = 0;
+    let skipped = 0;
+    let limitReached = false;
+    const rows = Array.isArray(rawList) ? rawList : [];
+    for(let i = 0; i < rows.length; i += 1){
+      const item = normalizeItem(rows[i], defaults);
+      if(!item) continue;
+      const key = itemKey(item);
+      if(seen.has(key)){
+        skipped += 1;
+        continue;
+      }
+      if(ITEMS.length >= MAX_ITEMS){
+        limitReached = true;
+        break;
+      }
+      seen.add(key);
+      ITEMS.push(item);
+      added += 1;
+    }
+    if(added > 0){
+      notify();
+      void persist();
+    }
+    return {
+      ok: !limitReached || added > 0,
+      added: added,
+      skipped: skipped,
+      limitReached: limitReached,
+      count: ITEMS.length,
+    };
+  }
+
+  function sortBySource(courseSlug){
+    hydrateSync();
+    const c = String(courseSlug || "").trim();
+    const cmp = (a, b)=>{
+      const ac = String(a.course || "");
+      const bc = String(b.course || "");
+      if(ac !== bc) return ac.localeCompare(bc);
+      const as = String(a.source_stem || ((EXTRA_META[itemKey(a)] || {}).chapter) || a.kind || "");
+      const bs = String(b.source_stem || ((EXTRA_META[itemKey(b)] || {}).chapter) || b.kind || "");
+      if(as !== bs) return as.localeCompare(bs, "zh-Hans-CN", {numeric: true});
+      return String(a.item_id || "").localeCompare(String(b.item_id || ""), "en", {numeric: true});
+    };
+    if(!c){
+      ITEMS = ITEMS.slice().sort(cmp);
+    }else{
+      const subset = ITEMS.filter(x=>x.course === c).sort(cmp);
+      let cursor = 0;
+      ITEMS = ITEMS.map(x=>(x.course === c ? subset[cursor++] : x));
+    }
+    notify();
+    void persist();
+    return list(courseSlug);
+  }
+
   function remove(courseSlug, itemId, kind){
     const idx = findIndex(courseSlug, itemId, kind);
     if(idx < 0) return {ok: true, removed: false, inBasket: false, count: ITEMS.length};
@@ -365,9 +425,11 @@
     count,
     has,
     add,
+    addMany,
     remove,
     toggle,
     move,
+    sortBySource,
     setBlankLines,
     setAllBlankLines,
     clear,

@@ -31,6 +31,197 @@
   let LIB_Q = {};
   let LIB_WEAK = {};
   let MEM_WEAK = {};
+  let BASKET_SUB_DONE = false;
+  let focusCardIdx = -1;
+  let kbdHelpOpen = false;
+  let RECALL_KEYBOUND = false;
+
+  function isTypingTarget(target){
+    if(!target) return false;
+    const tag = String(target.tagName || "").toLowerCase();
+    if(tag === "input" || tag === "textarea" || tag === "select" ||
+       !!target.isContentEditable) return true;
+    return Boolean(target.closest && target.closest("input, textarea, select, [contenteditable]"));
+  }
+  function hasOpenModal(){
+    if(document.body.classList.contains("drawer-open")) return true;
+    const m = document.getElementById("modal-mask");
+    if(m && (m.classList.contains("show") || m.classList.contains("open"))) return true;
+    return Boolean(document.querySelector(".nt-modal-mask"));
+  }
+  function visibleRecallCards(panel){
+    if(!panel) return [];
+    return Array.from(panel.querySelectorAll("#sp-recall .sprint-card[data-brick-id], #sp-lib-queue .sprint-card[data-brick-id]"));
+  }
+  function applyRecallCardFocus(panel, shouldScroll){
+    const cards = visibleRecallCards(panel);
+    if(!cards.length){ focusCardIdx = -1; return null; }
+    if(focusCardIdx >= cards.length) focusCardIdx = cards.length - 1;
+    cards.forEach((el, idx)=>el.classList.toggle("sp-card-focus", idx === focusCardIdx));
+    const active = focusCardIdx >= 0 ? cards[focusCardIdx] : null;
+    if(shouldScroll && active && active.scrollIntoView){
+      try{ active.scrollIntoView({block: "nearest", behavior: "smooth"}); }
+      catch(e){ active.scrollIntoView(); }
+    }
+    return active;
+  }
+  function stepRecallCard(panel, delta){
+    const cards = visibleRecallCards(panel);
+    if(!cards.length) return;
+    if(focusCardIdx < 0) focusCardIdx = delta >= 0 ? 0 : cards.length - 1;
+    else focusCardIdx = Math.max(0, Math.min(cards.length - 1, focusCardIdx + delta));
+    applyRecallCardFocus(panel, true);
+  }
+  function focusedRecallCard(panel){
+    const cards = visibleRecallCards(panel);
+    if(!cards.length) return null;
+    if(focusCardIdx < 0){ focusCardIdx = 0; applyRecallCardFocus(panel, false); }
+    return cards[focusCardIdx] || null;
+  }
+  function toggleRecallHelp(panel){
+    kbdHelpOpen = !kbdHelpOpen;
+    if(panel) renderRecall(panel);
+  }
+  function onRecallKeydown(ev){
+    const panel = LAST_PANEL;
+    if(!panel || !panel.classList.contains("active")) return;
+    if(window.FolioForgeKpReader && window.FolioForgeKpReader.isActive()) return;
+    if(window.FolioForgeDrill && window.FolioForgeDrill.isActive()) return;
+    if(ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if(isTypingTarget(ev.target)) return;
+    if(hasOpenModal()) return;
+    const key = String(ev.key || "");
+    if(key === "?" || (ev.shiftKey && key === "/")){
+      ev.preventDefault();
+      toggleRecallHelp(panel);
+      return;
+    }
+    if(key === "Escape" && kbdHelpOpen){
+      ev.preventDefault();
+      kbdHelpOpen = false;
+      renderRecall(panel);
+      return;
+    }
+    if(key === "j" || key === "J" || key === "ArrowDown"){
+      const cards = visibleRecallCards(panel);
+      if(!cards.length) return;
+      ev.preventDefault();
+      stepRecallCard(panel, 1);
+      return;
+    }
+    if(key === "k" || key === "K" || key === "ArrowUp"){
+      const cards = visibleRecallCards(panel);
+      if(!cards.length) return;
+      ev.preventDefault();
+      stepRecallCard(panel, -1);
+      return;
+    }
+    if(ev.code === "Space" || key === " " || key === "Spacebar"){
+      const tgt = ev.target;
+      if(tgt && tgt.closest && tgt.closest("button, a[href], summary")) return;
+      const card = focusedRecallCard(panel);
+      if(!card) return;
+      ev.preventDefault();
+      const expand = card.querySelector("[data-expand]");
+      if(expand) expand.click();
+      return;
+    }
+    if(key === "m" || key === "M"){
+      const card = focusedRecallCard(panel);
+      const btn = card && (card.querySelector('[data-mark="good"]') || card.querySelector("[data-mark]"));
+      if(!btn) return;
+      ev.preventDefault();
+      btn.click();
+      return;
+    }
+    if(key === "b" || key === "B"){
+      const card = focusedRecallCard(panel);
+      if(!card) return;
+      ev.preventDefault();
+      const btn = card.querySelector("[data-basket-toggle]");
+      if(btn){ btn.click(); return; }
+      ensureSharedBasket(()=>{
+        const bApi = window.FolioForgeExamBasket;
+        const cMod = window.FolioForgeItemCard;
+        if(!bApi) return;
+        const res = bApi.toggle({
+          item_id: card.dataset.brickId || "",
+          kind: card.dataset.brickKind || "brick",
+          course: card.dataset.course || focusCourse || "",
+          title: card.dataset.brickTitle || card.dataset.brickId || "",
+          source_stem: card.dataset.brickStem || "",
+        });
+        if(F && typeof F.toast === "function"){
+          F.toast(res && res.inBasket ? "已加入组卷篮" : "已从组卷篮移出");
+        }
+        if(cMod) cMod.syncButtons(panel, bApi);
+      });
+    }
+  }
+
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+
+  function recallBasketPayload(courseSlug, item){
+    return {
+      item_id: (item && (item.brick_id || item.question_id)) || "",
+      kind: (item && item.kind) || (item && item.brick_id ? "brick" : "question"),
+      course: courseSlug || (item && item.course) || "",
+      title: (item && (item.title || item.brick_id || item.question_id)) || "",
+      source_stem: (item && (item.lecture_stem || item.bucket)) || "",
+    };
+  }
+
+  function toastBasketBatch(res){
+    if(!res) return;
+    if(!res.added && res.limitReached){
+      F.toast("组卷篮已达 100 题上限");
+      return;
+    }
+    F.toast(`新增 ${res.added || 0} 题 / 已在篮中 ${res.skipped || 0} 题`);
+  }
+
+  function syncRecallBasketUi(box){
+    ensureSharedBasket(()=>{
+      const cardMod = window.FolioForgeItemCard;
+      const basket = window.FolioForgeExamBasket;
+      if(!cardMod || !basket || !box) return;
+      box.querySelectorAll(".sprint-card[data-brick-id]").forEach(card=>{
+        const actions = card.querySelector(".actions");
+        if(actions && !actions.querySelector("[data-basket-toggle]")){
+          actions.insertAdjacentHTML("beforeend", cardMod.basketToggleHtml({
+            item_id: card.dataset.brickId || "",
+            kind: card.dataset.brickKind || "brick",
+            course: card.dataset.course || focusCourse || "",
+            title: card.dataset.brickTitle || card.dataset.brickId || "",
+            source_stem: card.dataset.brickStem || "",
+          }, null, {basket, className: "btn small ghost"}));
+        }
+      });
+      cardMod.bindBasketButtons(box, null, basket);
+      cardMod.syncButtons(box, basket);
+    });
+  }
 
   const esc = value => RT.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
@@ -367,6 +558,9 @@
       .sp-source-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
       .sp-weak-entry{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
       .sprint-card .sprint-body.mem-body{display:none;max-height:none}
+      .sprint-card.sp-card-focus{outline:2px solid var(--blue,#2563eb);outline-offset:2px;background:#f8fbff}
+      .sp-kbd-popover{margin:6px 0 10px;padding:8px 12px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;font-size:12px;line-height:1.65;color:#1e3a8a;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+      .sp-kbd-popover kbd{display:inline-block;padding:1px 5px;border:1px solid #93c5fd;border-radius:4px;background:#fff;font-family:var(--mono,monospace);font-size:11px;color:#1d4ed8}
       .sprint-card .sprint-body.mem-body.open{display:block}
       .sprint-card .sprint-body.mem-body:not(.open)::after{content:none}
       @media (max-width:640px){
@@ -385,7 +579,17 @@
     const bodyCls = mem ? "md sprint-body mem-body" : "md sprint-body";
     const expandLabel = mem ? "显示答案/知识点" : "展开内容";
     const collapseLabel = mem ? "收起答案" : "收起内容";
-    return `<div class="sprint-card">
+    const cSlug = (course && course.slug) || item.course || focusCourse || "";
+    const cardMod = window.FolioForgeItemCard;
+    const basketHtml = cardMod
+      ? cardMod.basketToggleHtml(recallBasketPayload(cSlug, item), null,
+          {basket: window.FolioForgeExamBasket, className: "btn small ghost"})
+      : "";
+    return `<div class="sprint-card" data-brick-id="${esc(item.brick_id || "")}"
+      data-brick-kind="${esc(item.kind || "brick")}"
+      data-brick-title="${esc(item.title || item.brick_id || "")}"
+      data-brick-stem="${esc(item.lecture_stem || "")}"
+      data-course="${esc(cSlug)}">
       <div class="sp-ttl">${mdInline(item.title || item.brick_id)}</div>
       <div class="meta">${esc(item.brick_id)} · ${esc(item.kind_label || "砖块")}
         ${statusBadge(item.status, item.status_label)}
@@ -394,7 +598,8 @@
       ${body ? `<div class="${bodyCls}">${body}</div>` : ""}
       <div class="actions">${body ? `<button class="btn ghost small" data-expand
         data-label-open="${esc(collapseLabel)}" data-label-closed="${esc(expandLabel)}">${expandLabel}</button>` : ""}
-        ${markButtonList(course.slug, item.brick_id)}</div>
+        ${markButtonList(cSlug, item.brick_id)}
+        ${basketHtml}</div>
     </div>`;
   }
 
@@ -478,6 +683,10 @@
     RT.renderMath(box);
     bindMarks(box, ()=>refreshAfterMark(panel));
     bindCardToggles(box);
+    syncRecallBasketUi(box);
+    applyRecallCardFocus(panel, false);
+    const helpBtn = box.querySelector("#sp-recall-help-toggle");
+    if(helpBtn) helpBtn.onclick = ()=>toggleRecallHelp(panel);
     const moreBtn = box.querySelector("#sp-more");
     if(moreBtn) moreBtn.onclick = ()=>loadQueue(panel, false);
   }
@@ -691,7 +900,10 @@
       </div>
       <div class="sprint-card">
         <div class="scc-hd"><b>错题根因标签</b>
-          <span class="meta">WA / TLE / RE 与原因标签（可选，本地持久化）</span></div>
+          <span class="meta">WA / TLE / RE 与原因标签（可选，本地持久化）</span>
+          ${(wrongItems.length || redBricks.length)
+            ? `<button type="button" class="btn small ghost" id="sp-coding-weak-basket" style="margin-left:auto">红砖/错题入篮</button>` : ""}
+        </div>
         ${wrongItems.map(item=>`<div class="item" style="margin-bottom:8px">
           <div class="title">${mdInline(item.title || item.question_id)}
             <span class="meta">${esc(item.question_id)} · 错 ${item.wrong_count || 0} 次
@@ -746,6 +958,28 @@
   }
 
   function bindCodingBoardEvents(panel, box, slug, board){
+    const codingWeakBtn = box.querySelector("#sp-coding-weak-basket");
+    if(codingWeakBtn){
+      codingWeakBtn.onclick = ()=>{
+        const wrongItems = (board && board.wrong_items) || [];
+        const redBricks = (board && board.red_bricks) || [];
+        const payloads = wrongItems.map(item=>({
+          item_id: item.question_id,
+          kind: "question",
+          course: slug,
+          title: item.title || item.question_id,
+        })).concat(redBricks.map(b=>recallBasketPayload(slug, b)));
+        if(!payloads.length) return;
+        ensureSharedBasket(()=>{
+          const basket = window.FolioForgeExamBasket;
+          if(!basket) return;
+          const res = typeof basket.addMany === "function"
+            ? basket.addMany(payloads)
+            : {added: payloads.reduce((n, p)=>n + (basket.add(p).added ? 1 : 0), 0), skipped: 0};
+          toastBasketBatch(res);
+        });
+      };
+    }
     box.querySelectorAll("[data-coding-mock]").forEach(btn=>{
       btn.onclick = ()=>generateCodingPaper(panel, slug, {limit: 4, duration: 90});
     });
@@ -1141,7 +1375,19 @@
     const dueTitle = mode === "memorization"
       ? (memWeak ? "抽背翻卡 · 红/黄重练" : "抽背翻卡（先测后看 · 到期/薄弱 + 新卡）")
       : "到期 / 薄弱";
-    box.innerHTML = `<div class="sec-title">${dueTitle}（${rows.length}）</div>
+    box.innerHTML = `<div class="sec-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span>${dueTitle}（${rows.length}）</span>
+        ${rows.length ? `<button type="button" class="btn small ghost" id="sp-recall-weak-basket">本组薄弱项入篮</button>` : ""}
+        <button type="button" class="btn small ghost" id="sp-recall-help-toggle" title="快捷键帮助 (?)">?</button>
+      </div>
+      ${kbdHelpOpen ? `<div class="sp-kbd-popover" id="sp-recall-kbd-help">
+        <span><kbd>j</kbd>/<kbd>↓</kbd> 下一张</span>
+        <span><kbd>k</kbd>/<kbd>↑</kbd> 上一张</span>
+        <span><kbd>Space</kbd> 展开/收起答案</span>
+        <span><kbd>m</kbd> 标记已掌握</span>
+        <span><kbd>b</kbd> 加入/移出组卷篮</span>
+        <span><kbd>?</kbd> 关闭提示</span>
+      </div>` : ""}
       ${shownDue.map(row).join("") || `<div class="empty">${memWeak ? "当前没有红/黄砖块" : "没有到期砖块"}</div>`}
       ${rows.length > shownDue.length ? `<div class="batch-bar">
         <button class="btn small" id="sp-recall-more">加载更多</button>
@@ -1151,6 +1397,27 @@
     RT.renderMath(box);
     bindMarks(box, ()=>refreshAfterMark(panel));
     bindCardToggles(box);
+    syncRecallBasketUi(box);
+    applyRecallCardFocus(panel, false);
+    const helpBtn = box.querySelector("#sp-recall-help-toggle");
+    if(helpBtn) helpBtn.onclick = ()=>toggleRecallHelp(panel);
+    const weakBatchBtn = box.querySelector("#sp-recall-weak-basket");
+    if(weakBatchBtn){
+      weakBatchBtn.onclick = ()=>{
+        const weakRows = rows.filter(r=>["red", "yellow"].includes(r.status));
+        const targets = weakRows.length ? weakRows : rows;
+        ensureSharedBasket(()=>{
+          const basket = window.FolioForgeExamBasket;
+          if(!basket || !targets.length) return;
+          const payloads = targets.map(r=>recallBasketPayload(r.course || focusCourse || "", r));
+          const res = typeof basket.addMany === "function"
+            ? basket.addMany(payloads)
+            : {added: payloads.reduce((n, p)=>n + (basket.add(p).added ? 1 : 0), 0), skipped: 0};
+          toastBasketBatch(res);
+          syncRecallBasketUi(panel);
+        });
+      };
+    }
     const more = box.querySelector("#sp-recall-more");
     if(more) more.onclick = ()=>{ recallShown += RECALL_BATCH; renderRecall(panel); };
   }
@@ -1399,6 +1666,18 @@
 
   F.registerTab("recall", function(panel){
     LAST_PANEL = panel;
+    if(!RECALL_KEYBOUND && typeof document !== "undefined"){
+      RECALL_KEYBOUND = true;
+      document.addEventListener("keydown", onRecallKeydown);
+    }
+    if(!BASKET_SUB_DONE && typeof document !== "undefined"){
+      BASKET_SUB_DONE = true;
+      document.addEventListener("study_pack:exam-basket-change", ()=>{
+        if(LAST_PANEL && window.FolioForgeItemCard && window.FolioForgeExamBasket){
+          window.FolioForgeItemCard.syncButtons(LAST_PANEL, window.FolioForgeExamBasket);
+        }
+      });
+    }
     if(window.FolioForgeKpReader) window.FolioForgeKpReader.deactivate(panel);
     ensureDrillUi(()=>{
       if(!panel.querySelector("#sp-sprint")) skeleton(panel);

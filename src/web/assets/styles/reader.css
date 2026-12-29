@@ -238,3 +238,5 @@ body.nt-fs-open{overflow:hidden}
 .heat-detail{max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px;
   padding:7px 9px;background:#fcfdff}
 .heat-detail.collapsed{display:none}
+.nt-jump-highlight{outline:2px solid var(--blue);outline-offset:4px;border-radius:8px;
+  background:#eff6ff;transition:background .3s ease}

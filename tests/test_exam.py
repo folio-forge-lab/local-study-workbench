@@ -616,6 +616,207 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(entries[0]["blank_lines"], 3)
         self.assertIn("证明矩阵可逆", entries[0]["stem_md"])
 
+    def test_basket_add_many_dedup_and_sort_by_source(self) -> None:
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        basket_js = (ROOT / "registry" / "bundles" / "study_pack"
+                     / "web" / "shared" / "exam_basket.js")
+        harness = r"""
+const basket = require(process.argv[1]);
+basket._resetForTest([]);
+basket.add({item_id: 'q1', kind: 'question', course: 'calc', title: '既有 1', source_stem: 'lec03'});
+const batch = basket.addMany([
+  {item_id: 'q1', kind: 'question', course: 'calc', title: '重复 1', source_stem: 'lec03'},
+  {item_id: 'q2', kind: 'question', course: 'calc', title: '新增 2', source_stem: 'lec01'},
+  {item_id: 'b1', kind: 'example', course: 'calc', title: '新增砖 1', source_stem: 'lec02'},
+]);
+const sorted = basket.sortBySource('calc').map(x => x.item_id);
+process.stdout.write(JSON.stringify({
+  added: batch.added,
+  skipped: batch.skipped,
+  sorted,
+}));
+"""
+        cp = subprocess.run(
+            [node, "-e", harness, str(basket_js)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertEqual(res["added"], 2)
+        self.assertEqual(res["skipped"], 1)
+        self.assertEqual(res["sorted"], ["q2", "b1", "q1"])
+
+    def test_basket_export_three_placements_fallback_and_http_csp(self) -> None:
+        import threading
+        import urllib.error
+        import urllib.request
+        from src.common.workspace import CourseBinding, Workspace
+        from src.web.server import create_web_server
+        from plugins.study_pack.bricks.library import build_library, load_library
+        from plugins.study_pack.exam.engine import (
+            ExamError,
+            create_basket_review_paper,
+        )
+
+        # 为 q-0001 写入确定性解析标记并确认存在至少一条知识砖
+        bank_path = self.course_dir / "bank" / "question_bank.json"
+        bank = load_json(bank_path)
+        for q in bank["questions"]:
+            if q["question_id"] == "q-0001":
+                q["answer_md"] = "SECRET_ANSWER_OMEGA：基础求导验证。"
+        bank_path.write_text(
+            json.dumps(bank, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        bricks_dir = self.course_dir / "bricks"
+        (bricks_dir / "2026-09-22_basket_demo.bricks.json").write_text(
+            json.dumps({
+                "schema_version": "1.0",
+                "source_file": "basket_demo.md",
+                "lecture_stem": "2026-09-07_limits",
+                "date": "2026-09-07",
+                "brick_count": 1,
+                "bricks": [{
+                    "brick_id": "2026-09-07_limits#b899",
+                    "lecture_stem": "2026-09-07_limits",
+                    "date": "2026-09-07",
+                    "section": "例题演练",
+                    "kind": "example",
+                    "title": "跨视图例题砖",
+                    "body_md": "求函数导数。\n\n**解答**：\nBRICK_ANS_TOKEN",
+                }],
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        ws = Workspace.open(self.wb)
+        build_library(ws, "calculus-1")
+        lib = load_library(self.course_dir)
+        sample_brick_id = lib["bricks"][-1]["brick_id"]
+
+        # 增加第二门课程测试跨课混组 + note_problems 跨视图源回退
+        note_dir = self.course_dir / "knowledge_map"
+        note_dir.mkdir(parents=True, exist_ok=True)
+        (note_dir / "note_problems.json").write_text(json.dumps({
+            "problems": [{
+                "id": "note-fallback-01",
+                "title": "讲义回退例题",
+                "stem_md": "求函数 $\\sin x / x$ 当 $x \\to 0$ 的极限。",
+                "answer_md": "FALLBACK_ANS_SECRET",
+                "hints": ["FALLBACK_HINT_SECRET"],
+                "bucket": "极限专题",
+                "note_anchor": {"lecture_stem": "2026-09-07_limits", "brick_id": sample_brick_id},
+            }],
+        }, ensure_ascii=False), encoding="utf-8")
+
+        other = [c for c in ws.courses if c.course_slug != "calculus-1"]
+        self.assertTrue(other)
+        c2_slug = other[0].course_slug
+        c2_dir = ws.course_dir(c2_slug)
+        (c2_dir / "bank").mkdir(parents=True, exist_ok=True)
+        bank2_path = c2_dir / "bank" / "question_bank.json"
+        bank2 = load_json(bank2_path) if bank2_path.is_file() else {
+            "schema_version": "1.0",
+            "course_slug": c2_slug,
+            "questions": [],
+        }
+        bank2_qs = [q for q in bank2.get("questions") or []
+                    if q.get("question_id") != "la-0001"]
+        bank2_qs.append({
+            "question_id": "la-0001",
+            "title": "矩阵特征值",
+            "chapter": "第4章",
+            "difficulty": 3,
+            "stem_md": "求二阶实对称矩阵特征值。",
+            "answer_md": "LA_ANS_SECRET",
+            "hints": ["LA_HINT_SECRET"],
+            "exam_scope": "core",
+        })
+        bank2["questions"] = bank2_qs
+        bank2_path.write_text(json.dumps(bank2, ensure_ascii=False, indent=2) + "\n",
+                              encoding="utf-8")
+
+        items = [
+            {"id": "q-0001", "source_type": "question", "course": "calculus-1", "blank_lines": 2},
+            {"id": "note-fallback-01", "source_type": "brick", "course": "calculus-1", "blank_lines": 3},
+            {"id": sample_brick_id, "kind": "example", "course": "calculus-1", "blank_lines": 1},
+            {"id": "la-0001", "source_type": "question", "course": c2_slug, "blank_lines": 2},
+        ]
+        extra_dirs = {"calculus-1": self.course_dir, c2_slug: c2_dir}
+
+        with self.assertRaises(ExamError):
+            create_basket_review_paper(
+                self.course_dir, "calculus-1",
+                selected_items=[], pdf_backend="none")
+        with self.assertRaises(ExamError):
+            create_basket_review_paper(
+                self.course_dir, "calculus-1",
+                selected_items=items, answer_placement="bad_mode",
+                pdf_backend="none")
+
+        app_res = create_basket_review_paper(
+            self.course_dir, "calculus-1", now=self.now,
+            selected_items=items, answer_placement="appendix",
+            pdf_backend="none", extra_course_dirs=extra_dirs)
+        self.assertEqual(app_res["answer_placement"], "appendix")
+        app_md = Path(app_res["paths"]["review_md"]).read_text(encoding="utf-8")
+        app_html = Path(app_res["paths"]["review_html"]).read_text(encoding="utf-8")
+        self.assertIn("参考答案与解析附录", app_md)
+        self.assertLess(app_md.index("矩阵特征值"), app_md.index("参考答案与解析附录"))
+        self.assertLess(app_md.index("参考答案与解析附录"), app_md.index("LA_ANS_SECRET"))
+        self.assertIn('class="appendix-break"', app_html)
+        self.assertIn("FALLBACK_ANS_SECRET", app_html)
+
+        inl_res = create_basket_review_paper(
+            self.course_dir, "calculus-1", now=self.now,
+            selected_items=items, answer_placement="inline",
+            pdf_backend="none", extra_course_dirs=extra_dirs)
+        inl_html = Path(inl_res["paths"]["review_html"]).read_text(encoding="utf-8")
+        self.assertNotIn("参考答案与解析附录", inl_html)
+        self.assertIn("SECRET_ANSWER_OMEGA", inl_html)
+
+        none_res = create_basket_review_paper(
+            self.course_dir, "calculus-1", now=self.now,
+            selected_items=items, answer_placement="none",
+            pdf_backend="none", extra_course_dirs=extra_dirs)
+        none_md = Path(none_res["paths"]["review_md"]).read_text(encoding="utf-8")
+        none_html = Path(none_res["paths"]["review_html"]).read_text(encoding="utf-8")
+        for secret in ("SECRET_ANSWER_OMEGA", "FALLBACK_ANS_SECRET", "LA_ANS_SECRET", "参考答案与解析附录"):
+            self.assertNotIn(secret, none_md)
+            self.assertNotIn(secret, none_html)
+
+        # 验证 /api/exam/basket_export 与 /api/file 的离线 HTML CSP 头
+        server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        req = urllib.request.Request(
+            base + "/api/exam/basket_export",
+            data=json.dumps({
+                "course": "calculus-1",
+                "answer_placement": "appendix",
+                "pdf_backend": "none",
+                "selected_items": items,
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            api_res = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(api_res["ok"])
+        html_art = next(a for a in api_res["artifacts"] if a["format"] == "html")
+        with urllib.request.urlopen(base + html_art["url"], timeout=30) as hresp:
+            body = hresp.read().decode("utf-8")
+            csp = hresp.headers.get("Content-Security-Policy", "")
+        self.assertIn("/assets/katex/", body)
+        self.assertNotIn("file:///", body)
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("LA_ANS_SECRET", body)
+
 
 if __name__ == "__main__":
     unittest.main()

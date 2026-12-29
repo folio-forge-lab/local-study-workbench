@@ -247,6 +247,16 @@ process.stdout.write(JSON.stringify({hits}));
         hits = json.loads(cp.stdout)["hits"]
         self.assertEqual(hits, ["[听不清]", "[?]", "[unclear]", "[inaudible]", "[音乐]"])
 
+    def test_deep_jump_highlight_and_return_target_contract(self) -> None:
+        notes_js = (ROOT / "registry" / "bundles" / "study_pack"
+                    / "web" / "notes.js").read_text(encoding="utf-8")
+        reader_css = (ROOT / "src" / "web" / "assets"
+                      / "styles" / "reader.css").read_text(encoding="utf-8")
+        for token in ("nt-jump-return", "applyJumpHighlight",
+                      "pendingJumpTarget", "jumpReturnTarget"):
+            self.assertIn(token, notes_js, token)
+        self.assertIn(".nt-jump-highlight", reader_css)
+
 
 if __name__ == "__main__":
     unittest.main()

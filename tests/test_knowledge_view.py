@@ -571,9 +571,14 @@ class KpRoutesAndFrontendTests(KnowledgeViewBase):
             self.assertIn(token, recall + reader, token)
         for token in ("过知识点", "刷本章", "刷本节", "继续顺过知识点",
                       "含 12 月讲义", "本章待归节", "搜知识库",
-                      "本节知识点", "data-kp-chapter", "data-kp-section",
-                      "data-kp-continue", "data-kp-from-drill"):
+                      "回到对应知识点", "data-kp-chapter", "data-kp-section",
+                      "data-kp-continue", "data-kp-from-drill",
+                      "回到对应知识点/讲义"):
             self.assertIn(token, drill_ui, token)
+        for token in ("data-kp-filter", "仅未读", "仅薄弱或错题",
+                      "kp-prog-track", "kp-item-focus", "kp-kbd-popover",
+                      "isTypingTarget", "hasOpenModal"):
+            self.assertIn(token, reader, token)
         # recall.js 不得把大弹窗逻辑塞进 kp_reader 之外的模块
         self.assertNotIn("kp_digest", drill_ui)
 

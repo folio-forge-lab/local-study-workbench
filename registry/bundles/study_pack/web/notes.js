@@ -17,6 +17,8 @@
   let currentLectureTrack = "lecture";
   let sideBySideCompare = false;
   let pendingOpenLecture = null;
+  let pendingJumpTarget = null;
+  let jumpReturnTarget = null;
 
   function ensureSharedBasket(cb){
     if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
@@ -830,7 +832,8 @@
       `<div class="empty">${esc(err.message)}</div>`));
   }
 
-  async function openLecture(panel, slug, stem){
+  async function openLecture(panel, slug, stem, opts){
+    opts = opts || {};
     const course = courseOf(slug);
     if(!course) return;
     const lecture = (course.lectures||[]).find(row=>row.stem===stem);
@@ -839,6 +842,14 @@
     currentCompendium = "";
     currentLectureTrack = "lecture";
     sideBySideCompare = false;
+    if(opts.returnTab){
+      jumpReturnTarget = {tab: String(opts.returnTab), label: String(opts.returnLabel || "← 返回刷题")};
+    }else if(!opts.preserveReturn){
+      jumpReturnTarget = null;
+    }
+    pendingJumpTarget = opts.highlightBrick
+      ? {brickId: String(opts.highlightBrick)}
+      : null;
     if(!userPinnedList && !listCollapsed){
       listCollapsed = true;
       const split = panel.querySelector(".notes-split");
@@ -855,6 +866,7 @@
     const pinned = (course.pinned||[]).some(row=>row.stem===stem);
     const hasPdf = Boolean(lecture.pdf);
     actions.innerHTML = `
+      ${jumpReturnTarget ? `<button type="button" class="btn small primary" id="nt-jump-return">${esc(jumpReturnTarget.label)}</button>` : ""}
       <button class="btn ghost small" id="nt-toggle-list">${listCollapsed?"⇥ 展开目录":"⇤ 收起目录"}</button>
       <div class="seg nt-view-switch" id="nt-view-switch">
         <button type="button" data-view="pdf" ${hasPdf?"":"disabled"}>PDF</button>
@@ -925,10 +937,19 @@
         }
       };
     }
+    const retBtn = actions.querySelector("#nt-jump-return");
+    if(retBtn && jumpReturnTarget){
+      const tabToReturn = jumpReturnTarget.tab;
+      retBtn.onclick = ()=>{ F.switchTab(tabToReturn); };
+    }
     actions.querySelector("#nt-fs-open").onclick = ()=>openFullscreenReader(
       panel, {kind:"lecture", course:slug, stem});
     bindReaderChrome(panel);
-    setLectureView(panel, slug, lecture, hasPdf ? "pdf" : "md");
+    if(pendingJumpTarget){
+      setLectureView(panel, slug, lecture, "md");
+    }else{
+      setLectureView(panel, slug, lecture, hasPdf ? "pdf" : "md");
+    }
   }
 
   function setLectureView(panel, slug, lecture, view){
@@ -1801,7 +1822,35 @@
       }
       renderLectureMarkdown(body, payload.markdown,
         Object.assign({}, baseCtx, {compareTranscriptMd}));
+      if(pendingJumpTarget){
+        const jumpSpec = pendingJumpTarget;
+        pendingJumpTarget = null;
+        applyJumpHighlight(body, payload, jumpSpec);
+      }
     }catch(err){ body.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+  }
+
+  function applyJumpHighlight(container, payload, spec){
+    if(!container || !spec || !spec.brickId) return;
+    const bodyBox = container.querySelector(".nt-note-col .nt-md-body") || container;
+    const brick = ((payload && payload.bricks) || []).find(b=>b && b.brick_id === spec.brickId);
+    const needles = brick
+      ? [brick.title, brick.section, spec.brickId].filter(Boolean).map(s=>String(s).trim().toLowerCase())
+      : [spec.brickId.toLowerCase()];
+    let target = bodyBox.querySelector(`[data-basket-id="${CSS.escape(spec.brickId)}"]`);
+    if(!target){
+      const headings = Array.from(bodyBox.querySelectorAll("h2, h3, h4, p, li"));
+      target = headings.find(el=>{
+        const txt = String(el.textContent || "").toLowerCase();
+        return needles.some(n=>n && txt.includes(n));
+      }) || bodyBox.querySelector("h2, h3") || bodyBox.firstElementChild;
+    }
+    if(target){
+      target.classList.add("nt-jump-highlight");
+      try{ target.scrollIntoView({block: "center", behavior: "smooth"}); }
+      catch(e){ target.scrollIntoView(); }
+      setTimeout(()=>{ if(target.isConnected) target.classList.remove("nt-jump-highlight"); }, 3500);
+    }
   }
 
   function showPdf(panel, lecture){
@@ -2041,7 +2090,7 @@
           renderCourses(panel); renderCompendiums(panel);
           renderPinned(panel); renderLectures(panel);
         }
-        openLecture(panel, target.course, target.stem);
+        openLecture(panel, target.course, target.stem, target.opts || {});
       }
     }
   }
@@ -2054,7 +2103,7 @@
     load(panel);
   }
 
-  F.openNotesLecture = function(slug, stem){
+  F.openNotesLecture = function(slug, stem, opts){
     if(!slug || !stem) return false;
     if(lastPanel && DATA.courses && DATA.courses.length){
       if(slug !== current && courseOf(slug)){
@@ -2063,11 +2112,11 @@
         renderPinned(lastPanel); renderLectures(lastPanel);
       }
       if(courseOf(slug)){
-        openLecture(lastPanel, slug, stem);
+        openLecture(lastPanel, slug, stem, opts || {});
         return true;
       }
     }
-    pendingOpenLecture = {course: slug, stem: stem};
+    pendingOpenLecture = {course: slug, stem: stem, opts: opts || {}};
     return true;
   };
 

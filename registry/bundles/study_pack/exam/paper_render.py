@@ -70,6 +70,20 @@ def _paper_title_text(paper: dict[str, Any], display_name: str,
     return f"{display_name} · {role_label}（{paper.get('mode') or 'written'}）"
 
 
+ANSWER_PLACEMENTS = ("inline", "appendix", "none")
+
+
+def normalize_answer_placement(value: str | None, *,
+                               default: str = "appendix") -> str:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return default
+    if raw not in ANSWER_PLACEMENTS:
+        raise ValueError(
+            f"不支持的答案放置方式：{value!r}（可选 {' / '.join(ANSWER_PLACEMENTS)}）")
+    return raw
+
+
 def render_student_markdown(paper: dict[str, Any], display_name: str) -> str:
     """生成学生原卷 Markdown：严格不含参考答案、分步提示与解析剧透。"""
     title = _paper_title_text(paper, display_name, "学生原卷")
@@ -106,9 +120,33 @@ def render_student_markdown(paper: dict[str, Any], display_name: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_teacher_markdown(paper: dict[str, Any], display_name: str) -> str:
-    """生成教师解析卷 Markdown：完整保留题干、分步提示、答案与来源考纲标注。"""
-    title = _paper_title_text(paper, display_name, "教师解析卷")
+def _question_meta_parts(question: dict[str, Any]) -> list[str]:
+    meta_parts: list[str] = []
+    if question.get("source_course"):
+        meta_parts.append(f"课程：{question['source_course']}")
+    qid = str(question.get("question_id") or "").strip()
+    if qid:
+        meta_parts.append(f"ID: {qid}")
+    if question.get("chapter"):
+        meta_parts.append(f"章节/来源：{question['chapter']}")
+    if question.get("source_label"):
+        meta_parts.append(f"讲次/出处：{question['source_label']}")
+    if question.get("exam_scope"):
+        meta_parts.append(f"范围：{question['exam_scope']}")
+    if question.get("brick_ids"):
+        meta_parts.append("考点砖：" + "、".join(
+            str(b) for b in question["brick_ids"] if str(b).strip()))
+    return meta_parts
+
+
+def render_teacher_markdown(paper: dict[str, Any], display_name: str, *,
+                            answer_placement: str = "inline",
+                            role_label: str = "教师解析卷") -> str:
+    """生成教师解析卷或复习卷 Markdown（支持 inline / appendix / none 三种答案位置）。"""
+    placement = normalize_answer_placement(answer_placement, default="inline")
+    if placement == "none" and role_label == "教师解析卷":
+        return render_student_markdown(paper, display_name)
+    title = _paper_title_text(paper, display_name, role_label)
     counts = paper.get("counts") or {}
     lines = [
         f"# {title}",
@@ -126,6 +164,7 @@ def render_teacher_markdown(paper: dict[str, Any], display_name: str) -> str:
         lines.append("> **范围提醒**：" + "；".join(warnings))
     lines.append("")
 
+    appendix_lines: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
         qtitle = str(question.get("title") or "").strip()
         heading = f"## 第 {index} 题"
@@ -134,20 +173,8 @@ def render_teacher_markdown(paper: dict[str, Any], display_name: str) -> str:
         heading += f"（{int(question.get('points') or 0)} 分）"
         lines.append(heading)
         lines.append("")
-        meta_parts = []
-        qid = str(question.get("question_id") or "").strip()
-        if qid:
-            meta_parts.append(f"ID: `{qid}`")
-        if question.get("chapter"):
-            meta_parts.append(f"章节/来源：{question['chapter']}")
-        if question.get("source_label"):
-            meta_parts.append(f"讲次/出处：{question['source_label']}")
-        if question.get("exam_scope"):
-            meta_parts.append(f"范围：`{question['exam_scope']}`")
-        if question.get("brick_ids"):
-            meta_parts.append("考点砖：" + "、".join(
-                str(b) for b in question["brick_ids"] if str(b).strip()))
-        if meta_parts:
+        meta_parts = _question_meta_parts(question)
+        if placement == "inline" and meta_parts:
             lines.append("- " + " · ".join(meta_parts))
             lines.append("")
 
@@ -156,20 +183,51 @@ def render_teacher_markdown(paper: dict[str, Any], display_name: str) -> str:
             lines.append(stem)
             lines.append("")
 
-        hints = [str(h).strip() for h in (question.get("hints") or [])
-                 if str(h).strip()]
-        if hints:
-            lines.append("### 分步提示")
-            lines.append("")
-            for h_idx, hint in enumerate(hints, 1):
-                lines.append(f"{h_idx}. {hint}")
-            lines.append("")
+        if placement in ("appendix", "none"):
+            blank = clamp_blank_lines(question.get("blank_lines"))
+            if blank > 0:
+                lines.append(f"［作答区 · 预留 {blank} 行］")
+                for _ in range(blank):
+                    lines.append("")
+                    lines.append("________________________________________")
+                lines.append("")
 
-        answer = str(question.get("answer_md") or "").strip()
-        lines.append("### 参考答案与解析")
-        lines.append("")
-        lines.append(answer if answer else "> （暂无参考答案）")
-        lines.append("")
+        if placement == "inline":
+            hints = [str(h).strip() for h in (question.get("hints") or [])
+                     if str(h).strip()]
+            if hints:
+                lines.append("### 分步提示")
+                lines.append("")
+                for h_idx, hint in enumerate(hints, 1):
+                    lines.append(f"{h_idx}. {hint}")
+                lines.append("")
+
+            answer = str(question.get("answer_md") or "").strip()
+            lines.append("### 参考答案与解析")
+            lines.append("")
+            lines.append(answer if answer else "> （暂无参考答案）")
+            lines.append("")
+        elif placement == "appendix":
+            sub_head = f"### 第 {index} 题" + (f" · {qtitle}" if qtitle else "")
+            appendix_lines.extend([sub_head, ""])
+            if meta_parts:
+                appendix_lines.append("- " + " · ".join(meta_parts))
+                appendix_lines.append("")
+            hints = [str(h).strip() for h in (question.get("hints") or [])
+                     if str(h).strip()]
+            if hints:
+                appendix_lines.append("**分步提示**")
+                appendix_lines.append("")
+                for h_idx, hint in enumerate(hints, 1):
+                    appendix_lines.append(f"{h_idx}. {hint}")
+                appendix_lines.append("")
+            answer = str(question.get("answer_md") or "").strip()
+            appendix_lines.append(answer if answer else "> （暂无参考答案）")
+            appendix_lines.append("")
+
+    if placement == "appendix" and appendix_lines:
+        lines.extend(["---", "", "## 参考答案与解析附录", ""])
+        lines.extend(appendix_lines)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -240,8 +298,13 @@ def _md_text_to_tex(text: str) -> str:
 
 
 def render_paper_tex(paper: dict[str, Any], display_name: str,
-                     *, role: str) -> str:
-    role_label = "学生原卷" if role == "student" else "教师解析卷"
+                     *, role: str,
+                     answer_placement: str = "inline") -> str:
+    placement = "none" if role == "student" else normalize_answer_placement(
+        answer_placement, default="inline")
+    role_label = ("学生原卷" if role == "student"
+                  else "考前自选复习卷" if role == "review"
+                  else "教师解析卷")
     title = _paper_title_text(paper, display_name, role_label)
     counts = paper.get("counts") or {}
     meta = (f"试卷号：{paper.get('exam_id') or ''} · "
@@ -249,6 +312,7 @@ def render_paper_tex(paper: dict[str, Any], display_name: str,
             f"{int(counts.get('questions') or 0)} 题 / "
             f"总分 {int(counts.get('points_total') or 100)}")
     sections: list[str] = []
+    appendix_sections: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
         qtitle = str(question.get("title") or "").strip()
         head = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "") + \
@@ -257,11 +321,11 @@ def render_paper_tex(paper: dict[str, Any], display_name: str,
         stem_tex = _md_text_to_tex(str(question.get("stem_md") or ""))
         if stem_tex:
             sections.append(stem_tex)
-        if role == "student":
+        if placement in ("none", "appendix"):
             blank = clamp_blank_lines(question.get("blank_lines"))
             if blank > 0:
                 sections.append(f"\\vspace*{{{blank * 0.65:.2f}cm}}")
-        else:
+        if placement == "inline":
             hints = [str(h).strip() for h in (question.get("hints") or [])
                      if str(h).strip()]
             if hints:
@@ -273,7 +337,25 @@ def render_paper_tex(paper: dict[str, Any], display_name: str,
             sections.append("\\paragraph*{参考答案与解析}")
             sections.append(_md_text_to_tex(ans) if ans else
                             _escape_plain_tex("（暂无参考答案）"))
+        elif placement == "appendix":
+            appendix_sections.append(f"\\subsection*{{{_escape_plain_tex(head)}}}")
+            hints = [str(h).strip() for h in (question.get("hints") or [])
+                     if str(h).strip()]
+            if hints:
+                appendix_sections.append("\\paragraph*{分步提示}")
+                for h_idx, hint in enumerate(hints, 1):
+                    appendix_sections.append(
+                        f"\\noindent {h_idx}. {_md_text_to_tex(hint)}\\par")
+            ans = str(question.get("answer_md") or "").strip()
+            appendix_sections.append("\\paragraph*{参考答案与解析}")
+            appendix_sections.append(_md_text_to_tex(ans) if ans else
+                                     _escape_plain_tex("（暂无参考答案）"))
+            appendix_sections.append("\\medskip")
         sections.append("\\medskip")
+
+    if placement == "appendix" and appendix_sections:
+        sections.append("\\newpage\n\\section*{参考答案与解析附录}")
+        sections.extend(appendix_sections)
 
     body = "\n\n".join(sections)
     return (
@@ -401,14 +483,19 @@ def _build_reportlab_pdf(markdown_text: str, pdf_target: Path,
 
 def render_paper_html(paper: dict[str, Any], display_name: str, *,
                       role: str = "student",
+                      answer_placement: str = "inline",
                       local_file_uris: bool = False,
                       print_mode: bool = False) -> str:
-    """生成学生原卷或教师解析卷离线 KaTeX HTML（严格保证学生卷零剧透）。"""
+    """生成学生原卷、教师解析卷或复习卷离线 KaTeX HTML（支持 inline / appendix / none）。"""
     import html as _html
 
-    is_teacher = role == "teacher"
-    title = _paper_title_text(
-        paper, display_name, "教师解析卷" if is_teacher else "学生原卷")
+    is_student = role == "student"
+    placement = "none" if is_student else normalize_answer_placement(
+        answer_placement, default="inline")
+    role_label = ("学生原卷" if is_student
+                  else "考前自选复习卷" if role == "review"
+                  else "教师解析卷")
+    title = _paper_title_text(paper, display_name, role_label)
     counts = paper.get("counts") or {}
     q_count = int(counts.get("questions") or len(paper.get("questions") or []))
     points_total = int(counts.get("points_total") or 100)
@@ -418,33 +505,52 @@ def render_paper_html(paper: dict[str, Any], display_name: str, *,
         f"限时：{int(paper.get('duration_min') or 120)} 分钟",
         f"题量：{q_count} 题 / 总分 {points_total}",
     ]
+    if placement != "none" or role == "review":
+        placement_labels = {
+            "inline": "答案随题",
+            "appendix": "卷末附录",
+            "none": "无答案刷题",
+        }
+        meta.append(f"排版：{placement_labels.get(placement, placement)}")
     notice = ""
-    if is_teacher:
+    if not is_student:
         warnings = [str(w).strip() for w in (paper.get("range_warnings") or [])
                     if str(w).strip()]
         if warnings:
             notice = "范围提醒：" + "；".join(warnings)
 
+    def _answer_blocks(question: dict[str, Any]) -> list[str]:
+        blocks: list[str] = []
+        hints = [str(h).strip() for h in (question.get("hints") or [])
+                 if str(h).strip()]
+        if hints:
+            hints_md = "\n".join(f"{i}. {h}" for i, h in enumerate(hints, 1))
+            blocks.append(
+                '<div class="item-subblock hint">'
+                '<div class="subblock-label">分步提示</div>'
+                + markdown_to_html(hints_md) + "</div>"
+            )
+        ans_md = str(question.get("answer_md") or "").strip()
+        ans_html = (
+            markdown_to_html(ans_md) if ans_md
+            else "<p>（暂无参考答案）</p>"
+        )
+        blocks.append(
+            '<div class="item-subblock answer">'
+            '<div class="subblock-label">参考答案与解析</div>'
+            + ans_html + "</div>"
+        )
+        return blocks
+
     cards: list[str] = []
+    appendix_cards: list[str] = []
     for index, question in enumerate(paper.get("questions") or [], 1):
         qtitle = str(question.get("title") or "").strip()
         heading = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "")
         heading += f"（{int(question.get('points') or 0)} 分）"
         sub_meta = ""
-        if is_teacher:
-            parts = []
-            qid = str(question.get("question_id") or "").strip()
-            if qid:
-                parts.append(f"ID: {qid}")
-            if question.get("chapter"):
-                parts.append(f"章节/来源：{question['chapter']}")
-            if question.get("source_label"):
-                parts.append(f"讲次/出处：{question['source_label']}")
-            if question.get("exam_scope"):
-                parts.append(f"范围：{question['exam_scope']}")
-            if question.get("brick_ids"):
-                parts.append("考点砖：" + "、".join(
-                    str(b) for b in question["brick_ids"] if str(b).strip()))
+        if not is_student:
+            parts = _question_meta_parts(question)
             if parts:
                 sub_meta = (
                     '<div class="item-meta">'
@@ -452,7 +558,7 @@ def render_paper_html(paper: dict[str, Any], display_name: str, *,
                 )
         stem_html = markdown_to_html(str(question.get("stem_md") or "").strip())
         extra_blocks: list[str] = []
-        if not is_teacher:
+        if placement in ("none", "appendix"):
             blank = clamp_blank_lines(question.get("blank_lines"))
             if blank > 0:
                 rules = "".join("<i></i>" for _ in range(blank))
@@ -462,32 +568,31 @@ def render_paper_html(paper: dict[str, Any], display_name: str, *,
                     f'<div class="blank-lines">{rules}</div>'
                     "</div>"
                 )
-        else:
-            hints = [str(h).strip() for h in (question.get("hints") or [])
-                     if str(h).strip()]
-            if hints:
-                hints_md = "\n".join(f"{i}. {h}" for i, h in enumerate(hints, 1))
-                extra_blocks.append(
-                    '<div class="item-subblock hint">'
-                    '<div class="subblock-label">分步提示</div>'
-                    + markdown_to_html(hints_md) + "</div>"
-                )
-            ans_md = str(question.get("answer_md") or "").strip()
-            ans_html = (
-                markdown_to_html(ans_md) if ans_md
-                else "<p>（暂无参考答案）</p>"
-            )
-            extra_blocks.append(
-                '<div class="item-subblock answer">'
-                '<div class="subblock-label">参考答案与解析</div>'
-                + ans_html + "</div>"
+        if placement == "inline":
+            extra_blocks.extend(_answer_blocks(question))
+        elif placement == "appendix":
+            appendix_cards.append(
+                '<section class="item-card">'
+                f'<div class="item-title">{_html.escape(heading)}</div>'
+                f"{sub_meta}"
+                + "".join(_answer_blocks(question))
+                + "</section>"
             )
         cards.append(
             '<section class="item-card">'
             f'<div class="item-title">{_html.escape(heading)}</div>'
-            f"{sub_meta}"
+            f"{sub_meta if placement == 'inline' else ''}"
             f'<div class="item-stem">{stem_html}</div>'
             + "".join(extra_blocks)
+            + "</section>"
+        )
+    if placement == "appendix" and appendix_cards:
+        cards.append(
+            '<div class="appendix-break"></div>'
+            '<section class="appendix-section">'
+            '<h2 style="font-size:17px;margin:0 0 10px;padding-bottom:6px;'
+            'border-bottom:2px solid #cbd5e1">参考答案与解析附录</h2>'
+            + "\n".join(appendix_cards)
             + "</section>"
         )
     return build_document_html(
@@ -593,6 +698,85 @@ def export_dual_papers(exams_dir: Path, paper: dict[str, Any],
             "teacher_html": str(teacher_html_path),
             "student_pdf": str(student_pdf_path) if backend != "none" else "",
             "teacher_pdf": str(teacher_pdf_path) if backend != "none" else "",
+        },
+        "warnings": warnings,
+    }
+
+
+def export_basket_review_paper(exams_dir: Path, paper: dict[str, Any],
+                               display_name: str, *,
+                               answer_placement: str = "appendix",
+                               export_pdf: bool = True,
+                               xelatex: Any = None,
+                               force_backend: str | None = None,
+                               browser_bin: str | None = None,
+                               ) -> dict[str, Any]:
+    """从组卷篮直接导出单份离线复习卷（.md / .html / .pdf，支持答案随题/附录/无答案）。"""
+    placement = normalize_answer_placement(answer_placement, default="appendix")
+    exams_dir.mkdir(parents=True, exist_ok=True)
+    exam_id = str(paper.get("exam_id") or "basket-review")
+    md_path = exams_dir / f"{exam_id}_review.md"
+    html_path = exams_dir / f"{exam_id}_review.html"
+    pdf_path = exams_dir / f"{exam_id}_review.pdf"
+    review_md = render_teacher_markdown(
+        paper, display_name, answer_placement=placement,
+        role_label="考前自选复习卷")
+    review_html = render_paper_html(
+        paper, display_name, role="review", answer_placement=placement)
+    atomic_write_text(md_path, review_md)
+    atomic_write_text(html_path, review_html)
+
+    warnings: list[str] = []
+    backend = "none"
+    if export_pdf and force_backend != "none":
+        engine = (_find_xelatex(xelatex)
+                  if force_backend in (None, "xelatex") else None)
+        if engine:
+            ok, err = _compile_xelatex_pdf(
+                render_paper_tex(
+                    paper, display_name, role="review",
+                    answer_placement=placement),
+                pdf_path, engine)
+            if ok:
+                backend = "xelatex"
+            else:
+                pdf_path.unlink(missing_ok=True)
+                warnings.append(
+                    f"XeLaTeX 复习卷编译未完成，已尝试离线 KaTeX/reportlab 降级"
+                    f"（{str(err)[:80]}）。")
+        if backend == "none" and force_backend in (None, "browser_katex", "xelatex"):
+            browser_exe = browser_bin or find_browser_pdf_binary()
+            if browser_exe:
+                ok = compile_html_to_pdf(
+                    render_paper_html(
+                        paper, display_name, role="review",
+                        answer_placement=placement,
+                        local_file_uris=True, print_mode=True),
+                    pdf_path, browser_bin=browser_exe)
+                if ok:
+                    backend = "browser_katex"
+                else:
+                    pdf_path.unlink(missing_ok=True)
+                    warnings.append(
+                        "无头浏览器 KaTeX PDF 导出未完成，已自动降级为 reportlab。")
+        if backend == "none":
+            ok, _err = _build_reportlab_pdf(
+                review_md, pdf_path,
+                _paper_title_text(paper, display_name, "考前自选复习卷"))
+            if ok:
+                backend = "reportlab"
+            else:
+                pdf_path.unlink(missing_ok=True)
+                warnings.append(
+                    "PDF 后端不可用，已导出复习卷 Markdown 与离线打印 HTML。")
+
+    return {
+        "pdf_backend": backend,
+        "answer_placement": placement,
+        "paths": {
+            "review_md": str(md_path),
+            "review_html": str(html_path),
+            "review_pdf": str(pdf_path) if backend != "none" else "",
         },
         "warnings": warnings,
     }

@@ -12,7 +12,38 @@
   let LAST_PANEL = null;
   let PENDING_COURSE = "";
   let BUILDER_MODE = "random";
+  let BASKET_SCOPE = "course";
+  let BASKET_ANS_MODE = "appendix";
+  let PAPER_GRADED = {};
   let BASKET_UNSUB = null;
+
+  function toastBasketBatch(res){
+    if(!res) return;
+    if(!res.added && res.limitReached){
+      F.toast("组卷篮已达 100 题上限，未能继续加入");
+      return;
+    }
+    const suffix = res.limitReached ? "（已达 100 题上限）" : "";
+    F.toast(`新增 ${res.added || 0} 题 / 已在篮中 ${res.skipped || 0} 题${suffix}`);
+  }
+
+  function batchAddBasket(rawItems, defaultCourse){
+    const rows = Array.isArray(rawItems) ? rawItems : [];
+    if(!rows.length){
+      F.toast("当前没有可入篮的题目");
+      return Promise.resolve(null);
+    }
+    return ensureSharedBasket().then(()=>{
+      const api = window.FolioForgeExamBasket;
+      if(!api) return null;
+      const res = typeof api.addMany === "function"
+        ? api.addMany(rows, {course: defaultCourse || ""})
+        : {added: rows.reduce((n, r)=>n + (api.add(r, {course: defaultCourse || ""}).added ? 1 : 0), 0), skipped: 0};
+      toastBasketBatch(res);
+      if(LAST_PANEL && BUILDER_MODE === "custom") renderCustomBuilder(LAST_PANEL);
+      return res;
+    });
+  }
 
   function ensureSharedBasket(cb){
     if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
@@ -117,15 +148,30 @@
               <div class="sp-custom-list" id="sp-custom-candidates"></div>
             </div>
             <div class="sp-custom-col">
-              <div class="nt-sub-title">已选题目篮（<span id="sp-basket-count">0</span> 题<span id="sp-basket-total-meta" class="meta"></span>）</div>
+              <div class="toolbar" style="gap:6px;margin-bottom:6px;align-items:center">
+                <div class="nt-sub-title" style="margin:0">已选题目篮<span id="sp-basket-total-meta" class="meta"></span></div>
+                <div class="seg" id="sp-basket-scope-switch" style="margin-left:auto" aria-label="题目篮范围">
+                  <button type="button" data-basket-scope="course" class="active">本课 (<span id="sp-basket-count">0</span>)</button>
+                  <button type="button" data-basket-scope="all">全部课程 (<span id="sp-basket-all-count">0</span>)</button>
+                </div>
+              </div>
               <div class="toolbar" style="gap:6px">
                 <span class="meta">批量留白行 (0–8)：</span>
                 <input type="number" id="sp-custom-blank-batch" value="2" min="0" max="8" style="width:64px">
                 <button type="button" class="btn small" id="sp-custom-blank-apply">一键设置</button>
+                <button type="button" class="btn ghost small" id="sp-custom-sort">按章节/来源整理</button>
                 <button type="button" class="btn ghost small" id="sp-custom-clear">清空本课</button>
+              </div>
+              <div class="toolbar" style="gap:6px;margin-top:4px;flex-wrap:wrap;align-items:center">
+                <div class="seg" id="sp-basket-ans-switch" aria-label="复习卷答案位置">
+                  <button type="button" data-basket-ans="inline">答案随题</button>
+                  <button type="button" data-basket-ans="appendix" class="active">卷末附录</button>
+                  <button type="button" data-basket-ans="none">无答案刷题</button>
+                </div>
                 <label class="meta" style="display:inline-flex;align-items:center;gap:4px">
                   <input type="checkbox" id="sp-custom-clear-after"> 生成后清空</label>
-                <button type="button" class="btn primary small" id="sp-custom-generate" style="margin-left:auto" disabled>生成自选双卷</button>
+                <button type="button" class="btn small" id="sp-basket-export" style="margin-left:auto" disabled>直出离线复习卷</button>
+                <button type="button" class="btn primary small" id="sp-custom-generate" disabled>生成自选双卷</button>
               </div>
               <div class="sp-custom-list" id="sp-custom-basket"></div>
             </div>
@@ -147,6 +193,24 @@
       </div>`;
     panel.querySelector("#sp-exam-generate").onclick = ()=>generate(panel);
     panel.querySelector("#sp-custom-generate").onclick = ()=>generateCustom(panel);
+    const basketExportBtn = panel.querySelector("#sp-basket-export");
+    if(basketExportBtn) basketExportBtn.onclick = ()=>exportBasketReview(panel);
+    panel.querySelectorAll("[data-basket-scope]").forEach(btn=>{
+      btn.onclick = ()=>{
+        BASKET_SCOPE = btn.dataset.basketScope === "all" ? "all" : "course";
+        panel.querySelectorAll("[data-basket-scope]").forEach(other=>
+          other.classList.toggle("active", other === btn));
+        renderCustomBasket(panel);
+      };
+    });
+    panel.querySelectorAll("[data-basket-ans]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const next = String(btn.dataset.basketAns || "appendix");
+        BASKET_ANS_MODE = ["inline", "appendix", "none"].includes(next) ? next : "appendix";
+        panel.querySelectorAll("[data-basket-ans]").forEach(other=>
+          other.classList.toggle("active", other === btn));
+      };
+    });
     panel.querySelector("#sp-ingest-submit").onclick = ()=>ingest(panel);
     panel.querySelectorAll("[data-builder-mode]").forEach(btn=>{
       btn.onclick = ()=>{
@@ -176,17 +240,33 @@
       const val = clampBlank(panel.querySelector("#sp-custom-blank-batch").value);
       const course = selectedCourse(panel);
       const api = window.FolioForgeExamBasket;
-      if(api && course){
-        api.setAllBlankLines(course.slug, val);
+      const targetCourse = BASKET_SCOPE === "all" ? "" : (course ? course.slug : "");
+      if(api && (BASKET_SCOPE === "all" || course)){
+        api.setAllBlankLines(targetCourse, val);
       }
       renderCustomBasket(panel);
     };
+    const sortBtn = panel.querySelector("#sp-custom-sort");
+    if(sortBtn){
+      sortBtn.onclick = ()=>{
+        const course = selectedCourse(panel);
+        const api = window.FolioForgeExamBasket;
+        const targetCourse = BASKET_SCOPE === "all" ? "" : (course ? course.slug : "");
+        if(api && typeof api.sortBySource === "function"){
+          api.sortBySource(targetCourse);
+          renderCustomBasket(panel);
+          F.toast("已按章节与来源讲次整理排序");
+        }
+      };
+    }
     const clearBtn = panel.querySelector("#sp-custom-clear");
     if(clearBtn){
       clearBtn.onclick = ()=>{
         const course = selectedCourse(panel);
         const api = window.FolioForgeExamBasket;
-        if(api && course) api.clear(course.slug);
+        if(api){
+          api.clear(BASKET_SCOPE === "all" ? "" : (course ? course.slug : ""));
+        }
         renderCustomBuilder(panel);
       };
     }
@@ -266,58 +346,110 @@
     });
   }
 
+  function courseDisplayName(slug){
+    const hit = (EXAM.courses || []).find(c=>c.slug === slug);
+    return (hit && hit.name) || slug || "未指定课程";
+  }
+
+  function renderBasketRow(item, idx, scopeByKey, showCourse){
+    const itemId = basketItemId(item);
+    const srcType = basketSourceType(item);
+    const scope = String(item.exam_scope || scopeByKey[`${item.course || ""}::${srcType}|${itemId}`] ||
+      scopeByKey[`${srcType}|${itemId}`] || "").toLowerCase();
+    const isExcluded = scope === "excluded";
+    const metaBits = [
+      showCourse && item.course ? courseDisplayName(item.course) : "",
+      srcType === "brick" ? "知识砖" : "题库",
+      itemId,
+      item.source_stem || "",
+    ].filter(Boolean);
+    return `<div class="sp-basket-row" data-basket-idx="${idx}">
+      <span class="nt-picked-order">${idx + 1}</span>
+      <div class="grow">
+        <div><b>${mdInline(item.title)}</b>
+          ${isExcluded ? `<span class="sp-scope-warn">excluded 范围提醒</span>` : ""}</div>
+        <div class="meta">${esc(metaBits.join(" · "))}</div>
+      </div>
+      <label class="meta" style="display:inline-flex;align-items:center;gap:4px">留白
+        <input type="number" min="0" max="8" value="${clampBlank(item.blank_lines)}"
+          data-basket-blank="${idx}" style="width:52px"></label>
+      <button type="button" class="btn ghost small" data-basket-move="${idx}|-1"
+        ${idx === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" class="btn ghost small" data-basket-move="${idx}|1">↓</button>
+      <button type="button" class="btn ghost small" data-basket-drop="${idx}">移除</button>
+    </div>`;
+  }
+
   function renderCustomBasket(panel){
     const box = panel.querySelector("#sp-custom-basket");
     const countEl = panel.querySelector("#sp-basket-count");
+    const allCountEl = panel.querySelector("#sp-basket-all-count");
     const totalMetaEl = panel.querySelector("#sp-basket-total-meta");
     const runBtn = panel.querySelector("#sp-custom-generate");
+    const exportBtn = panel.querySelector("#sp-basket-export");
+    const sortBtn = panel.querySelector("#sp-custom-sort");
+    const clearBtn = panel.querySelector("#sp-custom-clear");
     const course = selectedCourse(panel);
     const cSlug = course ? course.slug : "";
-    const basket = basketItems(cSlug);
-    const allCount = window.FolioForgeExamBasket ? window.FolioForgeExamBasket.count("") : basket.length;
-    const pool = customPool(course);
+    const courseBasket = basketItems(cSlug);
+    const allBasket = basketItems("");
+    const activeBasket = BASKET_SCOPE === "all" ? allBasket : courseBasket;
     const scopeByKey = {};
-    pool.forEach(row=>{ scopeByKey[`${row.source_type}|${row.id}`] = String(row.exam_scope || "").toLowerCase(); });
-    if(countEl) countEl.textContent = String(basket.length);
+    (EXAM.courses || []).forEach(c=>{
+      customPool(c).forEach(row=>{
+        scopeByKey[`${c.slug}::${row.source_type}|${row.id}`] = String(row.exam_scope || "").toLowerCase();
+        if(c.slug === cSlug){
+          scopeByKey[`${row.source_type}|${row.id}`] = String(row.exam_scope || "").toLowerCase();
+        }
+      });
+    });
+    if(countEl) countEl.textContent = String(courseBasket.length);
+    if(allCountEl) allCountEl.textContent = String(allBasket.length);
     if(totalMetaEl){
-      totalMetaEl.textContent = allCount > basket.length ? ` · 跨课程共 ${allCount} 题` : "";
+      totalMetaEl.textContent = allBasket.length > courseBasket.length
+        ? ` · 跨课共 ${allBasket.length} 题` : "";
     }
-    if(runBtn) runBtn.disabled = basket.length === 0;
+    if(clearBtn) clearBtn.textContent = BASKET_SCOPE === "all" ? "清空全部" : "清空本课";
+    if(sortBtn) sortBtn.disabled = activeBasket.length < 2;
+    if(runBtn) runBtn.disabled = activeBasket.length === 0;
+    if(exportBtn) exportBtn.disabled = activeBasket.length === 0;
     if(!box) return;
-    if(!basket.length){
-      box.innerHTML = `<div class="empty">从左侧勾选题目，或在「笔记 / 速读 / 刷题」视图点「+ 加入组卷篮」。</div>`;
+    if(!activeBasket.length){
+      box.innerHTML = `<div class="empty">从左侧勾选题目，或在「笔记 / 速读 / 刷题 / 看板」视图点「+ 加入组卷篮」。</div>`;
       return;
     }
-    box.innerHTML = basket.map((item, idx)=>{
-      const itemId = basketItemId(item);
-      const srcType = basketSourceType(item);
-      const scope = String(item.exam_scope || scopeByKey[`${srcType}|${itemId}`] || "").toLowerCase();
-      const isExcluded = scope === "excluded";
-      return `<div class="sp-basket-row" data-basket-idx="${idx}">
-        <span class="nt-picked-order">${idx + 1}</span>
-        <div class="grow">
-          <div><b>${mdInline(item.title)}</b>
-            ${isExcluded ? `<span class="sp-scope-warn">excluded 范围提醒</span>` : ""}</div>
-          <div class="meta">${esc(srcType === "brick" ? "知识砖" : "题库")} · ${esc(itemId)}${item.source_stem ? " · " + esc(item.source_stem) : ""}</div>
-        </div>
-        <label class="meta" style="display:inline-flex;align-items:center;gap:4px">留白
-          <input type="number" min="0" max="8" value="${clampBlank(item.blank_lines)}"
-            data-basket-blank="${idx}" style="width:52px"></label>
-        <button type="button" class="btn ghost small" data-basket-move="${idx}|-1"
-          ${idx === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="btn ghost small" data-basket-move="${idx}|1"
-          ${idx === basket.length - 1 ? "disabled" : ""}>↓</button>
-        <button type="button" class="btn ghost small" data-basket-drop="${idx}">移除</button>
-      </div>`;
-    }).join("");
+    if(BASKET_SCOPE === "all"){
+      const groups = [];
+      const byCourse = {};
+      activeBasket.forEach((item, idx)=>{
+        const key = item.course || "__none__";
+        if(!byCourse[key]){
+          byCourse[key] = {course: item.course || "", rows: []};
+          groups.push(byCourse[key]);
+        }
+        byCourse[key].rows.push({item, idx});
+      });
+      box.innerHTML = groups.map(group=>{
+        const header = `<div class="meta" style="font-weight:600;padding:4px 2px;margin-top:4px;border-bottom:1px dashed var(--line)">
+          ${esc(courseDisplayName(group.course))}（${group.rows.length} 题）</div>`;
+        return header + group.rows.map(r=>renderBasketRow(r.item, r.idx, scopeByKey, false)).join("");
+      }).join("");
+    }else{
+      box.innerHTML = activeBasket.map((item, idx)=>renderBasketRow(item, idx, scopeByKey, false)).join("");
+    }
+    activeBasket.forEach((_item, idx)=>{
+      const down = box.querySelector(`[data-basket-move="${idx}|1"]`);
+      if(down && idx === activeBasket.length - 1) down.disabled = true;
+    });
     RT.renderMath(box);
+    const scopeArg = item => (BASKET_SCOPE === "all" ? "" : (cSlug || item.course || ""));
     box.querySelectorAll("[data-basket-blank]").forEach(input=>{
       input.onchange = ()=>{
         const idx = Number(input.dataset.basketBlank);
-        const row = basket[idx];
+        const row = activeBasket[idx];
         const api = window.FolioForgeExamBasket;
         if(row && api){
-          const next = api.setBlankLines(cSlug, basketItemId(row), input.value, row.kind);
+          const next = api.setBlankLines(row.course || cSlug, basketItemId(row), input.value, row.kind);
           if(next != null) input.value = String(next);
         }
       };
@@ -325,10 +457,10 @@
     box.querySelectorAll("[data-basket-move]").forEach(btn=>{
       btn.onclick = ()=>{
         const parts = btn.dataset.basketMove.split("|").map(Number);
-        const row = basket[parts[0]];
+        const row = activeBasket[parts[0]];
         const api = window.FolioForgeExamBasket;
         if(row && api){
-          api.move(cSlug, basketItemId(row), parts[1], row.kind);
+          api.move(scopeArg(row), basketItemId(row), parts[1], row.kind);
           renderCustomBasket(panel);
         }
       };
@@ -336,10 +468,10 @@
     box.querySelectorAll("[data-basket-drop]").forEach(btn=>{
       btn.onclick = ()=>{
         const idx = Number(btn.dataset.basketDrop);
-        const row = basket[idx];
+        const row = activeBasket[idx];
         const api = window.FolioForgeExamBasket;
         if(row && api){
-          api.remove(cSlug, basketItemId(row), row.kind);
+          api.remove(row.course || cSlug, basketItemId(row), row.kind);
           renderCustomBuilder(panel);
         }
       };
@@ -358,7 +490,11 @@
       return;
     }
     statsBox.innerHTML = EXAM.courses.map(course=>`
-      <div class="space-block"><h3>${esc(course.name)}</h3>
+      <div class="space-block"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <h3 style="margin:0">${esc(course.name)}</h3>
+          ${(course.wrong_items || []).length ? `<button type="button" class="btn ghost small"
+            data-course-wrong-basket="${esc(course.slug)}">错题本入篮（${course.wrong_items.length}）</button>` : ""}
+        </div>
         <div class="meta">题库 ${course.questions} 题 · 错题 ${course.wrong_questions} 条 ·
           砖块 ${course.bricks} 块 · 红 ${(course.mastery_counts || {}).red || 0} /
           黄 ${(course.mastery_counts || {}).yellow || 0}</div>
@@ -377,6 +513,20 @@
           </div></details>` : ""}
       </div>`).join("");
     RT.renderMath(statsBox);
+    statsBox.querySelectorAll("[data-course-wrong-basket]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const cSlug = btn.dataset.courseWrongBasket;
+        const course = (EXAM.courses || []).find(c=>c.slug === cSlug);
+        const items = ((course && course.wrong_items) || []).map(w=>({
+          item_id: w.question_id,
+          kind: String(w.question_id || "").startsWith("brick:") ? "brick" : "question",
+          course: cSlug,
+          title: w.title || w.question_id,
+          chapter: w.chapter || "",
+        }));
+        void batchAddBasket(items, cSlug);
+      };
+    });
     if(BUILDER_MODE === "custom") renderCustomBuilder(panel);
   }
 
@@ -411,9 +561,16 @@
   }
   function existsCourse(flag){ return Boolean(flag); }
 
-  function questionCard(question, index){
+  function questionCard(question, index, paperCourse){
     const qid = String(question.question_id || "");
     const safeId = qid.replace(/[^A-Za-z0-9_-]/g, "_");
+    const firstBrick = Array.isArray(question.brick_ids) && question.brick_ids[0]
+      ? String(question.brick_ids[0]) : (question.brick_id ? String(question.brick_id) : "");
+    const stemFromBrick = firstBrick.includes("#") ? firstBrick.split("#")[0] : "";
+    const stemFromId = qid.startsWith("brick:") && qid.includes("#")
+      ? qid.slice("brick:".length).split("#")[0] : "";
+    const jumpStem = String(question.lecture_stem || stemFromBrick || stemFromId || "").trim();
+    const jumpCourse = String(question.source_course || paperCourse || "").trim();
     return `<div class="item exam-question" data-qid="${esc(qid)}">
       <div class="title">${index + 1}. ${mdInline(question.title)}（${question.points} 分）
         ${question.range_warning ? `<span class="sp-scope-warn">excluded 范围提醒</span>` : ""}</div>
@@ -424,6 +581,8 @@
         ${[1, 2, 3].map(level=>`<button class="btn small" data-hint="${esc(qid)}"
           data-level="${level}">提示 ${level}</button>`).join("")}
         ${question.answer_md ? `<button class="btn ghost small" data-answer="${esc(qid)}">显示解析</button>` : ""}
+        ${jumpStem ? `<button type="button" class="btn ghost small" data-exam-jump-notes="${esc(jumpStem)}"
+          data-exam-jump-brick="${esc(firstBrick)}" data-exam-jump-course="${esc(jumpCourse)}">回到对应知识点/讲义</button>` : ""}
         <button class="btn small" data-grade="${esc(qid)}"
           data-result="wrong" style="color:var(--red)">答错</button>
         <button class="btn small" data-grade="${esc(qid)}"
@@ -465,15 +624,41 @@
     </div>`;
   }
 
+  function wrongCountForPaper(paper){
+    const qs = (paper && paper.questions) || [];
+    return qs.filter(q=>PAPER_GRADED[q.question_id] !== "correct").length;
+  }
+
   function paintGeneratedPaper(panel, result){
     const paper = result && result.paper;
     if(!paper){ F.toast("组卷结果为空"); return; }
     ANSWERS_OPEN = {};
+    PAPER_GRADED = {};
     const paperBox = panel.querySelector("#sp-paper");
-    paperBox.innerHTML = `<h3>${esc(paper.paper_title || paper.exam_id)} · 限时 ${paper.duration_min} 分钟</h3>
+    paperBox.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <h3 style="margin:0">${esc(paper.paper_title || paper.exam_id)} · 限时 ${paper.duration_min} 分钟</h3>
+        <button type="button" class="btn small" id="sp-paper-wrong-basket" style="margin-left:auto">
+          错题全部入篮（<span id="sp-paper-wrong-cnt">${wrongCountForPaper(paper)}</span>）</button>
+      </div>
       ${artifactsBarHtml(result, paper)}
-      ${paper.questions.map((question, index)=>questionCard(question, index)).join("")}`;
+      ${paper.questions.map((question, index)=>questionCard(question, index, paper.course_slug)).join("")}`;
     RT.renderMath(paperBox);
+    const wrongBatchBtn = paperBox.querySelector("#sp-paper-wrong-basket");
+    if(wrongBatchBtn){
+      wrongBatchBtn.onclick = ()=>{
+        const picked = (paper.questions || []).filter(q=>PAPER_GRADED[q.question_id] !== "correct");
+        const payloads = picked.map(q=>({
+          item_id: q.brick_id || q.question_id,
+          kind: q.source_type === "brick" ? "brick" : "question",
+          course: q.source_course || paper.course_slug || "",
+          title: q.title || q.question_id,
+          source_stem: q.source_label || q.chapter || "",
+          blank_lines: clampBlank(q.blank_lines),
+          exam_scope: q.exam_scope || "core",
+        }));
+        void batchAddBasket(payloads, paper.course_slug || "");
+      };
+    }
     paperBox.querySelectorAll("button[data-hint]").forEach(btn=>{
       btn.onclick = async ()=>{
         try{
@@ -485,6 +670,22 @@
             RT.mdToHtml(data.hint || "（空）");
           RT.renderMath(target);
         }catch(err){ F.toast(err.message); }
+      };
+    });
+    paperBox.querySelectorAll("button[data-exam-jump-notes]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const stem = btn.dataset.examJumpNotes || "";
+        const brickId = btn.dataset.examJumpBrick || "";
+        const cSlug = btn.dataset.examJumpCourse || paper.course_slug || "";
+        if(!stem || !cSlug) return;
+        if(F.openNotesLecture){
+          F.openNotesLecture(cSlug, stem, {
+            highlightBrick: brickId,
+            returnTab: "exam",
+            returnLabel: "← 返回模拟考",
+          });
+        }
+        F.switchTab("notes");
       };
     });
     paperBox.querySelectorAll("button[data-answer]").forEach(btn=>{
@@ -500,9 +701,20 @@
     });
     paperBox.querySelectorAll("button[data-grade]").forEach(btn=>{
       btn.onclick = async ()=>{
+        const qid = btn.dataset.grade;
+        const verdict = btn.dataset.result;
+        PAPER_GRADED[qid] = verdict;
+        const card = btn.closest(".exam-question");
+        if(card){
+          card.querySelectorAll("button[data-grade]").forEach(other=>{
+            other.classList.toggle("active", other === btn);
+          });
+        }
+        const cntEl = paperBox.querySelector("#sp-paper-wrong-cnt");
+        if(cntEl) cntEl.textContent = String(wrongCountForPaper(paper));
         try{
           await F.action("exam.grade", {course: paper.course_slug,
-            question_id: btn.dataset.grade, result: btn.dataset.result});
+            question_id: qid, result: verdict});
           F.toast("已记录答题结果");
           await load(panel);
         }catch(err){ F.toast(err.message); }
@@ -525,12 +737,53 @@
     }catch(err){ F.toast(err.message); }
   }
 
+  async function exportBasketReview(panel){
+    const course = selectedCourse(panel);
+    const cSlug = course ? course.slug : "";
+    const api = window.FolioForgeExamBasket;
+    const basket = api ? api.list(BASKET_SCOPE === "all" ? "" : cSlug) : [];
+    if(!basket.length){ F.toast("请先向组卷篮加入至少 1 道题目或知识砖"); return; }
+    const btn = panel.querySelector("#sp-basket-export");
+    if(btn) btn.disabled = true;
+    try{
+      const selected_items = basket.map(item=>({
+        id: basketItemId(item),
+        source_type: basketSourceType(item),
+        course: item.course || cSlug,
+        blank_lines: clampBlank(item.blank_lines),
+      }));
+      const primaryCourse = cSlug || (basket[0] && basket[0].course) || "";
+      const result = await F.api("/api/exam/basket_export", {
+        method: "POST",
+        body: JSON.stringify({
+          course: primaryCourse,
+          mode: panel.querySelector("#sp-exam-mode").value || "written",
+          duration: Number((panel.querySelector("#sp-custom-duration") || {}).value) || 90,
+          paper_title: String((panel.querySelector("#sp-custom-title") || {}).value || "").trim(),
+          answer_placement: BASKET_ANS_MODE,
+          selected_items,
+        }),
+      });
+      paintGeneratedPaper(panel, result);
+      const clearAfter = panel.querySelector("#sp-custom-clear-after");
+      if(clearAfter && clearAfter.checked && api){
+        api.clear(BASKET_SCOPE === "all" ? "" : cSlug);
+        renderCustomBuilder(panel);
+      }
+      F.toast("已直出离线 KaTeX 复习卷");
+    }catch(err){
+      F.toast(err.message);
+    }finally{
+      if(btn) btn.disabled = basketItems(BASKET_SCOPE === "all" ? "" : cSlug).length === 0;
+    }
+  }
+
   async function generateCustom(panel){
     const course = panel.querySelector("#sp-exam-course").value;
     if(!course){ F.toast("请先新建空间或加载演示数据"); return; }
     const api = window.FolioForgeExamBasket;
     const basket = api ? api.list(course) : [];
-    if(!basket.length){ F.toast("请先加入至少 1 道题目或知识砖"); return; }
+    if(!basket.length){ F.toast("本课组卷篮为空；若需跨课直出，请点「直出离线复习卷」"); return; }
     const btn = panel.querySelector("#sp-custom-generate");
     if(btn) btn.disabled = true;
     try{

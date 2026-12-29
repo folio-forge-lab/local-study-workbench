@@ -149,11 +149,13 @@ post_compendium_upload = routes.post_compendium_upload
 post_compendium_bind = routes.post_compendium_bind
 post_compendium_build = routes.post_compendium_build
 post_compendium_delete = routes.post_compendium_delete
+post_exam_basket_export = routes.post_exam_basket_export
 
 action_bricks_build = routes.action_bricks_build
 action_bricks_review = routes.action_bricks_review
 action_compendium_build = routes.action_compendium_build
 action_exam_paper = routes.action_exam_paper
+action_exam_basket_export = routes.action_exam_basket_export
 action_exam_hint = routes.action_exam_hint
 action_exam_grade = routes.action_exam_grade
 action_review_mode = routes.action_review_mode

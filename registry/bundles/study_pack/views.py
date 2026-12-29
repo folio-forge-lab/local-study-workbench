@@ -486,6 +486,19 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
         except BricksError:
             custom_bricks = []
         recent = []
+        wrong_items: list[dict[str, str]] = []
+        wb = _read_json(course_dir / "bank" / "wrong_book.json", {})
+        for row in (wb.get("items") or []):
+            if not isinstance(row, dict):
+                continue
+            qid = str(row.get("question_id") or "").strip()
+            if not qid or str(row.get("status") or "").lower() in ("mastered", "cleared", "resolved"):
+                continue
+            wrong_items.append({
+                "question_id": qid,
+                "title": str(row.get("title") or qid),
+                "chapter": str(row.get("chapter") or ""),
+            })
         exams_dir = course_dir / "bank" / "exams"
         if exams_dir.is_dir():
             for path in sorted(exams_dir.glob("*.json"),
@@ -511,6 +524,7 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
             "questions_list": questions,
             "custom_questions": all_custom_questions,
             "custom_bricks": custom_bricks,
+            "wrong_items": wrong_items[:100],
             "recent_exams": recent,
         })
     return {"ok": True, "courses": courses}
