@@ -174,14 +174,18 @@ class ChannelBridgeWebTests(unittest.TestCase):
         for marker in ('addEventListener("push"', "showNotification",
                        'addEventListener("notificationclick"', "deep_link",
                        "client.navigate", "clients.openWindow",
-                       "folioforge-shell-v18"):
+                       "folioforge-shell-v19"):
             self.assertIn(marker, sw)
         _status, _headers, body = self._get("/")
         html = body.decode("utf-8")
+        self.assertIn("/assets/app/main.js", html)
+        _st_c, _hdr_c, core_body = self._get("/assets/app/core.js")
+        self.assertEqual(_st_c, 200)
+        core_js = core_body.decode("utf-8")
         for marker in ("settings-bind-code", "settings-push-enable",
                        "/api/bridge/bind-code", "/api/bridge/web-push/key",
                        "/api/bridge/web-push/subscribe"):
-            self.assertIn(marker, html)
+            self.assertIn(marker, html + "\n" + core_js)
 
 
 if __name__ == "__main__":
