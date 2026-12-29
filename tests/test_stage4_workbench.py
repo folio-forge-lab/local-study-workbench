@@ -211,8 +211,8 @@ class WorkbenchStage4ApiTests(unittest.TestCase):
     def test_page_wiring_collapse_filter_and_foreground_refresh(self) -> None:
         parts = []
         for path in ("/", "/assets/styles/layout.css", "/assets/styles/mobile.css",
-                     "/assets/app/core.js", "/assets/app/today.js",
-                     "/assets/app/main.js"):
+                     "/assets/app/core.js", "/assets/app/home_snapshot.js",
+                     "/assets/app/today.js", "/assets/app/main.js"):
             request = urllib.request.Request(self.base + path)
             with urllib.request.urlopen(request, timeout=30) as response:
                 self.assertEqual(response.status, 200)

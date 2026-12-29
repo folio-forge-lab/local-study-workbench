@@ -271,7 +271,7 @@ const code = [
   slice('const HOME_SNAPSHOT_KEY = ', 'function renderHealthStrip(data){'),
   slice('const DAEMON_HEARTBEAT_LABEL_SUFFIXES = [', 'let WEAKNESS_SUMMARY = null;'),
   slice('function renderHealthBrief(){', 'function renderWidgets(overview){'),
-  slice('async function loadHealth(){', '$("#service-status").onclick'),
+  slice('async function loadHealth(){', 'function bindHealthMonitorDom('),
   slice('async function loadToday(){', '/* ---------- 空间与资料 ---------- */'),
   slice('async function loadAffairs(){', '$("#watch-run").onclick'),
   slice('async function api(path, options){', 'async function action(name,args){'),

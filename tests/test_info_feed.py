@@ -1442,6 +1442,104 @@ process.stdout.write(JSON.stringify({datedHtml, rangeHtml, plainHtml}));
         self.assertNotIn("data-feed-calendar", res["plainHtml"])
         self.assertNotIn("在日历中查看", res["plainHtml"])
 
+    def test_info_feed_summary_polling_gated_by_enabled_plugin(self) -> None:
+        core_path = Path(__file__).resolve().parents[1] / "src" / "web" / "assets" / "app" / "core.js"
+        main_path = Path(__file__).resolve().parents[1] / "src" / "web" / "assets" / "app" / "main.js"
+        harness = r"""
+const fs = require('fs');
+const coreSrc = fs.readFileSync(process.argv[1], 'utf8');
+const mainSrc = fs.readFileSync(process.argv[2], 'utf8');
+const grab = (src, startTok, endTok) => {
+  const s = src.indexOf(startTok);
+  if (s < 0) throw new Error('missing ' + startTok);
+  const e = src.indexOf(endTok, s);
+  if (e < 0) throw new Error('missing ' + endTok);
+  return src.slice(s, e);
+};
+let state = {
+  PLUGIN_META: {plugins: [], nav_tabs: []},
+  PLUGIN_META_LOADED: false,
+  PLUGIN_META_PROMISE: null,
+  LOCAL_CLIENT: true,
+  TABLET_LAYOUT: false,
+  loaders: {
+    applyDeviceBridgeState: () => {},
+    loadTabletWorkspace: () => {},
+  },
+};
+let apiCalls = [];
+let pluginsResp = {plugins: [], nav_tabs: []};
+const api = async (path) => {
+  apiCalls.push(path);
+  if (path.startsWith('/api/plugins')) return pluginsResp;
+  if (path === '/api/info_feed?summary=1') return {ok: true, unread: 3};
+  throw new Error('unexpected api ' + path);
+};
+const rebuildNav = () => {};
+const renderAffairsShortcuts = () => {};
+const scheduleNavOverflow = () => {};
+const applied = [];
+const applyInfoFeedSummary = (data, reason) => applied.push({unread: data.unread, reason});
+const writeHomeSnapshot = () => {};
+eval(grab(coreSrc, 'function pluginEnabled(', 'function deviceBridgeEnabled('));
+eval(grab(coreSrc, 'let _pluginMetaResolve = null;', 'function loadScript('));
+eval(grab(mainSrc, 'async function refreshInfoFeedUnread(', 'function runForegroundInstantSync('));
+
+(async () => {
+  // 1) Cold-start race before refreshPlugins finishes: must wait and skip when info_feed absent
+  ensurePluginMetaPromise();
+  const coldTask = refreshInfoFeedUnread('cold_start');
+  await new Promise(r => setTimeout(r, 15));
+  const callsBeforeResolve = apiCalls.slice();
+  pluginsResp = {plugins: [{id: 'study_pack', enabled: true}], nav_tabs: []};
+  await refreshPlugins(false, false);
+  const coldDisabledRes = await coldTask;
+  const callsAfterDisabled = apiCalls.slice();
+
+  // 2) Enabled info_feed during cold start resolves and triggers /api/info_feed?summary=1
+  apiCalls = [];
+  state.PLUGIN_META = {plugins: [], nav_tabs: []};
+  state.PLUGIN_META_LOADED = false;
+  state.PLUGIN_META_PROMISE = null;
+  ensurePluginMetaPromise();
+  const coldTask2 = refreshInfoFeedUnread('cold_start');
+  pluginsResp = {plugins: [{id: 'info_feed', enabled: true}], nav_tabs: []};
+  await refreshPlugins(false, false);
+  const coldEnabledRes = await coldTask2;
+  const callsAfterEnabled = apiCalls.slice();
+
+  // 3) Toggle off later suppresses foreground polling immediately
+  apiCalls = [];
+  state.PLUGIN_META = {plugins: [{id: 'info_feed', enabled: false}], nav_tabs: []};
+  const fgDisabledRes = await refreshInfoFeedUnread('foreground');
+
+  process.stdout.write(JSON.stringify({
+    callsBeforeResolve,
+    coldDisabledRes,
+    callsAfterDisabled,
+    coldEnabledRes,
+    callsAfterEnabled,
+    fgDisabledRes,
+    callsWhenDisabledAfterLoad: apiCalls.slice(),
+    applied,
+  }));
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+        cp = subprocess.run([NODE, "-e", harness, str(core_path), str(main_path)],
+                            capture_output=True, text=True,
+                            encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertEqual(res["callsBeforeResolve"], [])
+        self.assertIsNone(res["coldDisabledRes"])
+        self.assertEqual(res["callsAfterDisabled"], ["/api/plugins?probe=0"])
+        self.assertEqual(res["coldEnabledRes"], {"ok": True, "unread": 3})
+        self.assertEqual(res["callsAfterEnabled"],
+                         ["/api/plugins?probe=0", "/api/info_feed?summary=1"])
+        self.assertIsNone(res["fgDisabledRes"])
+        self.assertEqual(res["callsWhenDisabledAfterLoad"], [])
+        self.assertEqual(res["applied"], [{"unread": 3, "reason": "cold_start"}])
+
 
 if __name__ == "__main__":
     unittest.main()

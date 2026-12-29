@@ -5,7 +5,7 @@ import {
   api, action, toast, applyBootstrapToken, semesterized,
   openDrawer, closeDrawer, openPdf, openMaterial, openArtifact, openLecture, openStudio,
   bindEmptyActions, openPluginCenter, openPluginSettings, registerSettings, setTabBadge, hasTab,
-  notifyDdlChanged, openPairingModal, copyPlainText, switchTab, refreshPlugins, loadSemesters,
+  notifyDdlChanged, openPairingModal, copyPlainText, switchTab, refreshPlugins, ensurePluginMetaPromise, loadSemesters,
   pluginEnabled, deviceBridgeEnabled, bridgeFetch,
   readAffairsView, applyInfoFeedSummary, hydrateHomeFromCache, writeHomeSnapshot,
   loadDaemonHeartbeats, loadWeaknessSummary, refreshTodayCore, refreshHomeFastData, loadHealth,
@@ -17,6 +17,10 @@ import {
   sanitizeMathText, normalizeDisplayBlocks, promoteDisplayStyle, mathBoxedPreprocess,
   parseClockSeconds, decorateTimestamps,
 } from "./rich_text.js";
+import { bindModalDom } from "./modal.js";
+import { bindHealthMonitorDom } from "./home_snapshot.js";
+import { bindSearchDom } from "./search_ui.js";
+import { bindSemestersNavDom } from "./semesters_nav.js";
 import { loadToday } from "./today.js";
 import { refreshImportSpaceSelect, bindImportHub } from "./spaces.js";
 import {
@@ -653,8 +657,10 @@ function applyDeviceBridgeState(){
 const FOREGROUND_SYNC_DEBOUNCE_MS = 4000;
 let FOREGROUND_SYNC = null;
 async function refreshInfoFeedUnread(reason){
-  const knownPlugins = (state.PLUGIN_META.plugins || []);
-  if(knownPlugins.length && !pluginEnabled("info_feed")) return null;
+  if(!state.PLUGIN_META_LOADED && state.PLUGIN_META_PROMISE){
+    await state.PLUGIN_META_PROMISE;
+  }
+  if(!pluginEnabled("info_feed")) return null;
   const data = await api("/api/info_feed?summary=1");
   applyInfoFeedSummary(data, reason);
   writeHomeSnapshot({info_feed: data});
@@ -777,8 +783,13 @@ state.loaders.showSwUpdateBanner = showSwUpdateBanner;
 /* 同步首帧水合：脚本解析到此立即用本地快照渲染，不等待网络请求、插件注册或 BridgeRouter 探测。 */
 hydrateHomeFromCache();
 document.addEventListener("DOMContentLoaded", async ()=>{
+  bindModalDom();
+  bindSemestersNavDom();
+  bindHealthMonitorDom();
+  bindSearchDom();
   state.AFFAIRS_VIEW = readAffairsView();
   hydrateHomeFromCache();
+  ensurePluginMetaPromise();
   const coldFast = refreshHomeFastData("cold_start");
   try{
     const calMode = new URLSearchParams(location.search || "").get("cal");

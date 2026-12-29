@@ -125,7 +125,8 @@ class WebTests(unittest.TestCase):
         self.assertIn("text/css", css_headers.get("Content-Type", ""))
         self.assertIn("--bg:", css_body.decode("utf-8"))
         app_bundle = []
-        for mod in ("rich_text.js", "core.js", "today.js",
+        for mod in ("rich_text.js", "core.js", "modal.js", "semesters_nav.js",
+                    "home_snapshot.js", "search_ui.js", "today.js",
                     "spaces.js", "affairs.js", "chat.js", "main.js"):
             m_status, m_body, m_headers = self._get(f"/assets/app/{mod}")
             self.assertEqual(m_status, 200)
@@ -749,7 +750,8 @@ class Wave3aFrontendAndPrefsTests(unittest.TestCase):
         watched = {p.name for p in assets_version._iter_watched_files(None)}
         for expected in (
             "base.css", "layout.css", "reader.css", "mobile.css",
-            "rich_text.js", "core.js", "today.js", "spaces.js",
+            "rich_text.js", "core.js", "modal.js", "semesters_nav.js",
+            "home_snapshot.js", "search_ui.js", "today.js", "spaces.js",
             "affairs.js", "chat.js", "main.js",
         ):
             self.assertIn(expected, watched, expected)

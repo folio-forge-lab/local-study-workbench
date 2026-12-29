@@ -56,8 +56,13 @@ class ResponsiveNavMarkupTests(unittest.TestCase):
             "已撤销，恢复为待办", 'initial === "ddl"', "max-width:118px",
         ):
             self.assertIn(token, PAGE, token)
-        backend = (ROOT / "src" / "web" / "data.py").read_text(
-            encoding="utf-8")
+        backend = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [
+                ROOT / "src" / "web" / "data.py",
+                *sorted((ROOT / "src" / "web" / "views").glob("*.py")),
+            ]
+        )
         for token in ('"ddl.reopen"', '"ddl.uncomplete"', "reopen_ddl",
                       "remove_next_id"):
             self.assertIn(token, backend, token)

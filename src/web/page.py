@@ -23,6 +23,10 @@ STYLE_FILES = (
 APP_MODULE_FILES = (
     "rich_text.js",
     "core.js",
+    "modal.js",
+    "semesters_nav.js",
+    "home_snapshot.js",
+    "search_ui.js",
     "today.js",
     "spaces.js",
     "affairs.js",
