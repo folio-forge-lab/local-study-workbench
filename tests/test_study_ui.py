@@ -45,6 +45,8 @@ function grab(sig){
   if(end < 0) throw new Error('unterminated ' + sig);
   return src.slice(start, end + 2);
 }
+eval(grab('function isLikelyMathExpr('));
+eval(grab('function findClosingDollar('));
 eval(grab('function mdInline(text){'));
 eval(grab('function mdToHtml(src){'));
 const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));

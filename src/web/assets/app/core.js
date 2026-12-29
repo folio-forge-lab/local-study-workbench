@@ -1979,6 +1979,11 @@ function rebuildNav(){
   const orderedPlugins = (state.PLUGIN_META.nav_tabs || []).slice().sort((a, b)=>
     navOrderOf(a && a.id) - navOrderOf(b && b.id));
   orderedPlugins.forEach(tab=>{
+    if(tab && tab.id === "exam" && !tab.badge){
+      const pb = state.UI_PREFS && Array.isArray(state.UI_PREFS.exam_basket)
+        ? state.UI_PREFS.exam_basket : [];
+      if(pb.length) tab.badge = pb.length;
+    }
     const btn = document.createElement("button");
     btn.className = "tab";
     btn.dataset.tab = tab.id;
@@ -2615,7 +2620,13 @@ function mirrorUiPrefsToLocal(prefs){
         localStorage.setItem("folioforge_chat_trace_level_v1", mapped);
       }
     }
+    if(Array.isArray(prefs.exam_basket)){
+      localStorage.setItem("folioforge_exam_basket_v1", JSON.stringify(prefs.exam_basket));
+    }
   }catch(e){ /* 隐私模式下静默降级 */ }
+  if(Array.isArray(prefs.exam_basket) && hasTab("exam")){
+    setTabBadge("exam", prefs.exam_basket.length > 0 ? prefs.exam_basket.length : "");
+  }
 }
 async function loadUiPrefs(){
   try{
@@ -2624,6 +2635,13 @@ async function loadUiPrefs(){
       state.UI_PREFS = Object.assign({}, state.UI_PREFS, data.prefs);
       state.UI_PREFS_LOADED = true;
       mirrorUiPrefsToLocal(state.UI_PREFS);
+      if(typeof document !== "undefined" && typeof CustomEvent === "function"){
+        try{
+          document.dispatchEvent(new CustomEvent("folioforge:ui-prefs-loaded", {
+            detail: state.UI_PREFS,
+          }));
+        }catch(e){}
+      }
       return state.UI_PREFS;
     }
   }catch(e){ /* 离线或 401 时回退 localStorage */ }

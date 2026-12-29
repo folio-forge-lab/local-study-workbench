@@ -13,6 +13,232 @@ function isLikelyMathExpr(inner, after){
   return true;
 }
 
+function findClosingDollar(str, start){
+  let pos = start;
+  while(pos < str.length){
+    const idx = str.indexOf("$", pos);
+    if(idx < 0) return -1;
+    let slashes = 0;
+    for(let k = idx - 1; k >= 0 && str[k] === "\\"; k -= 1) slashes += 1;
+    if(slashes % 2 === 0) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+function protectCodeSpans(src){
+  const slots = [];
+  const stash = raw => {
+    const token = `\u0001RTCODE${slots.length}\u0001`;
+    slots.push(raw);
+    return token;
+  };
+  let work = String(src == null ? "" : src).replace(/\r\n?/g, "\n");
+  work = work.replace(/```[\s\S]*?```/g, m=>stash(m));
+  work = work.replace(/`([^`\n]+)`/g, m=>stash(m));
+  return {
+    text: work,
+    restore: s => {
+      let out = String(s == null ? "" : s);
+      for(let i = slots.length - 1; i >= 0; i -= 1){
+        out = out.split(`\u0001RTCODE${i}\u0001`).join(slots[i]);
+      }
+      return out;
+    },
+  };
+}
+
+function extractBoxedAll(inner){
+  let text = String(inner || "");
+  const contents = [];
+  let guard = 0;
+  while(guard++ < 20){
+    const idx = text.indexOf("\\boxed");
+    if(idx < 0) break;
+    let pos = idx + "\\boxed".length;
+    while(pos < text.length && /\s/.test(text[pos])) pos++;
+    if(text[pos] !== "{"){ text = text.slice(0, idx) + text.slice(idx + 6); continue; }
+    let depth = 0, end = -1;
+    for(let i = pos; i < text.length; i++){
+      const ch = text[i];
+      if(ch === "\\" && i + 1 < text.length){ i += 1; continue; }
+      if(ch === "{") depth++;
+      else if(ch === "}"){
+        depth--;
+        if(depth === 0){ end = i; break; }
+      }
+    }
+    if(end < 0) break;
+    const content = text.slice(pos + 1, end).trim();
+    contents.push(content);
+    text = text.slice(0, idx) + content + text.slice(end + 1);
+  }
+  return {text: text.trim(), contents: contents};
+}
+
+function sanitizeMathText(text){
+  const guarded = protectCodeSpans(text);
+  let s = guarded.text;
+  const displays = [];
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (match, inner)=>{
+    if(!inner.trim()) return " ";
+    const idx = displays.push(inner) - 1;
+    return " \u0001RTDISP" + idx + "\u0001 ";
+  });
+  s = s.replace(/\$\$/g, " ");
+  s = s.split("\n").map(line=>{
+    let out = "";
+    let i = 0;
+    while(i < line.length){
+      if(line[i] === "\\" && i + 1 < line.length){
+        out += line.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if(line[i] !== "$"){
+        out += line[i];
+        i += 1;
+        continue;
+      }
+      const closeIdx = findClosingDollar(line, i + 1);
+      if(closeIdx > i + 1){
+        const inner = line.slice(i + 1, closeIdx);
+        const after = line.slice(closeIdx + 1);
+        if(isLikelyMathExpr(inner, after)){
+          let depth = 0;
+          for(let k = 0; k < inner.length; k++){
+            const ch = inner[k];
+            if(ch === "\\" && k + 1 < inner.length){ k += 1; continue; }
+            if(ch === "{") depth++;
+            else if(ch === "}") depth--;
+          }
+          out += depth === 0 ? line.slice(i, closeIdx + 1) : `\\$${inner}\\$`;
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      out += line[i];
+      i += 1;
+    }
+    return out;
+  }).join("\n");
+  s = s.replace(/\u0001RTDISP(\d+)\u0001/g, (m, idx)=>"$$" + displays[Number(idx)] + "$$");
+  return guarded.restore(s);
+}
+
+function normalizeDisplayBlocks(md){
+  const guarded = protectCodeSpans(md);
+  const lines = guarded.text.split("\n");
+  const out = [];
+  let inDisplay = false;
+  for(const raw of lines){
+    const trimmed = raw.trim();
+    if(!inDisplay && trimmed.startsWith("$$")){
+      if(out.length && out[out.length - 1].trim() !== "") out.push("");
+      out.push(raw);
+      if(!trimmed.slice(2).includes("$$")) inDisplay = true;
+      continue;
+    }
+    if(inDisplay){
+      out.push(raw);
+      if(trimmed.includes("$$")) inDisplay = false;
+      continue;
+    }
+    out.push(raw);
+  }
+  return guarded.restore(out.join("\n"));
+}
+
+function promoteDisplayStyle(md){
+  const guarded = protectCodeSpans(md);
+  const parts = guarded.text.split("$$");
+  const promoted = parts.map((seg, idx)=>{
+    if(idx % 2 === 1) return seg;
+    return seg.split("\n").map(line=>{
+      let out = "";
+      let i = 0;
+      while(i < line.length){
+        if(line[i] === "\\" && i + 1 < line.length){
+          out += line.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        if(line[i] !== "$"){
+          out += line[i];
+          i += 1;
+          continue;
+        }
+        const closeIdx = findClosingDollar(line, i + 1);
+        if(closeIdx > i + 1){
+          const inner = line.slice(i + 1, closeIdx);
+          const after = line.slice(closeIdx + 1);
+          if(isLikelyMathExpr(inner, after)){
+            if(!/\\displaystyle/.test(inner) &&
+               /\\(frac|dfrac|lim|sum|int|prod|oint)\b/.test(inner)){
+              out += "$\\displaystyle " + inner + "$";
+            }else{
+              out += line.slice(i, closeIdx + 1);
+            }
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+        out += line[i];
+        i += 1;
+      }
+      return out;
+    }).join("\n");
+  }).join("$$");
+  return guarded.restore(promoted);
+}
+
+function mathBoxedPreprocess(md){
+  const guarded = protectCodeSpans(md);
+  const boxes = [];
+  const mathRe = /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([^\n]+?)\\\)|\$([^$\n]+?)\$/g;
+  let out = guarded.text.replace(mathRe, (match, disp, bracket, paren, inline, offset)=>{
+    const inner = disp !== undefined ? disp
+      : (bracket !== undefined ? bracket
+      : (paren !== undefined ? paren : inline));
+    if(inline !== undefined){
+      const after = guarded.text.slice(offset + match.length);
+      if(!isLikelyMathExpr(inline, after)) return match;
+    }
+    if(!inner || inner.indexOf("\\boxed") < 0) return match;
+    const extracted = extractBoxedAll(inner);
+    const content = extracted.text.trim() || (extracted.contents[0] || "");
+    if(!content) return "";
+    const idx = boxes.push(content) - 1;
+    return `@@RTCONCL${idx}@@`;
+  });
+  if(out.indexOf("\\boxed") >= 0){
+    const extracted = extractBoxedAll(out);
+    out = extracted.text;
+  }
+  out = out.replace(/(@@RTCONCL\d+@@)[。．.；;]+/g, "$1");
+  return {md: guarded.restore(out), boxes: boxes};
+}
+
+function renderRichMd(el, md, options){
+  if(!el) return;
+  const opts = options || {};
+  const cls = String(opts.conclusionClass || "rt-conclusion");
+  let work = String(md == null ? "" : md);
+  if(opts.sanitize !== false) work = sanitizeMathText(work);
+  if(opts.promoteDisplay !== false) work = promoteDisplayStyle(work);
+  const processed = mathBoxedPreprocess(work);
+  const mdInput = opts.normalizeBlocks !== false
+    ? normalizeDisplayBlocks(processed.md) : processed.md;
+  let html = mdToHtml(mdInput);
+  processed.boxes.forEach((content, idx)=>{
+    const token = `@@RTCONCL${idx}@@`;
+    const boxHtml = `<span class="${esc(cls)}" role="note"><span class="${esc(cls)}-tag">结论</span><span class="${esc(cls)}-math">$$${esc(content)}$$</span></span>`;
+    html = html.split(token).join(boxHtml);
+  });
+  el.innerHTML = html;
+  renderMath(el);
+}
+
 function mdInline(text){
   const source = String(text == null ? "" : text);
   const tokens = [];
@@ -38,15 +264,11 @@ function mdInline(text){
       i += 1;
       continue;
     }
-    const closeIdx = work.indexOf("$", i + 1);
+    const closeIdx = findClosingDollar(work, i + 1);
     if(closeIdx > i + 1){
       const inner = work.slice(i + 1, closeIdx);
       const after = work.slice(closeIdx + 1);
-      const isMath = !(/^\s|\s$/.test(inner)) && !inner.includes("\n") &&
-        !(after && /^\d/.test(after)) &&
-        !(/[\u4e00-\u9fff]/.test(inner) && !inner.includes("\\")) &&
-        !(/^\d/.test(inner) && !/[\\^_{}=+\-*/()<>]/.test(inner));
-      if(isMath){
+      if(isLikelyMathExpr(inner, after)){
         dollarOut += stash(esc("$" + inner + "$"));
         i = closeIdx + 1;
         continue;
@@ -268,9 +490,16 @@ function decorateTimestamps(container, options){
 export {
   esc,
   isLikelyMathExpr,
+  protectCodeSpans,
+  extractBoxedAll,
+  sanitizeMathText,
+  normalizeDisplayBlocks,
+  promoteDisplayStyle,
+  mathBoxedPreprocess,
   mdInline,
   mdToHtml,
   renderMath,
+  renderRichMd,
   parseClockSeconds,
   decorateTimestamps,
 };

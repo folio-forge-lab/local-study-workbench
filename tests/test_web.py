@@ -703,8 +703,14 @@ class Wave3aFrontendAndPrefsTests(unittest.TestCase):
         self.assertEqual(updated["prefs"]["affairs_view"], "calendar")
         self.assertTrue(updated["prefs"]["cal_compact_hours"])
         self.assertEqual(updated["prefs"]["chat_trace_level"], "detailed")
-        self.assertEqual(updated["prefs"]["exam_basket"],
-                         [{"id": "q1", "blank_lines": 2}])
+        self.assertEqual(updated["prefs"]["exam_basket"], [{
+            "item_id": "q1",
+            "kind": "question",
+            "course": "",
+            "title": "q1",
+            "source_stem": "",
+            "blank_lines": 2,
+        }])
         self.assertNotIn("unknown_future_key", updated["prefs"])
         saved = load_json(self.wb / "state" / "ui_prefs.json")
         self.assertEqual(saved["prefs"]["affairs_view"], "calendar")
@@ -847,6 +853,116 @@ process.stdout.write(JSON.stringify({collapsed, expanded}));
         self.assertIn('class="material"', res["expanded"])
         self.assertIn('class="lecture"', res["expanded"])
         self.assertIn('data-loaded="1"', res["expanded"])
+
+
+class Wave3bSharedAndRichTextTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = copy_demo(Path(self._tmp.name))
+        self.server = create_web_server(
+            self.wb, host=LOOPBACK, port=0, require_token=False,
+        )
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://{LOOPBACK}:{self.server.server_port}"
+
+    def test_ui_prefs_exam_basket_whitelist_dedup_and_cap_100(self) -> None:
+        rows = []
+        for idx in range(115):
+            rows.append({
+                "item_id": f"q-{idx}",
+                "kind": "question",
+                "course": "calc" if idx % 2 == 0 else "lin_alg",
+                "title": f"题目 {idx}",
+                "source_stem": f"lec-{idx % 5}",
+                "blank_lines": 99 if idx == 0 else (-2 if idx == 1 else 3),
+                "stem_md": "HUGE_STEM_MUST_BE_STRIPPED",
+                "answer_md": "SECRET_ANSWER_MUST_BE_STRIPPED",
+                "secret_token": "leak",
+            })
+        # 插入与 idx=0 重复但靠后的项，验证去重并保留首次出现顺序
+        rows.insert(3, {
+            "item_id": "q-0",
+            "kind": "question",
+            "course": "calc",
+            "title": "重复题目 0",
+            "blank_lines": 1,
+        })
+        req = urllib.request.Request(
+            self.base + "/api/ui_prefs",
+            data=json.dumps({"exam_basket": rows}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(res["ok"])
+        saved = res["prefs"]["exam_basket"]
+        self.assertEqual(len(saved), 100)
+        self.assertEqual(saved[0]["item_id"], "q-0")
+        self.assertEqual(saved[0]["blank_lines"], 8)
+        self.assertEqual(saved[1]["blank_lines"], 0)
+        expected_keys = {"item_id", "kind", "course", "title", "source_stem", "blank_lines"}
+        for entry in saved:
+            self.assertEqual(set(entry.keys()), expected_keys)
+            self.assertNotIn("stem_md", entry)
+            self.assertNotIn("answer_md", entry)
+        self.assertEqual([x["item_id"] for x in saved[:4]], ["q-0", "q-1", "q-2", "q-3"])
+
+    def test_rich_text_boxed_displaystyle_sanitize_and_code_indents(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        rich_path = ROOT / "src" / "web" / "assets" / "app" / "rich_text.js"
+        harness = r"""
+import { pathToFileURL } from 'url';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const hostEl = { innerHTML: '' };
+const sample = [
+  '价格 $10 至 $20 保持不变；错公式 $\\frac{a$；',
+  '行内分数 $\\frac{a_1}{b_2}$ 与 \\(u+v\\)；',
+  '\\[\n\\int_0^1 x^2 dx\n\\]',
+  '```python\ndef demo():\n    return "\\boxed{inside_code}"\n```',
+  '最终结论：$$\\boxed{x = 42}$$。',
+  '<script>alert(9)</script>',
+].join('\n\n');
+mod.renderRichMd(hostEl, sample, { conclusionClass: 'sp-conclusion' });
+process.stdout.write(JSON.stringify({
+  html: hostEl.innerHTML,
+  boxedFromCode: mod.mathBoxedPreprocess('`\\boxed{ok}`').boxes.length,
+}));
+"""
+        cp = subprocess.run(
+            [node, "--input-type=module", "-e", harness, str(rich_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        html = data["html"]
+        self.assertEqual(data["boxedFromCode"], 0)
+        self.assertIn('<span class="nt-currency">$</span>10 至 <span class="nt-currency">$</span>20', html)
+        self.assertIn("\\displaystyle \\frac{a_1}{b_2}", html)
+        self.assertIn("\\(u+v\\)", html)
+        self.assertIn('<div class="math-block">$$', html)
+        self.assertIn('    return &quot;\\boxed{inside_code}&quot;', html)
+        self.assertIn('<span class="sp-conclusion" role="note">', html)
+        self.assertIn("$$x = 42$$", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;alert(9)&lt;/script&gt;", html)
+
+    def test_assets_version_includes_plugin_shared_subdir(self) -> None:
+        from src.web.assets_version import compute_asset_version
+        shared_dir = self.wb / "plugins_probe" / "study_pack" / "web" / "shared"
+        shared_dir.mkdir(parents=True, exist_ok=True)
+        target = shared_dir / "exam_basket.js"
+        target.write_text("console.log('v1');\n", encoding="utf-8")
+        v1 = compute_asset_version(self.wb / "plugins_probe")
+        target.write_text("console.log('v2');\n", encoding="utf-8")
+        v2 = compute_asset_version(self.wb / "plugins_probe")
+        self.assertNotEqual(v1, v2)
 
 
 if __name__ == "__main__":

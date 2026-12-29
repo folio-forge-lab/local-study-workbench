@@ -6,7 +6,17 @@
 (function(){
   const F = window.FolioForge;
   if(!F) return;
-  const esc = value => F.esc(value == null ? "" : value);
+  const RT = F.richText || {
+    esc: v => F.esc(v == null ? "" : v),
+    mdInline: t => (F.mdInline ? F.mdInline(t || "") : F.esc(t == null ? "" : t)),
+    mdToHtml: s => (F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s == null ? "" : s)),
+    renderMath: el => { if(F.renderMath) F.renderMath(el); },
+    sanitizeMathText: t => String(t == null ? "" : t),
+    renderRichMd: null,
+  };
+  const esc = value => RT.esc(value == null ? "" : value);
+  const sanitizeMathText = text => (typeof RT.sanitizeMathText === "function"
+    ? RT.sanitizeMathText(text) : String(text == null ? "" : text));
   const GROUP_ORDER = ["definition", "theorem", "method", "pitfall", "example"];
   const GROUP_LABELS = {
     definition: "定义 / 基本概念", theorem: "定理 / 公式",
@@ -237,126 +247,15 @@
     document.head.appendChild(style);
   }
 
-  /* ---------- Markdown / KaTeX 富渲染（复用结论块 + displaystyle 提升） ---------- */
-  function extractBoxedAll(inner){
-    let text = String(inner || "");
-    const contents = [];
-    let guard = 0;
-    while(guard++ < 20){
-      const idx = text.indexOf("\\boxed");
-      if(idx < 0) break;
-      let pos = idx + "\\boxed".length;
-      while(pos < text.length && /\s/.test(text[pos])) pos++;
-      if(text[pos] !== "{"){ text = text.slice(0, idx) + text.slice(idx + 6); continue; }
-      let depth = 0, end = -1;
-      for(let i = pos; i < text.length; i++){
-        const ch = text[i];
-        if(ch === "{") depth++;
-        else if(ch === "}"){
-          depth--;
-          if(depth === 0){ end = i; break; }
-        }
-      }
-      if(end < 0) break;
-      const content = text.slice(pos + 1, end).trim();
-      contents.push(content);
-      text = text.slice(0, idx) + content + text.slice(end + 1);
-    }
-    return {text: text.trim(), contents: contents};
-  }
-  function mathBoxedPreprocess(md){
-    const boxes = [];
-    const mathRe = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g;
-    let out = String(md || "").replace(mathRe, (match, display, inline)=>{
-      const inner = display !== undefined ? display : inline;
-      if(!inner || inner.indexOf("\\boxed") < 0) return match;
-      const extracted = extractBoxedAll(inner);
-      const content = extracted.text.trim() || (extracted.contents[0] || "");
-      if(!content) return "";
-      const idx = boxes.push(content) - 1;
-      return `@@KPCONCL${idx}@@`;
-    });
-    if(out.indexOf("\\boxed") >= 0){
-      const extracted = extractBoxedAll(out);
-      out = extracted.text;
-    }
-    out = out.replace(/(@@KPCONCL\d+@@)[。．.；;]+/g, "$1");
-    return {md: out, boxes: boxes};
-  }
-  function sanitizeMathText(text){
-    let s = String(text == null ? "" : text);
-    const displays = [];
-    s = s.replace(/\$\$([\s\S]*?)\$\$/g, (match, inner)=>{
-      if(!inner.trim()) return " ";
-      const idx = displays.push(inner) - 1;
-      return " @@KPDISP" + idx + "@@ ";
-    });
-    s = s.replace(/\$\$/g, " ");
-    s = s.split("\n").map(line=>{
-      const count = (line.match(/\$/g) || []).length;
-      if(count % 2 === 1){
-        const idx = line.lastIndexOf("$");
-        line = line.slice(0, idx).replace(/\\[A-Za-z]+/g, " ");
-      }
-      line = line.replace(/\$([^$]+)\$/g, (match, inner)=>{
-        let depth = 0;
-        for(let i = 0; i < inner.length; i++){
-          const ch = inner[i];
-          if(ch === "{") depth++;
-          else if(ch === "}") depth--;
-        }
-        return depth === 0 ? match : " ";
-      });
-      return line;
-    }).join("\n");
-    return s.replace(/@@KPDISP(\d+)@@/g, (match, idx)=>
-      "$$" + displays[Number(idx)] + "$$");
-  }
-  function normalizeDisplayBlocks(md){
-    const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
-    const out = [];
-    let inDisplay = false;
-    for(const raw of lines){
-      const trimmed = raw.trim();
-      if(!inDisplay && trimmed.startsWith("$$")){
-        if(out.length && out[out.length - 1].trim() !== "") out.push("");
-        out.push(raw);
-        if(!trimmed.slice(2).includes("$$")) inDisplay = true;
-        continue;
-      }
-      if(inDisplay){
-        out.push(raw);
-        if(trimmed.includes("$$")) inDisplay = false;
-        continue;
-      }
-      out.push(raw);
-    }
-    return out.join("\n");
-  }
-  function promoteDisplayStyle(md){
-    const parts = String(md || "").split("$$");
-    return parts.map((seg, idx)=>{
-      if(idx % 2 === 1) return seg;
-      return seg.replace(/\$([^$\n]+?)\$/g, (match, inner)=>{
-        if(/\\displaystyle/.test(inner)) return match;
-        if(/\\(frac|dfrac|lim|sum|int|prod|oint)\b/.test(inner))
-          return "$\\displaystyle " + inner + "$";
-        return match;
-      });
-    }).join("$$");
-  }
+  /* ---------- Markdown / KaTeX 富渲染（复用宿主 window.F.richText） ---------- */
   function renderRichMd(el, md){
     if(!el) return;
-    const processed = mathBoxedPreprocess(promoteDisplayStyle(sanitizeMathText(md)));
-    let html = F.mdToHtml(normalizeDisplayBlocks(processed.md));
-    processed.boxes.forEach((content, idx)=>{
-      const token = `@@KPCONCL${idx}@@`;
-      const boxHtml = `<span class="kp-conclusion" role="note"><span class="kp-conclusion-tag">结论</span>` +
-        `<span class="kp-conclusion-math">$$${esc(content)}$$</span></span>`;
-      html = html.split(token).join(boxHtml);
-    });
-    el.innerHTML = html;
-    F.renderMath(el);
+    if(typeof RT.renderRichMd === "function"){
+      RT.renderRichMd(el, md, {conclusionClass: "kp-conclusion", sanitize: true, promoteDisplay: true, normalizeBlocks: true});
+      return;
+    }
+    el.innerHTML = RT.mdToHtml(md || "");
+    RT.renderMath(el);
   }
 
   /* ---------- 渲染：头部 / 目录 / 小节 / 条目 / 底栏 ---------- */
@@ -434,7 +333,40 @@
       ${extraKpsHtml()}
     </aside>`;
   }
-  function itemMetaHtml(item, slug){
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+  function kpBasketItem(item, slug, sec){
+    const lec = (item && item.lecture) || {};
+    return {
+      item_id: item && item.brick_id,
+      kind: (item && item.group) || "brick",
+      course: slug || R.slug || "",
+      title: (item && (item.title || item.brick_id)) || "",
+      source_stem: lec.stem || (item && item.lecture_stem) || "",
+      exam_scope: (sec && sec.out_of_scope) ? "excluded" : "core",
+    };
+  }
+  function itemMetaHtml(item, slug, sec){
     const lecture = item.lecture || {};
     const video = item.video || {};
     const ts = String(video.timestamp_label || "").trim() || fmtClock(video.start_sec);
@@ -445,6 +377,10 @@
     }
     if(item.kp_name){
       parts.push(`<span class="kp-kp-tag" title="匹配到该要点的知识砖">要点 · ${esc(sanitizeMathText(item.kp_name))}</span>`);
+    }
+    const cardMod = window.FolioForgeItemCard;
+    if(cardMod){
+      parts.push(cardMod.basketToggleHtml(kpBasketItem(item, slug, sec), null, {className: "kp-replay"}));
     }
     return `<div class="kp-item-meta">${parts.join("")}</div>`;
   }
@@ -463,7 +399,7 @@
       <div class="kp-mask-body kp-md" data-kp-body-key="${esc(item.brick_id)}">${bodyHtml}</div>
     </div>`;
   }
-  function itemHtml(item, secId){
+  function itemHtml(item, secId, sec){
     const group = item.group;
     const key = safeKey(secId + "|" + item.brick_id);
     const title = esc(sanitizeMathText(item.title || ""));
@@ -471,7 +407,7 @@
       return `<details class="kp-fold kp-example" data-kp-item="${esc(item.brick_id)}">
         <summary>展开例题：<span class="kp-fold-title">${title}</span></summary>
         <div class="kp-fold-body">
-          ${itemMetaHtml(item, R.slug)}
+          ${itemMetaHtml(item, R.slug, sec)}
           <div class="kp-md" data-kp-body-key="${esc(item.brick_id)}"></div>
         </div>
       </details>`;
@@ -483,7 +419,7 @@
         </details>` : "";
     return `<div class="kp-item" data-group="${esc(group)}" data-kp-item="${esc(item.brick_id)}">
       <div class="kp-item-head"><span class="kp-item-title">${title}</span></div>
-      ${itemMetaHtml(item, R.slug)}
+      ${itemMetaHtml(item, R.slug, sec)}
       ${maskWrapper(item, "", secId)}
       ${proof}
     </div>`;
@@ -526,7 +462,7 @@
     let groupsHtml = "";
     if(itemCount > 0){
       groupsHtml = groups.filter(g=>g.count > 0).map((group)=>{
-        const list = (group.items || []).map(item=>itemHtml(item, sec.section_id)).join("");
+        const list = (group.items || []).map(item=>itemHtml(item, sec.section_id, sec)).join("");
         const gi = GROUP_ORDER.indexOf(group.key);
         return `<section class="kp-group" data-kp-group="${esc(group.key)}">
           <h3 class="kp-group-title"><span class="kp-group-idx">${GROUP_IDX[gi >= 0 ? gi : 0]}</span>
@@ -622,7 +558,18 @@
         if(item) renderRichMd(el, item.proof_md || "");
       });
     }
-    F.renderMath(box);
+    RT.renderMath(box);
+    ensureSharedBasket(()=>{
+      const cardMod = window.FolioForgeItemCard;
+      const basket = window.FolioForgeExamBasket;
+      if(!cardMod || !basket) return;
+      if(sec && !box.querySelector("[data-basket-toggle]")){
+        render(panel);
+        return;
+      }
+      cardMod.bindBasketButtons(box, null, basket);
+      cardMod.syncButtons(box, basket);
+    });
     bind(panel, box);
   }
 

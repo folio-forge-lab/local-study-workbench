@@ -214,6 +214,39 @@ process.stdout.write(md);
         self.assertIn('trackBar.style.display = showTracks ? "" : "none"', notes_js)
         self.assertIn("if(!userPinnedList && !listCollapsed)", notes_js)
 
+    def test_side_by_side_compare_contract_and_asr_uncertainty_flags(self) -> None:
+        notes_js_path = (ROOT / "registry" / "bundles" / "study_pack"
+                         / "web" / "notes.js")
+        notes_js = notes_js_path.read_text(encoding="utf-8")
+        for token in (
+            "nt-side-compare",
+            "canWideCompare",
+            "compareTranscriptMd",
+            "decorateAsrUncertainties",
+            "highlightMatchingAnchor",
+            "has-compare",
+            "nt-asr-flag",
+        ):
+            self.assertIn(token, notes_js, token)
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const m = src.match(/const ASR_UNCERTAIN_RE = (\/.*\/[gimsuy]*);/);
+if (!m) throw new Error('missing ASR_UNCERTAIN_RE');
+const re = eval(m[1]);
+const text = '00:10 [听不清] 这里先讨论 [?] 与 [unclear]，还有 [inaudible] 和 [音乐] 结束。';
+const hits = text.match(re) || [];
+process.stdout.write(JSON.stringify({hits}));
+"""
+        cp = subprocess.run(
+            [NODE, "-e", harness, str(notes_js_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        hits = json.loads(cp.stdout)["hits"]
+        self.assertEqual(hits, ["[听不清]", "[?]", "[unclear]", "[inaudible]", "[音乐]"])
+
 
 if __name__ == "__main__":
     unittest.main()

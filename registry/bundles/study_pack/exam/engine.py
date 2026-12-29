@@ -41,6 +41,35 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _drill_question_fallback(course_dir: Path) -> dict[str, QuestionItem]:
+    extra: dict[str, QuestionItem] = {}
+    note_path = course_dir / "knowledge_map" / "note_problems.json"
+    if note_path.is_file():
+        payload = _read_json(note_path)
+        for item in payload.get("problems") or []:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            stem = str(item.get("stem_md") or item.get("stem_latex") or "").strip()
+            if not pid or not stem:
+                continue
+            anchor = item.get("note_anchor") if isinstance(item.get("note_anchor"), dict) else {}
+            brick_id = str(anchor.get("brick_id") or "").strip()
+            extra.setdefault(pid, QuestionItem(
+                question_id=pid,
+                title=str(item.get("title") or pid),
+                chapter=str(item.get("bucket") or anchor.get("lecture_stem") or ""),
+                difficulty=3,
+                stem_md=stem,
+                answer_md=str(item.get("answer_md") or ""),
+                hints=[str(h) for h in item.get("hints") or [] if str(h).strip()],
+                brick_ids=[brick_id] if brick_id else [],
+                exam_scope="core",
+                source={"kind": "note_problem", "lecture": str(anchor.get("lecture_stem") or "")},
+            ))
+    return extra
+
+
 def _bank(course_dir: Path) -> QuestionBank:
     path = course_dir / "bank" / "question_bank.json"
     if not path.is_file():
@@ -353,6 +382,12 @@ def select_custom_questions(course_dir: Path,
     q_by_id: dict[str, QuestionItem] = {}
     for question in bank_questions + oj_questions:
         q_by_id.setdefault(str(question.question_id), question)
+        src = question.source if isinstance(question.source, dict) else {}
+        src_pid = str(src.get("problem_id") or "").strip()
+        if src_pid:
+            q_by_id.setdefault(src_pid, question)
+    for pid, qitem in _drill_question_fallback(course_dir).items():
+        q_by_id.setdefault(pid, qitem)
 
     library = _library_or_none(course_dir)
     b_by_id: dict[str, dict[str, Any]] = {}
@@ -401,10 +436,13 @@ def select_custom_questions(course_dir: Path,
 
         if kind == "brick":
             brick = b_by_id.get(resolved_id)
-            if brick is None:
+            if brick is not None:
+                row = _brick_to_custom_entry(brick, blank_lines=blank_lines)
+            elif resolved_id in q_by_id:
+                kind = "question"
+            else:
                 raise ExamError(f"未找到自选知识砖：{raw_id}")
-            row = _brick_to_custom_entry(brick, blank_lines=blank_lines)
-        else:
+        if kind != "brick":
             question = q_by_id.get(resolved_id)
             if question is None:
                 raise ExamError(f"未找到自选题目：{raw_id}")

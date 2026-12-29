@@ -1,6 +1,12 @@
 /* Study Pack · 复习：题驱动课程视图（笔试做题检漏 / 抽背先测后看 / 机试 / 独立备考）。 */
 (function(){
   const F = window.FolioForge;
+  const RT = (F && F.richText) || {
+    esc: v => F.esc(v),
+    mdInline: t => (F && F.mdInline ? F.mdInline(t || "") : F.esc(t)),
+    mdToHtml: s => (F && F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s)),
+    renderMath: el => { if(F && F.renderMath) F.renderMath(el); },
+  };
   const PAGE_SIZE = 18;
   const RECALL_BATCH = 20;
   const TRACKED_MODES = ["written", "memorization", "coding"];
@@ -26,9 +32,9 @@
   let LIB_WEAK = {};
   let MEM_WEAK = {};
 
-  const esc = value => F.esc(value);
+  const esc = value => RT.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
-  function mdInline(text){ return F.mdInline ? F.mdInline(text || "") : esc(text); }
+  function mdInline(text){ return RT.mdInline(text || ""); }
   function statusBadge(status, label){
     return badge(F.STATUS_CLS(status), label || F.fmtStatus(status));
   }
@@ -140,7 +146,7 @@
         btn.textContent = open
           ? (btn.dataset.labelOpen || "收起内容")
           : (btn.dataset.labelClosed || "展开内容");
-        if(open) F.renderMath(body);
+        if(open) RT.renderMath(body);
       };
     });
   }
@@ -374,7 +380,7 @@
 
   function renderCard(course, item, options){
     const opts = options || {};
-    const body = item.body_md ? F.mdToHtml(item.body_md) : "";
+    const body = item.body_md ? RT.mdToHtml(item.body_md) : "";
     const mem = opts.memorization;
     const bodyCls = mem ? "md sprint-body mem-body" : "md sprint-body";
     const expandLabel = mem ? "显示答案/知识点" : "展开内容";
@@ -405,8 +411,8 @@
         F.openDrawer("精简 CheatSheet", `<div class="md" id="sp-cheat-body"></div>`);
         const body = document.getElementById("sp-cheat-body");
         if(body){
-          body.innerHTML = F.mdToHtml(data.markdown || "（速查表为空）");
-          F.renderMath(body);
+          body.innerHTML = RT.mdToHtml(data.markdown || "（速查表为空）");
+          RT.renderMath(body);
         }
       }).catch(err=>F.toast(err.message));
   }
@@ -469,7 +475,7 @@
     box.innerHTML = (cards || `<div class="empty">${queue.loading ? "加载中…"
       : esc(course.warning || "今天没有到期砖块")}</div>`) +
       `<div class="batch-bar"><span class="meta">每批 ${PAGE_SIZE} 张 · 已加载 ${queue.items.length}/${queue.total || 0}${(LIB_Q[slug] || LIB_WEAK[slug]) ? " · 筛选已加载批次" : ""}</span>${more}</div>`;
-    F.renderMath(box);
+    RT.renderMath(box);
     bindMarks(box, ()=>refreshAfterMark(panel));
     bindCardToggles(box);
     const moreBtn = box.querySelector("#sp-more");
@@ -715,7 +721,7 @@
           <div class="title">${mdInline(brick.title)}
             ${badge("amber", brick.kind_label || "易错")}
             <span class="meta">${esc(brick.lecture_stem || "")} · ${esc(brick.brick_id)}</span></div>
-          <div class="md">${F.mdToHtml(brick.body_md || "")}</div>
+          <div class="md">${RT.mdToHtml(brick.body_md || "")}</div>
         </div>`).join("") || `<div class="empty">没有 pitfall 砖块。</div>`}
         <details class="lecture"><summary><span class="badge blue">备用查阅</span>
           <span class="lec-title">全量合订本与资料汇编（${(materials.all_compendiums || []).length}）</span>
@@ -733,7 +739,7 @@
         </div></details>
       </div>`;
     box.innerHTML = html;
-    F.renderMath(box);
+    RT.renderMath(box);
     bindFocusCommon(box, panel);
     bindTabButtons(box);
     bindCodingBoardEvents(panel, box, slug, board);
@@ -780,8 +786,8 @@
             .find(node=>node.dataset.ojHintBox === qid);
           if(target){
             target.innerHTML = `<b>提示 ${data.level}/3</b>` +
-              F.mdToHtml(data.hint || "（空）");
-            F.renderMath(target);
+              RT.mdToHtml(data.hint || "（空）");
+            RT.renderMath(target);
           }
         }catch(err){ F.toast(err.message); }
       };
@@ -832,7 +838,7 @@
       <div class="title">${index + 1}. ${question.tier_label ? `[${esc(question.tier_label)}] ` : ""}${mdInline(question.title)}（${question.points} 分）</div>
       <div class="meta">${esc(qid)} · ${esc(question.bucket || question.chapter || "")} ·
         难度 ${question.difficulty}${question.hint_count ? " · 提示 " + question.hint_count + "/3" : ""}</div>
-      ${question.stem_md ? `<div class="md question-stem">${F.mdToHtml(question.stem_md)}</div>` : ""}
+      ${question.stem_md ? `<div class="md question-stem">${RT.mdToHtml(question.stem_md)}</div>` : ""}
       <div class="actions">
         ${[1, 2, 3].map(level=>`<button class="btn small" data-coding-hint="${esc(qid)}"
           data-level="${level}">提示 ${level}</button>`).join("")}
@@ -868,7 +874,7 @@
     box.innerHTML = `<div class="sec-title">${esc(paper.exam_id)} · 限时 ${paper.duration_min} 分钟
         ${paper.filters && paper.filters.weak ? "· 薄弱靶向" : ""}</div>
       ${(paper.questions || []).map((question, index)=>codingQuestionCard(question, index)).join("")}`;
-    F.renderMath(box);
+    RT.renderMath(box);
     box.querySelectorAll("[data-coding-hint]").forEach(btn=>{
       btn.onclick = async ()=>{
         try{
@@ -876,8 +882,8 @@
             question_id: btn.dataset.codingHint, level: Number(btn.dataset.level)});
           const target = document.getElementById("sp-coding-hint-" + safeId(btn.dataset.codingHint));
           if(target){
-            target.innerHTML = `<b>提示 ${data.level}/3</b>` + F.mdToHtml(data.hint || "（空）");
-            F.renderMath(target);
+            target.innerHTML = `<b>提示 ${data.level}/3</b>` + RT.mdToHtml(data.hint || "（空）");
+            RT.renderMath(target);
           }
         }catch(err){ F.toast(err.message); }
       };
@@ -1142,7 +1148,7 @@
         <span class="meta">已显示 ${shownDue.length}/${rows.length}</span></div>` : ""}
       ${(memWeak || mode === "memorization") ? "" : `<div class="sec-title">未来 7 天（${upcoming.length}）</div>
       ${upcoming.map(row).join("") || `<div class="empty">暂无排期</div>`}`}`;
-    F.renderMath(box);
+    RT.renderMath(box);
     bindMarks(box, ()=>refreshAfterMark(panel));
     bindCardToggles(box);
     const more = box.querySelector("#sp-recall-more");

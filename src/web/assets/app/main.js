@@ -10,8 +10,13 @@ import {
   readAffairsView, applyInfoFeedSummary, hydrateHomeFromCache, writeHomeSnapshot,
   loadDaemonHeartbeats, loadWeaknessSummary, refreshTodayCore, refreshHomeFastData, loadHealth,
   loadUiPrefs, getUiPref, saveUiPref, applyAffairsChrome, setAffairsView, maybeShowSetupWizard,
+  loadScript, pluginAssetVer,
 } from "./core.js";
-import { renderMath, mdToHtml, mdInline } from "./rich_text.js";
+import {
+  renderMath, mdToHtml, mdInline, renderRichMd,
+  sanitizeMathText, normalizeDisplayBlocks, promoteDisplayStyle, mathBoxedPreprocess,
+  parseClockSeconds, decorateTimestamps,
+} from "./rich_text.js";
 import { loadToday } from "./today.js";
 import { refreshImportSpaceSelect, bindImportHub } from "./spaces.js";
 import {
@@ -23,12 +28,18 @@ import {
 
 /* ---------- 插件 JS 接口 ---------- */
 window.FolioForge = {
-  api, action, toast, esc, badge, renderMath, mdToHtml, mdInline, fmtWhen, fmtSize,
+  api, action, toast, esc, badge, renderMath, mdToHtml, mdInline,
+  richText: {
+    esc, renderMath, mdToHtml, mdInline, renderRichMd,
+    sanitizeMathText, normalizeDisplayBlocks, promoteDisplayStyle, mathBoxedPreprocess,
+    parseClockSeconds, decorateTimestamps,
+  },
+  fmtWhen, fmtSize,
   fmtDdlWindow,
   fmtStatus, STATUS_CLS, KIND_BADGE, LECTURE_BADGE, REPEAT_LABELS,
   switchTab, openDrawer, closeDrawer, openPdf, openMaterial, openArtifact,
   openLecture, openStudio, bindEmptyActions, openPluginCenter,
-  openPluginSettings, registerSettings, setTabBadge,
+  openPluginSettings, registerSettings, setTabBadge, loadScript, pluginAssetVer,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
   openAffairsUnconfirmed: ()=>{

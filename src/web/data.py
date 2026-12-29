@@ -2758,12 +2758,59 @@ UI_PREFS_FILE = Path("state") / "ui_prefs.json"
 _UI_PREFS_LOCK = threading.Lock()
 _UI_PREF_AFFAIRS_VIEWS = {"list", "calendar"}
 _UI_PREF_TRACE_LEVELS = {"concise", "detailed", "compact", "detail", "full"}
+MAX_EXAM_BASKET_ITEMS = 100
 DEFAULT_UI_PREFS = {
     "affairs_view": "list",
     "cal_compact_hours": False,
     "chat_trace_level": "concise",
     "exam_basket": [],
 }
+
+
+def _normalize_exam_basket(items: list[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        item_id = str(
+            raw.get("item_id") or raw.get("id")
+            or raw.get("question_id") or raw.get("brick_id") or ""
+        ).strip()[:120]
+        if not item_id:
+            continue
+        kind = (str(raw.get("kind") or raw.get("source_type")
+                    or "question").strip().lower()[:40] or "question")
+        course = str(raw.get("course") or "").strip()[:80]
+        dedupe_kind = "question" if kind == "question" else "brick"
+        dedupe_key = (course, dedupe_kind, item_id)
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        title = str(raw.get("title") or item_id).strip()[:200]
+        source_stem = str(
+            raw.get("source_stem") or raw.get("lecture_stem")
+            or raw.get("stem") or ""
+        ).strip()[:120]
+        raw_blank = raw.get("blank_lines", 2)
+        if isinstance(raw_blank, bool):
+            blank_lines = 2
+        else:
+            try:
+                blank_lines = max(0, min(8, int(round(float(raw_blank)))))
+            except (ValueError, TypeError):
+                blank_lines = 2
+        normalized.append({
+            "item_id": item_id,
+            "kind": kind,
+            "course": course,
+            "title": title,
+            "source_stem": source_stem,
+            "blank_lines": blank_lines,
+        })
+        if len(normalized) >= MAX_EXAM_BASKET_ITEMS:
+            break
+    return normalized
 
 
 def _default_ui_prefs() -> dict[str, Any]:
@@ -2798,7 +2845,7 @@ def _validate_ui_pref_entry(key: str, value: Any, *, strict: bool) -> Any:
         return DEFAULT_UI_PREFS["chat_trace_level"]
     if key == "exam_basket":
         if isinstance(value, list) and all(isinstance(row, dict) for row in value):
-            return [dict(row) for row in value[:200]]
+            return _normalize_exam_basket(value)
         if strict:
             raise WebError("exam_basket 必须是对象数组。")
         return []

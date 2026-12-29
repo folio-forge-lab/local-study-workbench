@@ -535,6 +535,87 @@ class CustomExamAndDualExportTests(unittest.TestCase):
         finally:
             export_html._has_cjk_system_font.cache_clear()
 
+    def test_exam_basket_js_dedup_order_cross_course_and_cap_100(self) -> None:
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        basket_js = (ROOT / "registry" / "bundles" / "study_pack"
+                     / "web" / "shared" / "exam_basket.js")
+        card_js = (ROOT / "registry" / "bundles" / "study_pack"
+                   / "web" / "shared" / "item_card.js")
+        harness = r"""
+const basket = require(process.argv[1]);
+const card = require(process.argv[2]);
+basket._resetForTest([]);
+const r1 = basket.add({item_id: 'q1', kind: 'question', course: 'calc', title: '微积分 1', stem_md: 'drop_me'});
+const r2 = basket.add({item_id: 'b1', kind: 'example', course: 'lin', title: '线代例 1', source_stem: 'lec01'});
+const r3 = basket.add({item_id: 'q2', kind: 'question', course: 'calc', title: '微积分 2', exam_scope: 'excluded'});
+const rDup = basket.add({item_id: 'q1', kind: 'question', course: 'calc', title: '重复 1'});
+const moved = basket.move('calc', 'q2', -1, 'question');
+const calcIds = basket.list('calc').map(x => x.item_id);
+const linIds = basket.list('lin').map(x => x.item_id);
+const selectedCalc = basket.toSelectedItems('calc');
+const excludedBtn = card.basketToggleHtml({item_id: 'q2', kind: 'question', course: 'calc', title: '微积分 2', exam_scope: 'excluded'}, null, {basket});
+const badges = card.metaBadgesHtml({item_id: 'b1', kind: 'example', course: 'lin', source_stem: 'lec01', exam_scope: 'excluded'});
+for (let i = 0; i < 110; i++) {
+  basket.add({item_id: 'extra-' + i, kind: 'question', course: 'calc'});
+}
+const over = basket.add({item_id: 'over-limit', kind: 'question', course: 'calc'});
+process.stdout.write(JSON.stringify({
+  r1Added: r1.added, rDupAdded: rDup.added, moved,
+  calcIds, linIds, selectedCalc,
+  totalCount: basket.count(''),
+  overOk: over.ok, overReason: over.reason,
+  excludedBtn, badges,
+}));
+"""
+        cp = subprocess.run(
+            [node, "-e", harness, str(basket_js), str(card_js)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        res = json.loads(cp.stdout)
+        self.assertTrue(res["r1Added"])
+        self.assertFalse(res["rDupAdded"])
+        self.assertTrue(res["moved"])
+        self.assertEqual(res["calcIds"], ["q2", "q1"])
+        self.assertEqual(res["linIds"], ["b1"])
+        self.assertEqual(res["selectedCalc"], [
+            {"id": "q2", "source_type": "question", "blank_lines": 2},
+            {"id": "q1", "source_type": "question", "blank_lines": 2},
+        ])
+        self.assertEqual(res["totalCount"], 100)
+        self.assertFalse(res["overOk"])
+        self.assertEqual(res["overReason"], "limit")
+        self.assertIn("已在篮中", res["excludedBtn"])
+        self.assertIn("excluded 范围提醒", res["badges"])
+
+    def test_select_custom_questions_resolves_drill_note_problem(self) -> None:
+        from plugins.study_pack.exam.engine import select_custom_questions
+        note_dir = self.course_dir / "knowledge_map"
+        note_dir.mkdir(parents=True, exist_ok=True)
+        (note_dir / "note_problems.json").write_text(json.dumps({
+            "problems": [{
+                "id": "note-prob-99",
+                "title": "讲义随堂例题 99",
+                "stem_md": "证明矩阵可逆。",
+                "answer_md": "参考解析 99",
+                "hints": ["提示一", "提示二"],
+                "bucket": "线性代数",
+                "note_anchor": {"lecture_stem": "lec02", "brick_id": "b-01"},
+            }],
+        }, ensure_ascii=False), encoding="utf-8")
+        entries, warnings = select_custom_questions(
+            self.course_dir,
+            [{"id": "note-prob-99", "source_type": "brick", "blank_lines": 3}],
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["question_id"], "note-prob-99")
+        self.assertEqual(entries[0]["blank_lines"], 3)
+        self.assertIn("证明矩阵可逆", entries[0]["stem_md"])
+
 
 if __name__ == "__main__":
     unittest.main()

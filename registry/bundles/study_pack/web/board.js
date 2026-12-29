@@ -1,6 +1,12 @@
 /* Study Pack · 看板：两级知识砖热力图、课程胶囊联动、筛选与分页。 */
 (function(){
   const F = window.FolioForge;
+  const RT = (F && F.richText) || {
+    esc: v => F.esc(v),
+    mdInline: t => (F && F.mdInline ? F.mdInline(t || "") : F.esc(t)),
+    mdToHtml: s => (F && F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s)),
+    renderMath: el => { if(F && F.renderMath) F.renderMath(el); },
+  };
   const PAGE_SIZE = 24;
   let BOARD = {bricks: [], courses: [], heatmap: []};
   let filter = {q: "", kind: "", status: "", lecture: ""};
@@ -8,9 +14,9 @@
   let heatCollapsed = false;
   let page = 1;
 
-  function esc(value){ return F.esc(value); }
+  function esc(value){ return RT.esc(value); }
   function badge(cls, text){ return F.badge(cls, text); }
-  function mdInline(text){ return F.mdInline ? F.mdInline(text || "") : esc(text); }
+  function mdInline(text){ return RT.mdInline(text || ""); }
 
   function skeleton(panel){
     panel.innerHTML = `
@@ -323,7 +329,7 @@
         </div></div>`;
     }).join("") || `<div class="empty">${(BOARD.bricks || []).length
       ? "没有匹配砖块" : "还没有知识砖。先导入资料，或点「生成知识砖」。"}</div>`;
-    if(shown.length) F.renderMath(box);
+    if(shown.length) RT.renderMath(box);
     const pageBar = bricks.length > PAGE_SIZE ? `<div class="page-bar">
       <button class="btn ghost small" data-page="prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
       <span class="meta">第 ${page} / ${totalPages} 页</span>
@@ -354,8 +360,8 @@
       <div class="md" id="sp-brick-body"></div>
       <div class="actions"><button class="btn small" id="sp-brick-lecture">笔记预览</button></div>`);
     const body = document.getElementById("sp-brick-body");
-    body.innerHTML = F.mdToHtml(brick.body_md || "（无正文）");
-    F.renderMath(body);
+    body.innerHTML = RT.mdToHtml(brick.body_md || "（无正文）");
+    RT.renderMath(body);
     bindMarks(document.getElementById("drawer-body"), ()=>load(panel));
     const lectureBtn = document.getElementById("sp-brick-lecture");
     if(lectureBtn){

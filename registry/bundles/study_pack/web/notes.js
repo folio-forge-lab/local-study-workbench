@@ -1,13 +1,48 @@
 /* Study Pack · 笔记：课程目录、合订本专区、统一讲次列表与分屏阅读器。 */
 (function(){
   const F = window.FolioForge;
+  const RT = (F && F.richText) || {
+    esc: v => F.esc(v),
+    mdInline: t => (F && F.mdInline ? F.mdInline(t || "") : F.esc(t)),
+    mdToHtml: s => (F && F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s)),
+    renderMath: el => { if(F && F.renderMath) F.renderMath(el); },
+    parseClockSeconds: null,
+    decorateTimestamps: null,
+  };
   let DATA = {courses: []};
   let current = "";
   let currentLecture = null;
   let currentCompendium = "";
   let currentLectureView = "";
   let currentLectureTrack = "lecture";
+  let sideBySideCompare = false;
   let pendingOpenLecture = null;
+
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+  function canWideCompare(){
+    return typeof window === "undefined" || !window.innerWidth || window.innerWidth >= 1280;
+  }
   let lastPanel = null;
   let listCollapsed = window.matchMedia
     ? window.matchMedia("(max-width:767px)").matches : false;
@@ -19,7 +54,7 @@
     definition: "定义", theorem: "定理", method: "方法", example: "例题",
   };
 
-  const esc = value => F.esc(value);
+  const esc = value => RT.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
   const courseOf = slug => (DATA.courses || []).find(row => row.slug === slug);
   const COMPENDIUM_META = {
@@ -789,8 +824,8 @@
       return res.text();
     }).then(text=>{
       F.openDrawer(label || "资料预览",
-        `<div class="md">${F.mdToHtml(text)}</div>`);
-      F.renderMath(document.querySelector("#drawer-body"));
+        `<div class="md">${RT.mdToHtml(text)}</div>`);
+      RT.renderMath(document.querySelector("#drawer-body"));
     }).catch(err=>F.openDrawer(label || "资料预览",
       `<div class="empty">${esc(err.message)}</div>`));
   }
@@ -803,6 +838,7 @@
     currentLecture = {course: course, lecture};
     currentCompendium = "";
     currentLectureTrack = "lecture";
+    sideBySideCompare = false;
     if(!userPinnedList && !listCollapsed){
       listCollapsed = true;
       const split = panel.querySelector(".notes-split");
@@ -828,6 +864,8 @@
         <button type="button" data-track="lecture" class="active">精编讲义</button>
         <button type="button" data-track="bricks">砖块精简</button>
         <button type="button" data-track="transcript">时间戳原文</button>
+        <button type="button" id="nt-side-compare" class="nt-compare-toggle"
+          aria-pressed="false" title="宽屏下左栏讲义、右栏时间戳原文并排对照">并排对照</button>
       </div>
       <button class="btn ghost small" id="nt-toggle-pin">${pinned?"取消置顶":"置顶"}</button>
       <button class="btn small" id="nt-fs-open">⛶ 全屏阅读</button>`;
@@ -846,8 +884,14 @@
       btn.onclick = ()=>{
         if(btn.disabled) return;
         currentLectureTrack = btn.dataset.track || "lecture";
+        if(currentLectureTrack === "transcript") sideBySideCompare = false;
         actions.querySelectorAll("[data-track]").forEach(other=>
           other.classList.toggle("active", other.dataset.track === currentLectureTrack));
+        const cmpBtn = actions.querySelector("#nt-side-compare");
+        if(cmpBtn){
+          cmpBtn.classList.toggle("active", sideBySideCompare);
+          cmpBtn.setAttribute("aria-pressed", sideBySideCompare ? "true" : "false");
+        }
         if(currentLectureView !== "md"){
           setLectureView(panel, slug, lecture, "md");
         }else{
@@ -855,6 +899,32 @@
         }
       };
     });
+    const compareBtn = actions.querySelector("#nt-side-compare");
+    if(compareBtn){
+      compareBtn.onclick = ()=>{
+        if(compareBtn.disabled) return;
+        if(!canWideCompare()){
+          F.toast("并排对照需要 ≥1280px 宽屏，当前视口保持单栏切换");
+          return;
+        }
+        sideBySideCompare = !sideBySideCompare;
+        if(sideBySideCompare && currentLectureTrack === "transcript"){
+          currentLectureTrack = "lecture";
+        }
+        if(sideBySideCompare && !userPinnedList && !listCollapsed){
+          listCollapsed = true;
+          const split = panel.querySelector(".notes-split");
+          if(split) split.classList.add("list-collapsed");
+        }
+        compareBtn.classList.toggle("active", sideBySideCompare);
+        compareBtn.setAttribute("aria-pressed", sideBySideCompare ? "true" : "false");
+        if(currentLectureView !== "md"){
+          setLectureView(panel, slug, lecture, "md");
+        }else{
+          showMarkdown(panel, slug, lecture.stem);
+        }
+      };
+    }
     actions.querySelector("#nt-fs-open").onclick = ()=>openFullscreenReader(
       panel, {kind:"lecture", course:slug, stem});
     bindReaderChrome(panel);
@@ -961,6 +1031,108 @@
       return `## [${label}] ${brick.title || brick.brick_id || "知识砖"}${clock}\n\n${sec}${body}`;
     }).join("\n\n---\n\n");
   }
+  function digestBricksList(bricks){
+    return (bricks || []).filter(brick=>
+      brick && BRICK_DIGEST_KINDS.indexOf(String(brick.kind || "").toLowerCase()) >= 0);
+  }
+  const ASR_UNCERTAIN_RE = /(\[\s*\?\s*\]|\[(?:听不清|未识别|模糊|噪音|背景音|音乐|片段缺失|unclear|inaudible|music|crosstalk)\]|（\s*\?\s*）|（(?:听不清|未识别|模糊)）)/gi;
+  function decorateAsrUncertainties(root){
+    if(!root || typeof document === "undefined" || !document.createTreeWalker) return 0;
+    const bodyBox = root.querySelector(".nt-md-body") || root;
+    const walker = document.createTreeWalker(bodyBox, NodeFilter.SHOW_TEXT, null);
+    const textNodes = [];
+    while(walker.nextNode()) textNodes.push(walker.currentNode);
+    let idx = 0;
+    textNodes.forEach(node=>{
+      const parent = node.parentNode;
+      if(!parent || (parent.closest && parent.closest("pre, code, script, style, .katex, .nt-ts, .nt-asr-flag, .nt-asr-banner"))) return;
+      const text = node.nodeValue || "";
+      ASR_UNCERTAIN_RE.lastIndex = 0;
+      if(!ASR_UNCERTAIN_RE.test(text)) return;
+      ASR_UNCERTAIN_RE.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0, match;
+      while((match = ASR_UNCERTAIN_RE.exec(text))){
+        if(match.index > last){
+          frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+        }
+        const pill = document.createElement("span");
+        pill.className = "nt-asr-flag";
+        pill.dataset.asrIdx = String(idx++);
+        pill.tabIndex = 0;
+        pill.title = "ASR 疑似漏听 / 低置信度片段";
+        pill.textContent = match[0];
+        frag.appendChild(pill);
+        last = ASR_UNCERTAIN_RE.lastIndex;
+      }
+      if(last < text.length){
+        frag.appendChild(document.createTextNode(text.slice(last)));
+      }
+      parent.replaceChild(frag, node);
+    });
+    if(idx > 0 && !root.querySelector(".nt-asr-banner")){
+      const banner = document.createElement("div");
+      banner.className = "nt-asr-banner";
+      banner.innerHTML = `<span>检测到 <b>${idx}</b> 处疑似漏听/不确定片段，可点击跳看</span>
+        <span class="nt-asr-actions">
+          <button type="button" class="btn ghost small" data-asr-prev>上一处</button>
+          <button type="button" class="btn ghost small" data-asr-next>下一处</button>
+          <span class="meta" data-asr-pos>0/${idx}</span>
+        </span>`;
+      bodyBox.insertAdjacentElement("beforebegin", banner);
+      const flags = Array.from(bodyBox.querySelectorAll(".nt-asr-flag"));
+      const posEl = banner.querySelector("[data-asr-pos]");
+      let cursor = -1;
+      const focusFlag = nextIdx => {
+        if(!flags.length) return;
+        cursor = ((nextIdx % flags.length) + flags.length) % flags.length;
+        flags.forEach((el, i)=>el.classList.toggle("nt-asr-current", i === cursor));
+        if(posEl) posEl.textContent = `${cursor + 1}/${flags.length}`;
+        try{ flags[cursor].scrollIntoView({block: "center", behavior: "smooth"}); }
+        catch(e){ flags[cursor].scrollIntoView(); }
+      };
+      banner.querySelector("[data-asr-prev]").onclick = ()=>focusFlag(cursor <= 0 ? flags.length - 1 : cursor - 1);
+      banner.querySelector("[data-asr-next]").onclick = ()=>focusFlag(cursor + 1);
+      flags.forEach((el, i)=>{ el.onclick = ()=>focusFlag(i); });
+    }
+    return idx;
+  }
+  function decorateBricksBasket(root, digestBricks, context){
+    if(!root || !Array.isArray(digestBricks) || !digestBricks.length) return;
+    const renderBars = ()=>{
+      const cardMod = window.FolioForgeItemCard;
+      const basket = window.FolioForgeExamBasket;
+      if(!cardMod || !basket) return;
+      const bodyBox = root.querySelector(".nt-md-body");
+      if(!bodyBox) return;
+      const headings = Array.from(bodyBox.querySelectorAll("h2")).filter(h2 =>
+        h2 === bodyBox.firstElementChild ||
+        (h2.previousElementSibling && h2.previousElementSibling.tagName === "HR"));
+      headings.forEach((h2, idx)=>{
+        const brick = digestBricks[idx];
+        if(!brick || h2.nextElementSibling && h2.nextElementSibling.classList.contains("nt-brick-bar")) return;
+        const bar = document.createElement("div");
+        bar.className = "nt-brick-bar";
+        const item = {
+          item_id: brick.brick_id,
+          kind: brick.kind || "brick",
+          course: (context && context.slug) || "",
+          title: brick.title || brick.brick_id || "",
+          source_stem: (context && context.stem) || brick.lecture_stem || "",
+        };
+        bar.innerHTML = cardMod.metaBadgesHtml(item) + " " +
+          cardMod.basketToggleHtml(item, null, {basket, className: "btn small ghost"});
+        h2.insertAdjacentElement("afterend", bar);
+      });
+      cardMod.bindBasketButtons(bodyBox, null, basket);
+      cardMod.syncButtons(bodyBox, basket);
+    };
+    if(window.FolioForgeItemCard && window.FolioForgeExamBasket){
+      renderBars();
+    }else{
+      ensureSharedBasket(renderBars);
+    }
+  }
   async function loadLectureMarkdown(slug, stem){
     const payload = await loadLecturePayload(slug, stem);
     return String(payload.markdown || "");
@@ -1026,6 +1198,7 @@
     const text = String(value == null ? "" : value).trim();
     if(!text) return null;
     if(/^\d+(?:\.\d+)?$/.test(text)) return Math.max(0, Number(text));
+    if(RT && typeof RT.parseClockSeconds === "function") return RT.parseClockSeconds(text);
     const parts = text.split(":");
     if(parts.length < 2 || parts.length > 3) return null;
     const nums = parts.map(part=>Number(part));
@@ -1308,51 +1481,45 @@
         node.appendChild(badge);
       }
     });
-    const walker = document.createTreeWalker(bodyBox, NodeFilter.SHOW_TEXT, null);
-    const textNodes = [];
-    while(walker.nextNode()) textNodes.push(walker.currentNode);
-    const bracketTest = bareTs
-      ? /(?:\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]|(?:^|\s)(\d{1,2}:[0-5]\d(?::[0-5]\d)?)(?=\s|$|[，。,.、：:]))/
-      : /\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]/;
-    const bracketRe = new RegExp(bracketTest.source, "g");
-    textNodes.forEach(node=>{
-      const text = node.nodeValue || "";
-      if(!bracketTest.test(text)) return;
-      bracketRe.lastIndex = 0;
-      const frag = document.createDocumentFragment();
-      let last = 0, match;
-      while((match = bracketRe.exec(text))){
-        const isBare = bareTs && !match[1] && match[3];
-        let matchStart = match.index;
-        let labelText = "";
-        let start = null;
-        let end = null;
-        if(isBare){
-          const lead = match[0].slice(0, match[0].length - match[3].length);
-          matchStart += lead.length;
-          labelText = match[3];
-          start = parseClockSeconds(match[3]);
-        }else{
-          labelText = match[0].slice(1, -1);
-          start = parseClockSeconds(match[1]);
-          if(match[2] != null) end = parseClockSeconds(match[2]);
-        }
-        if(matchStart > last){
-          frag.appendChild(document.createTextNode(text.slice(last, matchStart)));
-        }
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "nt-ts";
-        btn.dataset.ts = String(start == null ? 0 : start);
-        if(end != null) btn.dataset.tsEnd = String(end);
-        btn.textContent = labelText;
-        frag.appendChild(btn);
-        last = bracketRe.lastIndex;
+    if(RT && typeof RT.decorateTimestamps === "function"){
+      RT.decorateTimestamps(bodyBox, options);
+    }
+  }
+  function annotateAnchorSeconds(root){
+    if(!root) return;
+    root.querySelectorAll(".nt-ts").forEach(btn=>{
+      const sec = Number(btn.dataset.ts);
+      if(!isFinite(sec)) return;
+      const block = btn.closest("p, li, blockquote, h2, h3, h4, div.nt-ts-line") || btn.parentElement;
+      if(block && !block.dataset.anchorSec){
+        block.dataset.anchorSec = String(sec);
       }
-      if(last < text.length){
-        frag.appendChild(document.createTextNode(text.slice(last)));
+    });
+  }
+  function highlightMatchingAnchor(container, targetSec, originCol){
+    if(!container) return;
+    const sec = Number(targetSec);
+    if(!isFinite(sec)) return;
+    container.querySelectorAll(".nt-anchor-active").forEach(el=>el.classList.remove("nt-anchor-active"));
+    [".nt-note-col", ".nt-transcript-col"].forEach(sel=>{
+      const pane = container.querySelector(sel);
+      if(!pane) return;
+      const blocks = Array.from(pane.querySelectorAll("[data-anchor-sec]"));
+      if(!blocks.length) return;
+      let best = null, bestDiff = Infinity;
+      blocks.forEach(b=>{
+        const v = Number(b.dataset.anchorSec);
+        if(!isFinite(v)) return;
+        const diff = v <= sec + 2 ? (sec + 2 - v) : (Math.abs(v - sec) + 5);
+        if(diff < bestDiff){ bestDiff = diff; best = b; }
+      });
+      if(best){
+        best.classList.add("nt-anchor-active");
+        if(originCol && pane !== originCol){
+          try{ best.scrollIntoView({block: "nearest", behavior: "smooth"}); }
+          catch(e){ best.scrollIntoView(); }
+        }
       }
-      if(node.parentNode) node.parentNode.replaceChild(frag, node);
     });
   }
   function bindMediaAndToc(container, sections, media, context){
@@ -1387,6 +1554,7 @@
         });
       }
       setActive(activeIdx);
+      highlightMatchingAnchor(container, target, options.originCol || null);
       const heading = activeIdx >= 0 ? headingNodes.find(
         node=>Number(node.dataset.secIndex) === activeIdx) : null;
       if(heading && options.scrollHeading){
@@ -1401,7 +1569,8 @@
         event.preventDefault();
         const secNode = badge.closest("[data-sec-index]");
         const tocIndex = secNode ? Number(secNode.dataset.secIndex) : null;
-        seekTo(badge.dataset.ts, {tocIndex: tocIndex});
+        const originCol = badge.closest(".nt-note-col, .nt-transcript-col");
+        seekTo(badge.dataset.ts, {tocIndex: tocIndex, originCol: originCol});
         return;
       }
       const tocBtn = event.target.closest(".nt-toc-item");
@@ -1449,6 +1618,9 @@
     const media = mediaInfoFor(payload, parts, source);
     const hasMedia = Boolean(media);
     const hasToc = sections.length > 0;
+    const compareMd = payload && typeof payload.compareTranscriptMd === "string"
+      ? payload.compareTranscriptMd : null;
+    const hasCompare = Boolean(compareMd !== null && canWideCompare());
     const context = {
       slug: (payload && payload.slug) || (currentLecture ? currentLecture.course.slug : ""),
       stem: (payload && payload.stem) || (currentLecture ? currentLecture.lecture.stem : ""),
@@ -1488,8 +1660,11 @@
       </section>`);
     }
     const notePieces = [];
+    if(hasCompare){
+      notePieces.push(`<div class="nt-pane-hd"><span>${payload && payload.digestBricks ? "砖块精简" : "精编讲义"}</span><span class="meta">左栏讲义 · 点击时间戳联动对照</span></div>`);
+    }
     if(parts.head){
-      notePieces.push(`<div class="md nt-md-head">${F.mdToHtml(parts.head)}</div>`);
+      notePieces.push(`<div class="md nt-md-head">${RT.mdToHtml(parts.head)}</div>`);
     }
     if(parts.meta){
       const count = parts.meta.split("\n").filter(line=>{
@@ -1500,31 +1675,63 @@
         <span class="nt-md-meta-tag">采集信息</span>
         <span>主讲 / 时间 / 回放来源等 ${count} 行</span>
         <span class="meta">点击展开</span></summary>
-        <div class="nt-md-meta-body md">${F.mdToHtml(parts.meta)}</div>
+        <div class="nt-md-meta-body md">${RT.mdToHtml(parts.meta)}</div>
       </details>`);
     }
-    notePieces.push(`<div class="md nt-md-body">${F.mdToHtml(parts.body || source)}</div>`);
+    notePieces.push(`<div class="md nt-md-body">${RT.mdToHtml(parts.body || source)}</div>`);
     pieces.push(`<div class="nt-note-col">${notePieces.join("")}</div>`);
+    if(hasCompare){
+      const tParts = splitLectureMarkdown(compareMd);
+      const tBody = tParts.body || compareMd || "> 暂无原文稿。";
+      pieces.push(`<div class="nt-transcript-col" id="nt-transcript-col">
+        <div class="nt-pane-hd"><span>时间戳原文（只读）</span><span class="meta">右栏原文稿 · 自动标疑高亮点</span></div>
+        <div class="md nt-md-body">${RT.mdToHtml(tBody)}</div>
+      </div>`);
+    }
     const gridClass = "nt-reader-grid" + (hasMedia ? " has-media" : "") +
-      (hasToc ? " has-toc" : "");
+      (hasToc ? " has-toc" : "") + (hasCompare ? " has-compare" : "");
     container.innerHTML = `<div class="${gridClass}">${pieces.join("")}</div>`;
-    decorateLectureBody(container, sections,
+    const noteCol = container.querySelector(".nt-note-col");
+    decorateLectureBody(noteCol || container, sections,
       {bareTimestamps: Boolean(payload && payload.bareTimestamps)});
+    if(payload && payload.asrHighlight){
+      decorateAsrUncertainties(noteCol || container);
+    }
+    if(payload && Array.isArray(payload.digestBricks) && payload.digestBricks.length){
+      decorateBricksBasket(noteCol || container, payload.digestBricks, context);
+    }
+    if(hasCompare){
+      const trCol = container.querySelector("#nt-transcript-col");
+      if(trCol){
+        decorateLectureBody(trCol, [], {bareTimestamps: true});
+        decorateAsrUncertainties(trCol);
+        annotateAnchorSeconds(trCol);
+      }
+      annotateAnchorSeconds(noteCol);
+    }
     bindMediaAndToc(container, sections, media, context);
-    F.renderMath(container);
+    RT.renderMath(container);
   }
 
   function syncTrackButtons(panel, payload){
     const bar = panel.querySelector("#nt-track-switch");
     if(!bar) return;
+    const hasTr = payload ? Boolean(payload.has_transcript) : true;
+    if(payload && !hasTr) sideBySideCompare = false;
     bar.querySelectorAll("[data-track]").forEach(btn=>{
       btn.classList.toggle("active", btn.dataset.track === currentLectureTrack);
       if(btn.dataset.track === "transcript" && payload){
-        const has = Boolean(payload.has_transcript);
-        btn.disabled = !has;
-        btn.title = has ? "" : "暂无原文稿";
+        btn.disabled = !hasTr;
+        btn.title = hasTr ? "" : "暂无原文稿";
       }
     });
+    const cmpBtn = bar.querySelector("#nt-side-compare");
+    if(cmpBtn){
+      cmpBtn.disabled = !hasTr;
+      cmpBtn.title = hasTr ? "宽屏下左栏讲义、右栏时间戳原文并排对照" : "暂无原文稿";
+      cmpBtn.classList.toggle("active", Boolean(sideBySideCompare && hasTr && currentLectureTrack !== "transcript"));
+      cmpBtn.setAttribute("aria-pressed", cmpBtn.classList.contains("active") ? "true" : "false");
+    }
   }
 
   async function showMarkdown(panel, slug, stem){
@@ -1539,20 +1746,33 @@
       const baseCtx = Object.assign({}, payload, {
         slug: slug, stem: stem, title: lecture.title || payload.title,
       });
+      const wantCompare = Boolean(sideBySideCompare && payload.has_transcript &&
+        canWideCompare() && currentLectureTrack !== "transcript");
+      let compareTranscriptMd = null;
+      if(wantCompare){
+        try{
+          compareTranscriptMd = await loadLectureTranscript(slug, stem);
+        }catch(err){
+          compareTranscriptMd = "> 原文稿加载失败：" + (err && err.message ? err.message : "");
+        }
+        if(currentLectureView !== "md" || !currentLecture ||
+           currentLecture.lecture.stem !== stem) return;
+      }
       if(currentLectureTrack === "bricks"){
         const bricks = await loadLectureBricks(slug, stem, payload);
         if(currentLectureView !== "md" || !currentLecture ||
            currentLecture.lecture.stem !== stem ||
            currentLectureTrack !== "bricks") return;
-        const digestMd = buildBricksDigestMarkdown(bricks);
+        const digestBricks = digestBricksList(bricks);
+        const digestMd = buildBricksDigestMarkdown(digestBricks);
         if(!digestMd){
           renderLectureMarkdown(body,
             "> 本讲暂无可聚类的定义 / 定理 / 方法 / 例题砖块。",
-            Object.assign({}, baseCtx, {sections: []}));
+            Object.assign({}, baseCtx, {sections: [], compareTranscriptMd}));
           return;
         }
         renderLectureMarkdown(body, digestMd,
-          Object.assign({}, baseCtx, {sections: null}));
+          Object.assign({}, baseCtx, {sections: null, digestBricks, compareTranscriptMd}));
         return;
       }
       if(currentLectureTrack === "transcript"){
@@ -1573,13 +1793,14 @@
             return;
           }
           renderLectureMarkdown(body, transcriptMd,
-            Object.assign({}, baseCtx, {sections: null, bareTimestamps: true}));
+            Object.assign({}, baseCtx, {sections: null, bareTimestamps: true, asrHighlight: true}));
         }catch(err){
           body.innerHTML = `<div class="empty">${esc(err.message || "暂无原文稿")}</div>`;
         }
         return;
       }
-      renderLectureMarkdown(body, payload.markdown, baseCtx);
+      renderLectureMarkdown(body, payload.markdown,
+        Object.assign({}, baseCtx, {compareTranscriptMd}));
     }catch(err){ body.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
   }
 
@@ -1829,6 +2050,7 @@
     lastPanel = panel;
     closeFullscreenReader();
     skeleton(panel);
+    ensureSharedBasket(()=>{});
     load(panel);
   }
 
@@ -1872,6 +2094,14 @@
   });
 
   document.addEventListener("folioforge:tab-change", closeNoteModal);
+  window.addEventListener("resize", ()=>{
+    if(sideBySideCompare && !canWideCompare()){
+      sideBySideCompare = false;
+      if(lastPanel && currentLecture && currentLectureView === "md"){
+        showMarkdown(lastPanel, currentLecture.course.slug, currentLecture.lecture.stem);
+      }
+    }
+  });
 
   F.registerTab("notes", render);
 })();

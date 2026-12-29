@@ -1,16 +1,57 @@
 /* Study Pack · 考试：随机/自选组卷、双卷分离导出、渐进提示、解析渲染与错题入库。 */
 (function(){
   const F = window.FolioForge;
+  const RT = (F && F.richText) || {
+    esc: v => F.esc(v),
+    mdInline: t => (F && F.mdInline ? F.mdInline(t || "") : F.esc(t)),
+    mdToHtml: s => (F && F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s)),
+    renderMath: el => { if(F && F.renderMath) F.renderMath(el); },
+  };
   let EXAM = {courses: []};
   let ANSWERS_OPEN = {};
   let LAST_PANEL = null;
   let PENDING_COURSE = "";
   let BUILDER_MODE = "random";
-  let BASKET = [];
+  let BASKET_UNSUB = null;
 
-  function esc(value){ return F.esc(value); }
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+  function basketItems(slug){
+    const api = window.FolioForgeExamBasket;
+    if(!api) return [];
+    return api.list(slug || "");
+  }
+  function basketItemId(item){
+    return String((item && (item.item_id || item.id)) || "");
+  }
+  function basketSourceType(item){
+    const kind = String((item && (item.source_type || item.kind)) || "").toLowerCase();
+    return kind === "question" ? "question" : "brick";
+  }
+
+  function esc(value){ return RT.esc(value); }
   function badge(cls, text){ return F.badge(cls, text); }
-  function mdInline(text){ return F.mdInline ? F.mdInline(text || "") : esc(text); }
+  function mdInline(text){ return RT.mdInline(text || ""); }
   function clampBlank(value){
     if(value === "" || value === null || value === undefined) return 2;
     const n = Number(value);
@@ -76,11 +117,14 @@
               <div class="sp-custom-list" id="sp-custom-candidates"></div>
             </div>
             <div class="sp-custom-col">
-              <div class="nt-sub-title">已选题目篮（<span id="sp-basket-count">0</span> 题）</div>
+              <div class="nt-sub-title">已选题目篮（<span id="sp-basket-count">0</span> 题<span id="sp-basket-total-meta" class="meta"></span>）</div>
               <div class="toolbar" style="gap:6px">
                 <span class="meta">批量留白行 (0–8)：</span>
                 <input type="number" id="sp-custom-blank-batch" value="2" min="0" max="8" style="width:64px">
                 <button type="button" class="btn small" id="sp-custom-blank-apply">一键设置</button>
+                <button type="button" class="btn ghost small" id="sp-custom-clear">清空本课</button>
+                <label class="meta" style="display:inline-flex;align-items:center;gap:4px">
+                  <input type="checkbox" id="sp-custom-clear-after"> 生成后清空</label>
                 <button type="button" class="btn primary small" id="sp-custom-generate" style="margin-left:auto" disabled>生成自选双卷</button>
               </div>
               <div class="sp-custom-list" id="sp-custom-basket"></div>
@@ -124,16 +168,37 @@
       };
     });
     panel.querySelector("#sp-exam-course").addEventListener("change", ()=>{
-      BASKET = [];
       renderCustomBuilder(panel);
     });
     panel.querySelector("#sp-custom-search").addEventListener("input", ()=>renderCustomCandidates(panel));
     panel.querySelector("#sp-custom-source").addEventListener("change", ()=>renderCustomCandidates(panel));
     panel.querySelector("#sp-custom-blank-apply").onclick = ()=>{
       const val = clampBlank(panel.querySelector("#sp-custom-blank-batch").value);
-      BASKET = BASKET.map(item=>Object.assign({}, item, {blank_lines: val}));
+      const course = selectedCourse(panel);
+      const api = window.FolioForgeExamBasket;
+      if(api && course){
+        api.setAllBlankLines(course.slug, val);
+      }
       renderCustomBasket(panel);
     };
+    const clearBtn = panel.querySelector("#sp-custom-clear");
+    if(clearBtn){
+      clearBtn.onclick = ()=>{
+        const course = selectedCourse(panel);
+        const api = window.FolioForgeExamBasket;
+        if(api && course) api.clear(course.slug);
+        renderCustomBuilder(panel);
+      };
+    }
+    if(BASKET_UNSUB){ BASKET_UNSUB(); BASKET_UNSUB = null; }
+    ensureSharedBasket(()=>{
+      if(window.FolioForgeExamBasket){
+        BASKET_UNSUB = window.FolioForgeExamBasket.subscribe(()=>{
+          if(LAST_PANEL && BUILDER_MODE === "custom") renderCustomBuilder(LAST_PANEL);
+        });
+      }
+      if(LAST_PANEL && BUILDER_MODE === "custom") renderCustomBuilder(LAST_PANEL);
+    });
   }
 
   function renderCustomBuilder(panel){
@@ -148,7 +213,8 @@
     const pool = customPool(course);
     const query = String((panel.querySelector("#sp-custom-search") || {}).value || "").trim().toLowerCase();
     const srcFilter = String((panel.querySelector("#sp-custom-source") || {}).value || "all");
-    const pickedKeys = new Set(BASKET.map(item=>`${item.source_type}|${item.id}`));
+    const basket = basketItems(course ? course.slug : "");
+    const pickedKeys = new Set(basket.map(item=>`${basketSourceType(item)}|${basketItemId(item)}`));
     const filtered = pool.filter(item=>{
       if(srcFilter !== "all" && item.source_type !== srcFilter) return false;
       if(!query) return true;
@@ -176,22 +242,25 @@
           data-pick-cand="${esc(key)}">${picked ? "移出" : "+ 选入"}</button>
       </div>`;
     }).join("");
-    F.renderMath(box);
+    RT.renderMath(box);
     box.querySelectorAll("[data-pick-cand]").forEach(btn=>{
       btn.onclick = ()=>{
         const key = btn.dataset.pickCand;
-        const idx = BASKET.findIndex(row=>`${row.source_type}|${row.id}` === key);
-        if(idx >= 0){
-          BASKET.splice(idx, 1);
-        }else{
-          const found = pool.find(row=>`${row.source_type}|${row.id}` === key);
-          if(found){
-            const batchEl = panel.querySelector("#sp-custom-blank-batch");
-            BASKET.push(Object.assign({}, found, {
-              blank_lines: clampBlank(batchEl ? batchEl.value : 2),
-            }));
-          }
-        }
+        const api = window.FolioForgeExamBasket;
+        const cSlug = course ? course.slug : "";
+        const found = pool.find(row=>`${row.source_type}|${row.id}` === key);
+        if(!api || !found || !cSlug) return;
+        const batchEl = panel.querySelector("#sp-custom-blank-batch");
+        const res = api.toggle({
+          item_id: found.id,
+          kind: found.source_type === "brick" ? (found.kind || "brick") : "question",
+          course: cSlug,
+          title: found.title || found.id,
+          source_stem: found.lecture_stem || "",
+          blank_lines: clampBlank(batchEl ? batchEl.value : 2),
+          exam_scope: found.exam_scope || "",
+        });
+        if(res && !res.ok && res.reason === "limit") F.toast("组卷篮最多保存 100 道题");
         renderCustomBuilder(panel);
       };
     });
@@ -200,22 +269,36 @@
   function renderCustomBasket(panel){
     const box = panel.querySelector("#sp-custom-basket");
     const countEl = panel.querySelector("#sp-basket-count");
+    const totalMetaEl = panel.querySelector("#sp-basket-total-meta");
     const runBtn = panel.querySelector("#sp-custom-generate");
-    if(countEl) countEl.textContent = String(BASKET.length);
-    if(runBtn) runBtn.disabled = BASKET.length === 0;
+    const course = selectedCourse(panel);
+    const cSlug = course ? course.slug : "";
+    const basket = basketItems(cSlug);
+    const allCount = window.FolioForgeExamBasket ? window.FolioForgeExamBasket.count("") : basket.length;
+    const pool = customPool(course);
+    const scopeByKey = {};
+    pool.forEach(row=>{ scopeByKey[`${row.source_type}|${row.id}`] = String(row.exam_scope || "").toLowerCase(); });
+    if(countEl) countEl.textContent = String(basket.length);
+    if(totalMetaEl){
+      totalMetaEl.textContent = allCount > basket.length ? ` · 跨课程共 ${allCount} 题` : "";
+    }
+    if(runBtn) runBtn.disabled = basket.length === 0;
     if(!box) return;
-    if(!BASKET.length){
-      box.innerHTML = `<div class="empty">从左侧勾选题目或例题砖块加入已选题目篮。</div>`;
+    if(!basket.length){
+      box.innerHTML = `<div class="empty">从左侧勾选题目，或在「笔记 / 速读 / 刷题」视图点「+ 加入组卷篮」。</div>`;
       return;
     }
-    box.innerHTML = BASKET.map((item, idx)=>{
-      const isExcluded = String(item.exam_scope || "").toLowerCase() === "excluded";
+    box.innerHTML = basket.map((item, idx)=>{
+      const itemId = basketItemId(item);
+      const srcType = basketSourceType(item);
+      const scope = String(item.exam_scope || scopeByKey[`${srcType}|${itemId}`] || "").toLowerCase();
+      const isExcluded = scope === "excluded";
       return `<div class="sp-basket-row" data-basket-idx="${idx}">
         <span class="nt-picked-order">${idx + 1}</span>
         <div class="grow">
           <div><b>${mdInline(item.title)}</b>
             ${isExcluded ? `<span class="sp-scope-warn">excluded 范围提醒</span>` : ""}</div>
-          <div class="meta">${esc(item.source_type === "brick" ? "知识砖" : "题库")} · ${esc(item.id)}</div>
+          <div class="meta">${esc(srcType === "brick" ? "知识砖" : "题库")} · ${esc(itemId)}${item.source_stem ? " · " + esc(item.source_stem) : ""}</div>
         </div>
         <label class="meta" style="display:inline-flex;align-items:center;gap:4px">留白
           <input type="number" min="0" max="8" value="${clampBlank(item.blank_lines)}"
@@ -223,35 +306,42 @@
         <button type="button" class="btn ghost small" data-basket-move="${idx}|-1"
           ${idx === 0 ? "disabled" : ""}>↑</button>
         <button type="button" class="btn ghost small" data-basket-move="${idx}|1"
-          ${idx === BASKET.length - 1 ? "disabled" : ""}>↓</button>
+          ${idx === basket.length - 1 ? "disabled" : ""}>↓</button>
         <button type="button" class="btn ghost small" data-basket-drop="${idx}">移除</button>
       </div>`;
     }).join("");
-    F.renderMath(box);
+    RT.renderMath(box);
     box.querySelectorAll("[data-basket-blank]").forEach(input=>{
       input.onchange = ()=>{
         const idx = Number(input.dataset.basketBlank);
-        if(BASKET[idx]){
-          BASKET[idx].blank_lines = clampBlank(input.value);
-          input.value = String(BASKET[idx].blank_lines);
+        const row = basket[idx];
+        const api = window.FolioForgeExamBasket;
+        if(row && api){
+          const next = api.setBlankLines(cSlug, basketItemId(row), input.value, row.kind);
+          if(next != null) input.value = String(next);
         }
       };
     });
     box.querySelectorAll("[data-basket-move]").forEach(btn=>{
       btn.onclick = ()=>{
         const parts = btn.dataset.basketMove.split("|").map(Number);
-        const from = parts[0], to = parts[0] + parts[1];
-        if(to < 0 || to >= BASKET.length) return;
-        const row = BASKET.splice(from, 1)[0];
-        BASKET.splice(to, 0, row);
-        renderCustomBasket(panel);
+        const row = basket[parts[0]];
+        const api = window.FolioForgeExamBasket;
+        if(row && api){
+          api.move(cSlug, basketItemId(row), parts[1], row.kind);
+          renderCustomBasket(panel);
+        }
       };
     });
     box.querySelectorAll("[data-basket-drop]").forEach(btn=>{
       btn.onclick = ()=>{
         const idx = Number(btn.dataset.basketDrop);
-        BASKET.splice(idx, 1);
-        renderCustomBuilder(panel);
+        const row = basket[idx];
+        const api = window.FolioForgeExamBasket;
+        if(row && api){
+          api.remove(cSlug, basketItemId(row), row.kind);
+          renderCustomBuilder(panel);
+        }
       };
     });
   }
@@ -286,7 +376,7 @@
           </div>`).join("")}
           </div></details>` : ""}
       </div>`).join("");
-    F.renderMath(statsBox);
+    RT.renderMath(statsBox);
     if(BUILDER_MODE === "custom") renderCustomBuilder(panel);
   }
 
@@ -329,7 +419,7 @@
         ${question.range_warning ? `<span class="sp-scope-warn">excluded 范围提醒</span>` : ""}</div>
       <div class="meta">${esc(qid)} · ${esc(question.chapter || "")} ·
         难度 ${question.difficulty}</div>
-      ${question.stem_md ? `<div class="md question-stem">${F.mdToHtml(question.stem_md)}</div>` : ""}
+      ${question.stem_md ? `<div class="md question-stem">${RT.mdToHtml(question.stem_md)}</div>` : ""}
       <div class="actions">
         ${[1, 2, 3].map(level=>`<button class="btn small" data-hint="${esc(qid)}"
           data-level="${level}">提示 ${level}</button>`).join("")}
@@ -341,7 +431,7 @@
       </div>
       <div class="md exam-hint" id="sp-hint-${safeId}"></div>
       ${question.answer_md ? `<div class="md exam-answer" id="sp-answer-${safeId}" style="display:none">
-        <b>解析</b>${F.mdToHtml(question.answer_md)}</div>` : ""}
+        <b>解析</b>${RT.mdToHtml(question.answer_md)}</div>` : ""}
     </div>`;
   }
 
@@ -383,7 +473,7 @@
     paperBox.innerHTML = `<h3>${esc(paper.paper_title || paper.exam_id)} · 限时 ${paper.duration_min} 分钟</h3>
       ${artifactsBarHtml(result, paper)}
       ${paper.questions.map((question, index)=>questionCard(question, index)).join("")}`;
-    F.renderMath(paperBox);
+    RT.renderMath(paperBox);
     paperBox.querySelectorAll("button[data-hint]").forEach(btn=>{
       btn.onclick = async ()=>{
         try{
@@ -392,8 +482,8 @@
           const safeId = btn.dataset.hint.replace(/[^A-Za-z0-9_-]/g, "_");
           const target = document.getElementById("sp-hint-" + safeId);
           target.innerHTML = `<b>提示 ${data.level}/3</b>` +
-            F.mdToHtml(data.hint || "（空）");
-          F.renderMath(target);
+            RT.mdToHtml(data.hint || "（空）");
+          RT.renderMath(target);
         }catch(err){ F.toast(err.message); }
       };
     });
@@ -405,7 +495,7 @@
         const open = target.style.display === "none";
         target.style.display = open ? "" : "none";
         btn.textContent = open ? "收起解析" : "显示解析";
-        if(open) F.renderMath(target);
+        if(open) RT.renderMath(target);
       };
     });
     paperBox.querySelectorAll("button[data-grade]").forEach(btn=>{
@@ -438,13 +528,15 @@
   async function generateCustom(panel){
     const course = panel.querySelector("#sp-exam-course").value;
     if(!course){ F.toast("请先新建空间或加载演示数据"); return; }
-    if(!BASKET.length){ F.toast("请先在左侧选择至少 1 道题目或知识砖"); return; }
+    const api = window.FolioForgeExamBasket;
+    const basket = api ? api.list(course) : [];
+    if(!basket.length){ F.toast("请先加入至少 1 道题目或知识砖"); return; }
     const btn = panel.querySelector("#sp-custom-generate");
     if(btn) btn.disabled = true;
     try{
-      const selected_items = BASKET.map(item=>({
-        id: item.id,
-        source_type: item.source_type,
+      const selected_items = api ? api.toSelectedItems(course) : basket.map(item=>({
+        id: basketItemId(item),
+        source_type: basketSourceType(item),
         blank_lines: clampBlank(item.blank_lines),
       }));
       const result = await F.action("exam.paper", {
@@ -455,11 +547,16 @@
         selected_items,
       });
       paintGeneratedPaper(panel, result);
+      const clearAfter = panel.querySelector("#sp-custom-clear-after");
+      if(clearAfter && clearAfter.checked && api){
+        api.clear(course);
+        renderCustomBuilder(panel);
+      }
       F.toast("已生成自选双卷（学生原卷 / 教师解析卷）");
     }catch(err){
       F.toast(err.message);
     }finally{
-      if(btn) btn.disabled = BASKET.length === 0;
+      if(btn) btn.disabled = basketItems(course).length === 0;
     }
   }
 

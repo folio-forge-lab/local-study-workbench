@@ -5,7 +5,14 @@
 (function(){
   const F = window.FolioForge;
   if(!F) return;
-  const esc = value => F.esc(value);
+  const RT = F.richText || {
+    esc: v => F.esc(v),
+    mdInline: t => (F.mdInline ? F.mdInline(t || "") : F.esc(t)),
+    mdToHtml: s => (F.mdToHtml ? F.mdToHtml(s || "") : F.esc(s)),
+    renderMath: el => { if(F.renderMath) F.renderMath(el); },
+    renderRichMd: null,
+  };
+  const esc = value => RT.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
 
   const SOURCE_FILTERS = [
@@ -31,6 +38,39 @@
   const CONFIDENT_LEVELS = ["exact", "method"];
 
   let bridge = null;
+  function ensureSharedBasket(cb){
+    if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
+      window.FolioForgeExamBasket.init().catch(()=>{});
+      if(cb) cb();
+      return Promise.resolve();
+    }
+    if(!window.__spSharedModulesPromise){
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const loadJs = src => (F && typeof F.loadScript === "function"
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const s = document.createElement("script");
+            s.src = src; s.onload = resolve; s.onerror = reject;
+            document.head.appendChild(s);
+          }));
+      window.__spSharedModulesPromise = loadJs("/plugin-assets/study_pack/web/shared/exam_basket.js?v=" + encodeURIComponent(ver))
+        .then(()=>loadJs("/plugin-assets/study_pack/web/shared/item_card.js?v=" + encodeURIComponent(ver)))
+        .then(()=>window.FolioForgeExamBasket && window.FolioForgeExamBasket.init().catch(()=>{}))
+        .catch(()=>{ window.__spSharedModulesPromise = null; });
+    }
+    return window.__spSharedModulesPromise.then(()=>{ if(cb) cb(); });
+  }
+  function drillBasketPayload(problem){
+    const noteAnchor = (problem && problem.note_anchor) || {};
+    return {
+      item_id: problem && problem.problem_id,
+      kind: (problem && problem.source_type) || "question",
+      course: D.slug || "",
+      title: (problem && (problem.title || problem.problem_id)) || "",
+      source_stem: noteAnchor.lecture_stem || (problem && problem.lecture_stem) || "",
+      exam_scope: (problem && problem.exam_scope) || "",
+    };
+  }
   const D = {
     active: false, slug: "", session: null, summary: null,
     buckets: null, resumeOffer: false, busy: false,
@@ -386,65 +426,14 @@
     return {body: raw, disclaimer: ""};
   }
 
-  function extractBoxedAll(inner){
-    let text = String(inner || "");
-    const contents = [];
-    let guard = 0;
-    while(guard++ < 20){
-      const idx = text.indexOf("\\boxed");
-      if(idx < 0) break;
-      let pos = idx + "\\boxed".length;
-      while(pos < text.length && /\s/.test(text[pos])) pos++;
-      if(text[pos] !== "{"){ text = text.slice(0, idx) + text.slice(idx + 6); continue; }
-      let depth = 0, end = -1;
-      for(let i = pos; i < text.length; i++){
-        const ch = text[i];
-        if(ch === "{") depth++;
-        else if(ch === "}"){
-          depth--;
-          if(depth === 0){ end = i; break; }
-        }
-      }
-      if(end < 0) break;
-      const content = text.slice(pos + 1, end).trim();
-      contents.push(content);
-      text = text.slice(0, idx) + content + text.slice(end + 1);
-    }
-    return {text: text.trim(), contents: contents};
-  }
-
-  function mathBoxedPreprocess(md){
-    const boxes = [];
-    const mathRe = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g;
-    let out = String(md || "").replace(mathRe, (match, display, inline)=>{
-      const inner = display !== undefined ? display : inline;
-      if(!inner || inner.indexOf("\\boxed") < 0) return match;
-      const extracted = extractBoxedAll(inner);
-      const content = extracted.text.trim() || (extracted.contents[0] || "");
-      if(!content) return "";
-      const idx = boxes.push(content) - 1;
-      return `@@SPCONCL${idx}@@`;
-    });
-    if(out.indexOf("\\boxed") >= 0){
-      const extracted = extractBoxedAll(out);
-      out = extracted.text;
-    }
-    /* 结论块自成一行的视觉块：去掉紧贴其后的孤立句号/分号，避免下一行只剩标点 */
-    out = out.replace(/(@@SPCONCL\d+@@)[。．.；;]+/g, "$1");
-    return {md: out, boxes: boxes};
-  }
-
   function renderRichMd(el, md){
     if(!el) return;
-    const processed = mathBoxedPreprocess(md);
-    let html = F.mdToHtml(processed.md);
-    processed.boxes.forEach((content, idx)=>{
-      const token = `@@SPCONCL${idx}@@`;
-      const boxHtml = `<span class="sp-conclusion" role="note"><span class="sp-conclusion-tag">结论</span><span class="sp-conclusion-math">$$${esc(content)}$$</span></span>`;
-      html = html.split(token).join(boxHtml);
-    });
-    el.innerHTML = html;
-    F.renderMath(el);
+    if(typeof RT.renderRichMd === "function"){
+      RT.renderRichMd(el, md, {conclusionClass: "sp-conclusion", sanitize: false, promoteDisplay: false, normalizeBlocks: false});
+      return;
+    }
+    el.innerHTML = RT.mdToHtml(md || "");
+    RT.renderMath(el);
   }
 
   function kpDrawerShell(problem){
@@ -493,7 +482,7 @@
     const confHtml = conf ? ` <span class="sp-conf-chip ${CONFIDENT_LEVELS.includes(conf) ? "high" : "low"}">匹配置信：${esc(conf)}</span>` : "";
     return `${anchorHtml}${compHtml}${confHtml}
       ${brickHtml || `<div class="empty">未找到关联知识砖；可用看板全局搜索。</div>`}
-      ${data.pitfall_md ? `<div class="sec-title">考前暗示与易错点</div><div class="md">${F.mdToHtml(data.pitfall_md)}</div>` : ""}
+      ${data.pitfall_md ? `<div class="sec-title">考前暗示与易错点</div><div class="md">${RT.mdToHtml(data.pitfall_md)}</div>` : ""}
       <div class="sp-kp-video">
         ${(data.cheatsheet || {}).exists ? `<button class="btn small" data-kp-cheatsheet="${esc(slug)}">精简 CheatSheet</button>` : ""}
         ${lecture.stem ? `<button class="btn small ghost" data-kp-lecture="${esc(slug)}|${esc(lecture.stem)}">本题讲义原文</button>` : ""}
@@ -1129,7 +1118,7 @@
       </div>`;
     }
     const pitfallHtml = (state.revealed && problem.pitfall_md)
-      ? `<div class="sec-title" style="margin-top:8px">考前暗示与易错点</div><div class="md">${F.mdToHtml(problem.pitfall_md)}</div>` : "";
+      ? `<div class="sec-title" style="margin-top:8px">考前暗示与易错点</div><div class="md">${RT.mdToHtml(problem.pitfall_md)}</div>` : "";
 
     const solJob = D.jobs.solution ? D.jobs.solution[solKey] : null;
     let aiSolutionControls = "";
@@ -1216,6 +1205,11 @@
     const kpJumpBtn = (tbMeta.section_id || tbMeta.chapter_id)
       ? `<button type="button" class="btn small sp-kp-btn" data-kp-from-drill data-kp-section="${esc(tbMeta.section_id || "")}" data-kp-chapter="${esc(tbMeta.chapter_id || "")}">${tbMeta.section_id ? "本节知识点" : "本章知识点"}</button>`
       : "";
+    const cardMod = window.FolioForgeItemCard;
+    const basket = window.FolioForgeExamBasket;
+    const basketBtnHtml = cardMod
+      ? cardMod.basketToggleHtml(drillBasketPayload(problem), null, {basket, className: "btn small ghost"})
+      : "";
     box.innerHTML = drillHeadHtml("做题检漏",
         badge("blue", tier) + sourceBadge(problem) +
         (problem.cross ? badge("slate", "跨专题") : "") +
@@ -1250,6 +1244,7 @@
         </div>
         <div class="sp-drill-ai-row">
           ${variantControl}
+          ${basketBtnHtml}
         </div>
         <span class="sp-drill-keys" data-drill-keys>快捷键：Space 提示/答案 · 1/2/3 红/黄/绿 · ←/→ 上一题/下一题 · k 知识点</span>
       </div>
@@ -1275,7 +1270,19 @@
       const solSelf = box.querySelector("[data-ai-sol-selfcheck]");
       if(solSelf) renderRichMd(solSelf, cachedSol.self_check || "");
     }
-    F.renderMath(box);
+    RT.renderMath(box);
+    ensureSharedBasket(()=>{
+      const cMod = window.FolioForgeItemCard;
+      const bApi = window.FolioForgeExamBasket;
+      if(!cMod || !bApi) return;
+      const aiRow = box.querySelector(".sp-drill-ai-row");
+      if(aiRow && !aiRow.querySelector("[data-basket-toggle]")){
+        aiRow.insertAdjacentHTML("beforeend",
+          cMod.basketToggleHtml(drillBasketPayload(problem), null, {basket: bApi, className: "btn small ghost"}));
+      }
+      cMod.bindBasketButtons(box, null, bApi);
+      cMod.syncButtons(box, bApi);
+    });
 
     /* 懒加载只读 AI 缓存（不触发任何 LLM 调用） */
     if(!D.aiFetched[solKey]){
@@ -1836,7 +1843,19 @@
       box.innerHTML = homeHeaderHtml(slug, course, null, null)
         + entryHtml(slug, course, meta);
       bindEntry(panel, box, slug);
-      F.renderMath(box);
+      RT.renderMath(box);
+    ensureSharedBasket(()=>{
+      const cMod = window.FolioForgeItemCard;
+      const bApi = window.FolioForgeExamBasket;
+      if(!cMod || !bApi) return;
+      const aiRow = box.querySelector(".sp-drill-ai-row");
+      if(aiRow && !aiRow.querySelector("[data-basket-toggle]")){
+        aiRow.insertAdjacentHTML("beforeend",
+          cMod.basketToggleHtml(drillBasketPayload(problem), null, {basket: bApi, className: "btn small ghost"}));
+      }
+      cMod.bindBasketButtons(box, null, bApi);
+      cMod.syncButtons(box, bApi);
+    });
       return;
     }
     const stats = data.stats || {};
@@ -1862,7 +1881,19 @@
       <div id="sp-library-area" class="sp-home-library" hidden></div>`;
     box.innerHTML = homeHeaderHtml(slug, course, data, stats) + noteHtml + tabs
       + stageBody + tools;
-    F.renderMath(box);
+    RT.renderMath(box);
+    ensureSharedBasket(()=>{
+      const cMod = window.FolioForgeItemCard;
+      const bApi = window.FolioForgeExamBasket;
+      if(!cMod || !bApi) return;
+      const aiRow = box.querySelector(".sp-drill-ai-row");
+      if(aiRow && !aiRow.querySelector("[data-basket-toggle]")){
+        aiRow.insertAdjacentHTML("beforeend",
+          cMod.basketToggleHtml(drillBasketPayload(problem), null, {basket: bApi, className: "btn small ghost"}));
+      }
+      cMod.bindBasketButtons(box, null, bApi);
+      cMod.syncButtons(box, bApi);
+    });
     bindWrittenHome(panel, box, slug, data);
   }
 
