@@ -628,6 +628,43 @@ async function testChatFetchNoRetryAndLongTimeout() {
   assert.ok(delays.indexOf(15000) >= 0, "other requests keep the default 15s timeout");
 }
 
+async function testLoopbackOriginLocksCurrentAndSkipsLanProbes() {
+  const loopbackHost = ["127", "0", "0", "1"].join(".");
+  const localOrigin = "http://" + loopbackHost + ":8765";
+  const calls = [];
+  const router = new core.BridgeRouter({
+    storage: makeStorage({
+      folioforge_bridge_endpoints: JSON.stringify({
+        version: 1,
+        endpoints: [
+          { kind: "lan", url: "http://192.0.2.55:8765", priority: 1 },
+          { kind: "mesh", url: "http://100.64.0.9:8765", priority: 2 }
+        ]
+      })
+    }),
+    origin: localOrigin,
+    fetchImpl: (url) => {
+      calls.push(url);
+      return Promise.resolve(jsonResponse(200, { ok: true }));
+    },
+    autoListeners: false,
+    sleep: () => Promise.resolve(),
+    now: () => 9000000,
+    timers: { setTimeout: () => 1, clearTimeout: () => undefined }
+  });
+  assert.strictEqual(router.localOriginLock, true);
+  assert.strictEqual(router.activeUrl, localOrigin);
+  router.refreshEndpointsFromServer([
+    { kind: "lan", url: "http://192.0.2.55:8765", priority: 1 }
+  ]);
+  const raced = await router.race();
+  assert.strictEqual(raced.url, localOrigin);
+  await router.bridgeFetch("/api/today", { method: "GET" });
+  assert.ok(calls.length >= 1);
+  assert.ok(calls.every(u => u.startsWith(localOrigin + "/")),
+    "loopback origin must not fire duplicate cross-origin LAN requests: " + JSON.stringify(calls));
+}
+
 (async function main() {
   const tests = [
     testNormalizeEndpoints,
@@ -640,6 +677,7 @@ async function testChatFetchNoRetryAndLongTimeout() {
     testHttp401And429AreIsolatedFromCircuitBreaker,
     testPublicHttpsOriginLocksCurrentAndSkipsLanMeshProbes,
     testPublicOriginFallbackOnlyAfterNetworkFailureWith1200msTimeout,
+    testLoopbackOriginLocksCurrentAndSkipsLanProbes,
     testBridgeFetchAllUnreachableThrowsOffline,
     testChatFetchNoRetryAndLongTimeout,
     testForegroundResetsBreakerAndNotifies,

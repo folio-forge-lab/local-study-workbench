@@ -87,11 +87,11 @@ PAGE = r"""<!doctype html>
 })();
 </script>
 <title>FolioForge · 个人事务与空间工作台</title>
-<link rel="stylesheet" href="/assets/katex/katex.min.css">
+<link rel="stylesheet" href="/assets/katex/katex.min.css?v=__FOLIO_ASSET_V__">
 <style>
 :root{
   --bg:#f5f7fb;--card:#ffffff;--ink:#1d1d1f;--text:#27272a;
-  --muted:#64748b;--faint:#94a3b8;--line:#e6e8ef;--line-2:#d0d5e2;
+  --muted:#64748b;--faint:#64748b;--line:#e6e8ef;--line-2:#d0d5e2;
   --soft:#f2f4f8;--soft-2:#e5e9f2;
   --blue:#2563eb;--blue-hover:#1d4ed8;--blue-soft:rgba(37,99,235,.09);
   --blue-ring:rgba(37,99,235,.16);
@@ -177,8 +177,8 @@ button{font:inherit}
   .topbar .brand b{font-size:14px}
   .topbar .brand small{display:none}
   .topbar .tabs{gap:2px;padding:1px 0}
-  .topbar .tab{padding:5px 8px;font-size:12.5px;min-height:30px;border-radius:8px}
-  .topbar .tab .tab-icon{margin-right:3px;font-size:11px}
+  .topbar .tab{padding:5px 7px;font-size:12.5px;min-height:30px;border-radius:8px}
+  .topbar .tab .tab-icon{margin-right:2px;font-size:11px}
   .topbar .tab .tab-unread{margin-left:3px;min-width:15px;height:15px;
     line-height:15px;font-size:10px;padding:0 4px}
   .topbar .top-actions{gap:4px}
@@ -189,7 +189,8 @@ button{font:inherit}
   .topbar .top-actions .svc{gap:4px;padding:3px 7px;font-size:11.5px}
 }
 @media(max-width:1366px){
-  .topbar .tab{padding:5px 6px}
+  .topbar .tab{padding:5px 6px;font-size:12px}
+  .topbar .tab .tab-icon{display:none}
   .topbar .top-actions{gap:3px}
   .topbar .top-actions .btn{padding:4px 6px;font-size:11.5px}
   .topbar .top-actions .semester-select{max-width:104px}
@@ -743,7 +744,8 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .queue-content{white-space:pre-wrap;word-break:break-word;color:var(--text);
   background:var(--soft);border-radius:8px;padding:7px 9px;margin-top:6px;font-size:12px}
 .brief-text{white-space:pre-wrap;font:12px/1.65 ui-monospace,Consolas,monospace;
-  background:var(--soft);border-radius:8px;padding:9px 10px;max-height:260px;overflow:auto}
+  background:var(--soft);border-radius:8px;padding:9px 10px;max-height:260px;overflow:auto;
+  min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .sync-entry{border-top:1px dashed var(--line);padding:7px 0}
 .sync-entry:first-child{border-top:0}
 .gsearch-result{border-top:1px dashed var(--line);padding:9px 6px;border-radius:8px;cursor:pointer}
@@ -771,7 +773,10 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .media-preview{display:block;border-radius:10px;background:#000;max-height:70vh;width:100%}
 .media-preview.audio{background:var(--soft);padding:8px}
 .nt-reader-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
-.nt-reader-grid.has-media{grid-template-columns:190px minmax(240px,0.9fr) minmax(0,1.5fr)}
+.nt-reader-grid.has-media{grid-template-columns:240px minmax(0,1fr)}
+.nt-reader-grid.has-media .nt-media-col{grid-column:1;grid-row:1}
+.nt-reader-grid.has-media .nt-toc-col{grid-column:1;grid-row:2;position:static;max-height:42vh}
+.nt-reader-grid.has-media .nt-note-col{grid-column:2;grid-row:1 / span 2}
 .nt-reader-grid.has-toc:not(.has-media){grid-template-columns:200px minmax(0,1fr)}
 .nt-toc-col{position:sticky;top:0;align-self:start;border:1px solid var(--line);
   border-radius:12px;padding:9px 10px;background:#fbfcff;max-height:72vh;overflow:auto}
@@ -817,7 +822,18 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 @media(max-width:1100px){
   .nt-reader-grid.has-media,.nt-reader-grid.has-toc:not(.has-media){
     grid-template-columns:minmax(0,1fr)}
-  .nt-toc-col{position:static;max-height:none}
+  .nt-reader-grid.has-media .nt-media-col,
+  .nt-reader-grid.has-media .nt-toc-col,
+  .nt-reader-grid.has-media .nt-note-col{grid-column:auto;grid-row:auto}
+  .nt-toc-col,.nt-reader-grid.has-media .nt-toc-col{position:static;max-height:none}
+}
+@container (max-width:820px){
+  .nt-reader-grid.has-media,.nt-reader-grid.has-toc:not(.has-media){
+    grid-template-columns:minmax(0,1fr)}
+  .nt-reader-grid.has-media .nt-media-col,
+  .nt-reader-grid.has-media .nt-toc-col,
+  .nt-reader-grid.has-media .nt-note-col{grid-column:auto;grid-row:auto}
+  .nt-toc-col,.nt-reader-grid.has-media .nt-toc-col{position:static;max-height:none}
 }
 @media(max-width:767px){
   .nt-reader-grid.has-media,.nt-reader-grid.has-toc:not(.has-media){
@@ -856,7 +872,9 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .nt-course-main{min-width:0;flex:1}
 .nt-course-name{font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nt-star{border:0;background:transparent;color:var(--faint);font-size:16px;cursor:pointer;
-  line-height:1;padding:2px;flex:none}
+  line-height:1;padding:4px;min-width:28px;min-height:28px;display:inline-flex;
+  align-items:center;justify-content:center;border-radius:6px;flex:none}
+.nt-star:hover{background:var(--soft)}
 .nt-star.on{color:#d97706}
 .nt-pin-item{display:flex;align-items:center;gap:10px;border:1px solid var(--line);
   border-radius:10px;padding:8px 10px;margin:6px 0;background:#fcfdff}
@@ -880,7 +898,7 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .nt-lec-title{font-weight:600;font-size:12.5px;flex:1;min-width:100px}
 .nt-pin-btn{min-height:26px;padding:2px 7px}
 .notes-reader{min-height:740px}
-.nt-reader-body{height:calc(100vh - 170px);min-height:740px;overflow:auto}
+.nt-reader-body{height:calc(100vh - 170px);min-height:740px;overflow:auto;container-type:inline-size}
 .nt-pdf{height:100%;width:100%;border:0;border-radius:10px;background:var(--soft)}
 .notes-split.list-collapsed{grid-template-columns:minmax(0,1fr)}
 .notes-split.list-collapsed .nt-listcard{display:none}
@@ -1020,6 +1038,7 @@ body.nt-fs-open{overflow:hidden}
 .nt-chip{border:1px solid var(--line-2);background:#fff;color:var(--muted);
   border-radius:999px;padding:3px 10px;font-size:11.5px;cursor:pointer}
 .nt-chip.active{background:var(--blue-soft);border-color:var(--blue);color:var(--blue);font-weight:600}
+.sp-course-select,#sp-exam-course,#sp-ingest-course{min-width:180px;max-width:100%}
 .sp-custom-builder{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
 .sp-custom-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:780px){.sp-custom-grid{grid-template-columns:1fr}}
@@ -1154,11 +1173,12 @@ body.nt-fs-open{overflow:hidden}
 .cal-steps{margin:4px 0;padding-left:20px;font-size:12.5px;line-height:1.7}
 @media(max-width:960px){.cal-form{grid-template-columns:1fr}}
 
-.space-card>summary.space-hd{list-style:none;cursor:pointer}
-.space-card>summary.space-hd::-webkit-details-marker{display:none}
-.space-card>summary.space-hd::before{content:"▸";color:var(--faint);font-size:12px;
-  transition:transform .15s ease;align-self:flex-start;margin-top:5px}
-.space-card[open]>summary.space-hd::before{transform:rotate(90deg)}
+.space-card .space-toggle{display:flex;align-items:flex-start;gap:8px;flex:1 1 240px;min-width:0;
+  border:0;background:transparent;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.space-card .space-toggle::before{content:"▸";color:var(--faint);font-size:12px;margin-top:5px;
+  transition:transform .15s ease;flex:none;display:inline-block}
+.space-card.is-open .space-toggle::before{transform:rotate(90deg)}
+.space-details>summary.sr-only-summary,.acc-inner>summary.sr-only-summary{display:none}
 
 /* ---------- 概览：KPI 胶囊 + 双栏驾驶舱 ---------- */
 .hero-compact{align-items:flex-start}
@@ -1260,6 +1280,14 @@ body.nt-fs-open{overflow:hidden}
 .side-event .se-title{font-weight:600;word-break:break-word;display:flex;gap:6px;
   flex-wrap:wrap;align-items:center}
 .acc-card{padding:0;overflow:hidden}
+.acc-head-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 13px;min-height:46px}
+.acc-head-toggle{display:flex;align-items:center;gap:8px;flex:1 1 180px;min-width:0;border:0;
+  background:transparent;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.acc-head-toggle::before{content:"▸";color:var(--faint);font-size:12px;transition:transform .15s ease;flex:none}
+.acc-card.is-open .acc-head-toggle::before{transform:rotate(90deg)}
+.acc-head-bar h2{font-size:13.5px}
+.acc-head-bar .sub{font-size:11.5px}
+.acc-head-bar .actions{margin-left:auto}
 .acc-card>summary{list-style:none;display:flex;align-items:center;gap:8px;
   flex-wrap:wrap;cursor:pointer;padding:11px 13px;min-height:46px}
 .acc-card>summary::-webkit-details-marker{display:none}
@@ -1510,6 +1538,10 @@ body.nt-fs-open{overflow:hidden}
 .layout-mobile .toolbar{gap:7px}
 .layout-mobile .toolbar input[type=search]{flex:1 1 100%;min-width:0;width:100%}
 .layout-mobile .toolbar select{flex:1 1 calc(50% - 4px);min-width:0}
+.layout-mobile .sp-course-select,.layout-mobile #sp-exam-course,.layout-mobile #sp-ingest-course{
+  flex:1 1 100%;min-width:0;width:100%}
+.layout-mobile .d-meta a,.layout-mobile .ddl-card a,.layout-mobile .item a{
+  display:inline-flex;align-items:center;min-height:36px;padding:4px 3px}
 .layout-mobile .actions{width:100%;justify-content:flex-start}
 .layout-mobile .actions .btn{flex:0 1 auto}
 .layout-mobile .mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:45;
@@ -1722,6 +1754,12 @@ body.nt-fs-open{overflow:hidden}
   .layout-mobile .drawer,.layout-mobile .modal,.layout-mobile .mobile-sheet,
   .layout-mobile .affairs-side,.layout-mobile .mobile-nav button{transition:none}
 }
+#sw-update-banner{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:62;
+  display:none;align-items:center;gap:10px;background:#0f172a;color:#fff;border-radius:12px;
+  padding:8px 12px;box-shadow:var(--shadow-lg);font-size:12.5px;max-width:min(440px,92vw)}
+#sw-update-banner.show{display:flex}
+#sw-update-banner .btn{min-height:28px;padding:3px 10px;font-size:12px}
+.layout-mobile #sw-update-banner{bottom:calc(72px + env(safe-area-inset-bottom))}
 </style>
 </head>
 <body>
@@ -1947,21 +1985,27 @@ body.nt-fs-open{overflow:hidden}
             <span class="hint" id="monitor-events-count"></span></div>
           <div id="monitor-events"></div>
         </div>
-        <details class="card acc-card" id="timetable-card">
-          <summary>
-            <div>
-              <h2>周期课表</h2>
-              <span class="sub" id="tt-acc-summary">按学期隔离的每周固定课程；展开后管理</span>
-            </div>
-            <div class="actions" onclick="event.stopPropagation()">
+        <div class="card acc-card" id="timetable-wrap">
+          <div class="acc-head-bar">
+            <button type="button" class="acc-head-toggle" id="timetable-toggle"
+              aria-expanded="false" aria-controls="timetable-card">
+              <span>
+                <h2>周期课表</h2>
+                <span class="sub" id="tt-acc-summary">按学期隔离的每周固定课程；展开后管理</span>
+              </span>
+            </button>
+            <div class="actions">
               <button class="btn small primary" id="tt-add">新增课程</button>
               <button class="btn ghost small" id="tt-import">JSON / ICS 导入</button>
             </div>
-          </summary>
-          <div id="timetable-body" class="acc-body">
-            <div class="empty">展开后加载…</div>
           </div>
-        </details>
+          <details class="acc-inner" id="timetable-card">
+            <summary class="sr-only-summary">周期课表</summary>
+            <div id="timetable-body" class="acc-body">
+              <div class="empty">展开后加载…</div>
+            </div>
+          </details>
+        </div>
         <details class="card acc-card" id="brief-card">
           <summary>
             <div>
@@ -2065,6 +2109,11 @@ body.nt-fs-open{overflow:hidden}
 </aside>
 
 <div id="toast"></div>
+<div id="sw-update-banner" role="status" aria-live="polite">
+  <span>发现新版本资源，刷新后生效</span>
+  <button type="button" class="btn primary small" id="sw-update-reload">点击刷新</button>
+  <button type="button" class="btn ghost small" id="sw-update-dismiss" style="color:#cbd5e1;background:transparent">稍后</button>
+</div>
 <div class="modal-mask" id="modal-mask" aria-hidden="true"></div>
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
   <header><b id="modal-title"></b><span class="spacer"></span>
@@ -2072,10 +2121,11 @@ body.nt-fs-open{overflow:hidden}
   <div class="modal-body" id="modal-body"></div>
 </div>
 
-<script defer src="/assets/katex/katex.min.js"></script>
-<script defer src="/assets/katex/contrib/auto-render.min.js"></script>
-<script src="/assets/bridge-router.js"></script>
+<script defer src="/assets/katex/katex.min.js?v=__FOLIO_ASSET_V__"></script>
+<script defer src="/assets/katex/contrib/auto-render.min.js?v=__FOLIO_ASSET_V__"></script>
+<script src="/assets/bridge-router.js?v=__FOLIO_ASSET_V__"></script>
 <script>
+const ASSET_VERSION = "__FOLIO_ASSET_V__";
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const LAYOUT_PARAM = (()=>{
@@ -2564,9 +2614,11 @@ async function openPluginSettings(pluginId){
   }
   try{
     if(!SETTINGS_SCRIPTS[pluginId]){
+      const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
+        ? ASSET_VERSION : (plugin.version || "0");
       SETTINGS_SCRIPTS[pluginId] = loadScript(
         "/plugin-assets/" + pluginId + "/" + settings.render
-        + "?v=" + encodeURIComponent(plugin.version || "0"));
+        + "?v=" + encodeURIComponent(ver));
     }
     await SETTINGS_SCRIPTS[pluginId];
     const render = SETTINGS_RENDERERS[pluginId];
@@ -3990,19 +4042,31 @@ function renderTabBadge(tab){
   return n > 99 ? `<span class="tab-unread">99+</span>`
     : n > 0 ? `<span class="tab-unread">${n}</span>` : "";
 }
+const NAV_PRIORITY = {today:0,spaces:1,notes:2,recall:3,exam:4,affairs:5,info_feed:6,board:7,clips:8,snooker:9};
+function navOrderOf(tabId){
+  return Object.prototype.hasOwnProperty.call(NAV_PRIORITY, tabId) ? NAV_PRIORITY[tabId] : 50;
+}
 function rebuildNav(){
   $$("#tabs .tab[data-plugin-id]").forEach(el=>el.remove());
   $$("main > .panel[data-plugin-id]").forEach(el=>el.remove());
-  (PLUGIN_META.nav_tabs || []).forEach(tab=>{
+  const orderedPlugins = (PLUGIN_META.nav_tabs || []).slice().sort((a, b)=>
+    navOrderOf(a && a.id) - navOrderOf(b && b.id));
+  orderedPlugins.forEach(tab=>{
     const btn = document.createElement("button");
     btn.className = "tab";
     btn.dataset.tab = tab.id;
     btn.dataset.pluginId = tab.plugin_id;
     btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}${renderTabBadge(tab)}`;
     btn.onclick = ()=>switchTab(tab.id);
+    const tabsEl = $("#tabs");
     const moreAnchor = $("#nav-more");
-    if(moreAnchor) $("#tabs").insertBefore(btn, moreAnchor);
-    else $("#tabs").appendChild(btn);
+    if(tabsEl){
+      const existing = Array.from(tabsEl.querySelectorAll(".tab"));
+      const myOrder = navOrderOf(tab.id);
+      const insertBeforeEl = existing.find(el=>navOrderOf(el.dataset.tab) > myOrder) || moreAnchor;
+      if(insertBeforeEl) tabsEl.insertBefore(btn, insertBeforeEl);
+      else tabsEl.appendChild(btn);
+    }
     const panel = document.createElement("section");
     panel.className = "panel";
     panel.id = "tab-" + tab.id;
@@ -4723,7 +4787,8 @@ async function enablePluginAndOpen(routeName, btn){
     if(btn){ btn.disabled = false; btn.textContent = "一键启用并打开"; }
   }
 }
-function switchTab(name){
+function switchTab(name, options){
+  options = options || {};
   const isBase = Boolean(BASE_TABS[name]);
   const pluginTab = (PLUGIN_META.nav_tabs||[]).find(tab=>tab.id === name);
   if(!isBase && !pluginTab){
@@ -4740,6 +4805,7 @@ function switchTab(name){
   const hash = name === "affairs" ? affairsHash() : "#"+name;
   try{ history.replaceState(null,"", search + hash); }catch(e){}
   syncMobileNav(name);
+  if(options.skipFetch) return;
   if(BASE_TABS[name]){ BASE_TABS[name](); return; }
   loadPluginTab(name);
 }
@@ -4754,8 +4820,10 @@ async function loadPluginTab(name){
       return;
     }
     try{
+      const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
+        ? ASSET_VERSION : (tab.plugin_version || "0");
       await loadScript("/plugin-assets/" + tab.plugin_id + "/" + tab.render
-                       + "?v=" + encodeURIComponent(tab.plugin_version || "0"));
+                       + "?v=" + encodeURIComponent(ver));
       tab._loaded = true;
     }catch(err){
       panel.innerHTML = `<div class="card"><div class="empty">插件脚本加载失败：${esc(err.message)}</div></div>`;
@@ -5632,18 +5700,20 @@ function renderSpace(space){
       </div>${compHtml}`;
   }
 
-  return `<details class="card space-card" data-space="${esc(space.slug)}" title="空间标识：${esc(space.slug)}">
-    <summary class="space-hd">
-      <div>
-        <h2>${esc(space.name)} ${spaceCategoryBadge(space)}</h2>
-        <div class="meta">${esc(space.domain || space.category_label || space.description || "通用")} · ${esc(!space.semester || space.semester === "current" ? "当前阶段" : space.semester)}</div>
-      </div>
+  return `<div class="card space-card${ALL_OPEN ? " is-open" : ""}" data-space="${esc(space.slug)}" title="空间标识：${esc(space.slug)}">
+    <div class="space-hd">
+      <button type="button" class="space-toggle" aria-expanded="${ALL_OPEN ? "true" : "false"}">
+        <span>
+          <h2>${esc(space.name)} ${spaceCategoryBadge(space)}</h2>
+          <div class="meta">${esc(space.domain || space.category_label || space.description || "通用")} · ${esc(!space.semester || space.semester === "current" ? "当前阶段" : space.semester)}</div>
+        </span>
+      </button>
       <div class="badges">
         ${badge("blue",`笔记 ${(space.lectures||[]).length}`)}
         ${badge("amber",`资料 ${(space.items||[]).length}`)}
         ${artifacts?badge(artifacts.cheatsheet_pdf.exists?"green":"slate", artifacts.cheatsheet_pdf.exists?"速查表就绪":"速查表待生成"):""}
       </div>
-      <div class="actions" onclick="event.stopPropagation()">
+      <div class="actions">
         <button class="btn primary" data-open-studio="1">Note Studio</button>
         <button class="btn small" data-upload-space="${esc(space.slug)}">上传资料</button>
         <button class="btn small" data-bind-space="${esc(space.slug)}">绑定文件夹</button>
@@ -5651,15 +5721,18 @@ function renderSpace(space){
         <button class="btn small" data-sheet="${esc(space.slug)}">查看速查表</button>`:""}
         <button class="btn small" data-refresh="${esc(space.slug)}">刷新资料</button>
       </div>
-    </summary>
-    <div class="space-body">
-      <h3 class="sec-title">空间资料 <span class="hint">手风琴按类型 / 年份归档；PDF 内嵌预览，状态可切换</span></h3>
-      <div class="materials">${groupHtml}</div>
-      <h3 class="sec-title">笔记与讲次 <span class="hint">默认折叠；顶部可一键全部展开 / 收起</span></h3>
-      <div class="lectures">${lectures}</div>
-      ${studyHtml}
     </div>
-  </details>`;
+    <details class="space-details" data-space="${esc(space.slug)}">
+      <summary class="sr-only-summary">${esc(space.name)}</summary>
+      <div class="space-body">
+        <h3 class="sec-title">空间资料 <span class="hint">手风琴按类型 / 年份归档；PDF 内嵌预览，状态可切换</span></h3>
+        <div class="materials">${groupHtml}</div>
+        <h3 class="sec-title">笔记与讲次 <span class="hint">默认折叠；顶部可一键全部展开 / 收起</span></h3>
+        <div class="lectures">${lectures}</div>
+        ${studyHtml}
+      </div>
+    </details>
+  </div>`;
 }
 /* ---------- 空间导入：拖拽上传 / 绑定本地文件夹 ---------- */
 function readFileAsBase64(file){
@@ -5861,6 +5934,17 @@ function renderSpaces(){
   box.innerHTML = (MAT.spaces||[]).map(renderSpace).join("");
   renderMath(box);
 
+  box.querySelectorAll(".space-card").forEach(card=>{
+    const det = card.querySelector("details.space-details");
+    const toggle = card.querySelector(".space-toggle");
+    if(!det || !toggle) return;
+    const sync = ()=>{
+      card.classList.toggle("is-open", det.open);
+      toggle.setAttribute("aria-expanded", det.open ? "true" : "false");
+    };
+    toggle.onclick = ()=>{ det.open = !det.open; sync(); };
+    det.addEventListener("toggle", sync);
+  });
   box.querySelectorAll("details.lecture").forEach(det=>{
     det.addEventListener("toggle", ()=>{ if(det.open) ensureLecture(det); });
   });
@@ -5940,6 +6024,11 @@ async function loadSpaces(){
 }
 function applyFold(){
   $$("#spaces-body details").forEach(d=>{ if(!d.closest(".md")) d.open = ALL_OPEN; });
+  $$("#spaces-body .space-card").forEach(card=>{
+    card.classList.toggle("is-open", ALL_OPEN);
+    const btn = card.querySelector(".space-toggle");
+    if(btn) btn.setAttribute("aria-expanded", ALL_OPEN ? "true" : "false");
+  });
   $$("#fold-controls button").forEach(b=>b.classList.toggle("active",
     (b.dataset.fold==="open")===ALL_OPEN));
 }
@@ -6454,8 +6543,10 @@ async function ensureCalendarRenderer(){
   const plugin = calendarPlugin();
   if(!plugin) return null;
   if(CALENDAR_RENDERERS[plugin.id]) return CALENDAR_RENDERERS[plugin.id];
+  const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
+    ? ASSET_VERSION : (plugin.version || "0");
   const src = "/plugin-assets/" + plugin.id + "/" + plugin.calendar_view.render
-    + "?v=" + encodeURIComponent(plugin.version || "0");
+    + "?v=" + encodeURIComponent(ver);
   try{
     if(!CALENDAR_SCRIPT) CALENDAR_SCRIPT = loadScript(src);
     await CALENDAR_SCRIPT;
@@ -7043,7 +7134,18 @@ function openTimetableImport(){
 $("#tt-add").onclick = ()=>openTimetableEditor(null);
 $("#tt-import").onclick = openTimetableImport;
 const ttCard = $("#timetable-card");
-if(ttCard) ttCard.addEventListener("toggle", ()=>{ if(ttCard.open) renderTimetableBody(); });
+const ttWrap = $("#timetable-wrap");
+const ttToggle = $("#timetable-toggle");
+if(ttToggle && ttCard){
+  ttToggle.onclick = ()=>{ ttCard.open = !ttCard.open; };
+}
+if(ttCard){
+  ttCard.addEventListener("toggle", ()=>{
+    if(ttWrap) ttWrap.classList.toggle("is-open", ttCard.open);
+    if(ttToggle) ttToggle.setAttribute("aria-expanded", ttCard.open ? "true" : "false");
+    if(ttCard.open) renderTimetableBody();
+  });
+}
 
 /* ---------- 概览 / 事务视图接线 ---------- */
 $$("#affairs-view-switch [data-affairs-view]").forEach(btn=>{
@@ -8657,6 +8759,50 @@ function startDeviceHeartbeat(){
 function stopDeviceHeartbeat(){
   if(deviceHeartbeatTimer){ clearInterval(deviceHeartbeatTimer); deviceHeartbeatTimer = null; }
 }
+let SW_UPDATE_DISMISSED = false;
+function showSwUpdateBanner(){
+  if(SW_UPDATE_DISMISSED) return;
+  const bar = $("#sw-update-banner");
+  if(!bar) return;
+  bar.classList.add("show");
+  const reloadBtn = $("#sw-update-reload");
+  if(reloadBtn && !reloadBtn._bound){
+    reloadBtn._bound = true;
+    reloadBtn.onclick = ()=>location.reload();
+  }
+  const dismissBtn = $("#sw-update-dismiss");
+  if(dismissBtn && !dismissBtn._bound){
+    dismissBtn._bound = true;
+    dismissBtn.onclick = ()=>{
+      SW_UPDATE_DISMISSED = true;
+      bar.classList.remove("show");
+    };
+  }
+}
+function bindServiceWorkerUpdates(reg){
+  if(!reg || reg._updateBound) return;
+  reg._updateBound = true;
+  if(reg.waiting && navigator.serviceWorker && navigator.serviceWorker.controller){
+    showSwUpdateBanner();
+  }
+  reg.addEventListener("updatefound", ()=>{
+    const worker = reg.installing;
+    if(!worker) return;
+    worker.addEventListener("statechange", ()=>{
+      if(worker.state === "installed" && navigator.serviceWorker && navigator.serviceWorker.controller){
+        showSwUpdateBanner();
+      }
+    });
+  });
+}
+if("serviceWorker" in navigator && !window.__FOLIO_SW_CTRL_BOUND__){
+  window.__FOLIO_SW_CTRL_BOUND__ = true;
+  let initialController = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", ()=>{
+    if(initialController) showSwUpdateBanner();
+    initialController = navigator.serviceWorker.controller;
+  });
+}
 function applyDeviceBridgeState(){
   const enabled = deviceBridgeEnabled();
   const pairingBtn = document.getElementById("pairing-toggle");
@@ -8689,8 +8835,10 @@ function applyDeviceBridgeState(){
       document.head.appendChild(apple);
     }
     if("serviceWorker" in navigator && window.isSecureContext && !pwaRegistration){
-      navigator.serviceWorker.register("/sw.js").then(reg=>{ pwaRegistration = reg; })
-        .catch(()=>{});
+      navigator.serviceWorker.register("/sw.js").then(reg=>{
+        pwaRegistration = reg;
+        bindServiceWorkerUpdates(reg);
+      }).catch(()=>{});
     }
     connectDeviceEvents();
     startDeviceHeartbeat();
@@ -8807,6 +8955,10 @@ function installForegroundInstantSync(){
 async function checkService(){
   try{
     const health = await api("/api/health");
+    if(health && health.asset_version && ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__" &&
+       String(health.asset_version) !== String(ASSET_VERSION)){
+      showSwUpdateBanner();
+    }
     DDL_SUBMIT_ENABLED = Boolean(health.ddl_submit);
     AI_STATUS = {
       llm_enabled: Boolean(health.llm_enabled),
@@ -8848,9 +9000,9 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   if(initial === "affairs") AFFAIRS_FILTER.status = "pending";
   if(initial && (BASE_TABS[initial] || (PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial)
       || PLUGIN_ROUTE_INFO[initial])){
-    switchTab(initial);
+    switchTab(initial, {skipFetch: initial === "today"});
   }else{
-    switchTab("today");
+    switchTab("today", {skipFetch: true});
   }
   window.addEventListener("hashchange", ()=>{
     let hashTab = (location.hash||"").replace("#","").split("/")[0];

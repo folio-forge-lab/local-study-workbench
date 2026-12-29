@@ -205,6 +205,13 @@ process.stdout.write(md);
         self.assertNotIn("闲聊过渡", out)
         self.assertNotIn("不应该出现在砖块精简中", out)
 
+    def test_track_switch_hidden_in_pdf_mode_and_restored_in_md(self) -> None:
+        notes_js = (ROOT / "registry" / "bundles" / "study_pack"
+                    / "web" / "notes.js").read_text(encoding="utf-8")
+        self.assertIn('const showTracks = view === "md"', notes_js)
+        self.assertIn('trackBar.style.display = showTracks ? "" : "none"', notes_js)
+        self.assertIn("if(!userPinnedList && !listCollapsed)", notes_js)
+
 
 if __name__ == "__main__":
     unittest.main()

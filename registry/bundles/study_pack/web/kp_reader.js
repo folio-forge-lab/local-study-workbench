@@ -108,7 +108,7 @@
       .kp-toc-ico{flex:0 0 auto;width:15px;text-align:center;font-weight:700;font-size:12px}
       .kp-toc-item.skimmed .kp-toc-ico{color:#16a34a}
       .kp-toc-item.flagged .kp-toc-ico{color:#d97706}
-      .kp-toc-item.unseen .kp-toc-ico{color:#94a3b8}
+      .kp-toc-item.unseen .kp-toc-ico{color:#64748b}
       .kp-toc-txt{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
       .kp-toc-sub{display:block;font-size:11px;color:var(--muted);font-weight:400;margin-top:1px}
       .kp-toc-extra{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px}
@@ -207,7 +207,7 @@
       .kp-footer{max-width:880px;margin:12px auto 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;
         border:1px solid var(--line);border-radius:14px;background:#fff;padding:9px 12px}
       .kp-footer .btn{flex:0 1 auto}
-      .kp-footer-keys{flex:1 1 100%;font-size:11px;color:var(--faint,#94a3b8);line-height:1.5}
+      .kp-footer-keys{flex:1 1 100%;font-size:11px;color:var(--faint,#64748b);line-height:1.5}
       .kp-empty-gap{border:1px solid #fde68a;background:#fffbeb;border-radius:12px;padding:12px 14px;margin:12px 0;color:#78350f;line-height:1.7}
       .kp-loader{padding:26px 10px;text-align:center;color:var(--muted)}
       .kp-tb-row{display:flex;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line);font-size:13.5px;line-height:1.6}

@@ -89,6 +89,23 @@
     }
   }
 
+  function isLoopbackOrigin(value) {
+    var url = String(value || "").trim();
+    if (!url) return false;
+    var host = "";
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch (err) {
+      var match = url.match(/^https?:\/\/(\[[^\]]+\]|[^\/:?#]+)/i);
+      host = match ? match[1].toLowerCase() : "";
+    }
+    if (!host) return false;
+    if (host.charAt(0) === "[" && host.charAt(host.length - 1) === "]") {
+      host = host.slice(1, -1);
+    }
+    return host === "localhost" || host === "::1" || host.split(".")[0] === "127";
+  }
+
   function normalizeEndpoints(list) {
     var out = [];
     var seen = {};
@@ -605,6 +622,7 @@
     this.endpoints = [];
     this._backupEndpoints = [];
     this.publicOriginLock = false;
+    this.localOriginLock = false;
     this.activeUrl = normalizeUrl(options.activeUrl || "");
     this._racePromise = null;
     this._replaying = false;
@@ -625,9 +643,10 @@
     var rows = Array.isArray(stored) ? stored : (stored && Array.isArray(stored.endpoints) ? stored.endpoints : []);
     var list = normalizeEndpoints(rows);
     this.publicOriginLock = isPublicHttpsOrigin(this.origin);
-    if (this.publicOriginLock && this.origin) {
-      // 公网 HTTPS 域名直锁：只在内存中把当前 origin 设为唯一首选链路并立即激活，
-      // 已保存/服务端下发的内网地址仅留作网络级失败后的备用链路，不参与前置探测。
+    this.localOriginLock = isLoopbackOrigin(this.origin);
+    if ((this.publicOriginLock || this.localOriginLock) && this.origin) {
+      // 公网 HTTPS 域名或本机回环直锁：只在内存中把当前 origin 设为唯一首选链路并立即激活，
+      // 已保存/服务端下发的局域网/组网地址保留在 _backupEndpoints 中，避免本机重复跨源双拉。
       var lockedOrigin = this.origin;
       this._backupEndpoints = list.filter(function (ep) { return ep.url !== lockedOrigin; });
       this.endpoints = [{ kind: "current", url: lockedOrigin, priority: 0, label: KIND_LABELS.current }];
@@ -702,7 +721,7 @@
     options = options || {};
     var normalized = normalizeEndpoints(list);
     if (!normalized.length) return this.endpoints;
-    if (this.publicOriginLock && this.origin) {
+    if ((this.publicOriginLock || this.localOriginLock) && this.origin) {
       var lockedOrigin = this.origin;
       this._backupEndpoints = normalized.filter(function (ep) { return ep.url !== lockedOrigin; });
       this.endpoints = [{ kind: "current", url: lockedOrigin, priority: 0, label: KIND_LABELS.current }];
@@ -718,7 +737,7 @@
   };
 
   BridgeRouter.prototype.refreshEndpointsFromServer = function (list) {
-    if (this.publicOriginLock && this.origin) {
+    if ((this.publicOriginLock || this.localOriginLock) && this.origin) {
       var lockedOrigin = this.origin;
       var incoming = normalizeEndpoints(list).filter(function (ep) { return ep.url !== lockedOrigin; });
       var changed = JSON.stringify(incoming.map(function (ep) { return [ep.kind, ep.url]; })) !==
@@ -737,8 +756,7 @@
     }
     var origin = this.origin;
     if (origin && !seen[origin]) {
-      var isLocal = /^https?:\/\/(localhost|\[::1\])(?::\d+)?$/i.test(origin);
-      if (isLocal) {
+      if (isLoopbackOrigin(origin)) {
         merged.unshift({ kind: "current", url: origin, priority: 0, label: KIND_LABELS.current });
       }
     }
@@ -932,6 +950,12 @@
       });
       this._racePromise = publicRun.finally(function () { self._racePromise = null; });
       return this._racePromise;
+    }
+    if (this.localOriginLock && this.origin) {
+      // 本机回环直接锁定当前同源，不主动向局域网/组网链路并发探测，避免首屏重复请求。
+      var localEp = { kind: "current", url: this.origin, priority: 0, label: KIND_LABELS.current };
+      this.activeUrl = this.origin;
+      return Promise.resolve(localEp);
     }
     var candidates = this._candidates().filter(function (ep) {
       return self.breaker.canAttempt(ep.url);
@@ -1185,6 +1209,7 @@
     parallelRace: parallelRace,
     isPrivateHost: isPrivateHost,
     isPublicHttpsOrigin: isPublicHttpsOrigin,
+    isLoopbackOrigin: isLoopbackOrigin,
     normalizeEndpoints: normalizeEndpoints,
     createMemoryStore: createMemoryStore,
     createIndexedDbStore: createIndexedDbStore,

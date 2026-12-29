@@ -37,6 +37,7 @@
   let MONTH = null;
   let SHOW_OFFWEEK = false;
   let COMPACT_HOURS = false;
+  let MOBILE_OPTS_OPEN = false;
   try{ COMPACT_HOURS = localStorage.getItem(COMPACT_STORAGE_KEY) === "1"; }catch(err){}
   let BUSY = false;
   let NOW_TIMER = null;
@@ -448,8 +449,9 @@
       ${unschedTotal === 0 ? "disabled" : ""}
       title="${unschedTotal > 0 ? "点击前往待办清单处理待确认/未排期条目" : "暂无未排期或待确认条目"}">
       未排期/待确认 ${esc(unschedTotal)} 件</button>`;
-    return `<div class="cal-toolbar">
+    return `<div class="cal-toolbar${MOBILE_OPTS_OPEN ? " show-mobile-opts" : ""}">
       <div class="seg cal-mode-switch">${modeButtons}</div>
+      ${MODE === "week" ? `<button type="button" class="btn ghost small cal-opts-toggle" id="cal-opts-toggle" aria-expanded="${MOBILE_OPTS_OPEN ? "true" : "false"}">筛选</button>` : ""}
       <div class="cal-nav">${nav}</div>
       ${unschedBtn}
     </div>`;
@@ -523,6 +525,15 @@
         if(unschedJump.disabled) return;
         if(typeof F.openAffairsUnconfirmed === "function") F.openAffairsUnconfirmed();
         else if(typeof F.switchTab === "function") F.switchTab("affairs");
+      });
+    }
+    const optsToggle = ROOT.querySelector("#cal-opts-toggle");
+    if(optsToggle){
+      optsToggle.addEventListener("click", () => {
+        MOBILE_OPTS_OPEN = !MOBILE_OPTS_OPEN;
+        const bar = ROOT.querySelector(".cal-toolbar");
+        if(bar) bar.classList.toggle("show-mobile-opts", MOBILE_OPTS_OPEN);
+        optsToggle.setAttribute("aria-expanded", MOBILE_OPTS_OPEN ? "true" : "false");
       });
     }
   }

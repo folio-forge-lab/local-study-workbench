@@ -141,12 +141,25 @@ class Stage6TransportTests(unittest.TestCase):
     def test_service_worker_cache_first_navigation_v8(self) -> None:
         status, headers, body = self._get("/sw.js")
         self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
         sw = body.decode("utf-8")
         self.assertIn("folioforge-shell-v18", sw)
         self.assertIn('caches.match("/")', sw)
         self.assertIn('request.mode === "navigate"', sw)
         self.assertIn("event.waitUntil(network", sw)
+        self.assertIn('url.pathname.startsWith("/plugin-assets/")', sw)
+        self.assertIn("caches.keys()", sw)
         self.assertNotIn("event.respondWith(fetch(request).then", sw)
+
+        _st_h, _hdr_h, health_raw = self._get("/api/health")
+        health = json.loads(health_raw.decode("utf-8"))
+        asset_v = health.get("asset_version") or ""
+        self.assertTrue(asset_v)
+        self.assertIn(asset_v, sw)
+        _st_i, _hdr_i, idx_raw = self._get("/")
+        idx_html = idx_raw.decode("utf-8")
+        self.assertIn(f"?v={asset_v}", idx_html)
+        self.assertNotIn("__FOLIO_ASSET_V__", idx_html)
 
 
 if __name__ == "__main__":

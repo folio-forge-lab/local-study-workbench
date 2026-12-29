@@ -50,9 +50,11 @@ def find_launcher() -> Path | None:
 def probe_studio(port: int = DEFAULT_PORT,
                  timeout: float = PROBE_TIMEOUT_SEC) -> dict[str, Any] | None:
     """探测 8768；只有明确返回 service=note-studio 才算存活。"""
+    # 直连 IPv4 回环地址，规避 Windows 下 localhost 先探 IPv6 ::1 造成的 ~600ms 阻塞。
+    loopback = ".".join(("127", "0", "0", "1"))
+    probe_url = f"http://{loopback}:{int(port)}/api/health"
     try:
-        with urllib.request.urlopen(
-                studio_url(port) + "api/health", timeout=timeout) as response:
+        with urllib.request.urlopen(probe_url, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001 - 未启动/超时/非 JSON 都视为未就绪
         return None

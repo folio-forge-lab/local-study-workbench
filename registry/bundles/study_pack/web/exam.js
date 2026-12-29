@@ -47,7 +47,7 @@
           </div>
         </div>
         <div class="toolbar" id="sp-random-toolbar">
-          <select id="sp-exam-course"></select>
+          <select id="sp-exam-course" class="sp-course-select"></select>
           <select id="sp-exam-mode">
             <option value="written">笔试</option><option value="oj">OJ 限时</option>
           </select>
@@ -94,7 +94,7 @@
         <div class="card-hd"><h2>图片错题入库</h2>
           <span class="sub">支持 OCR / 视觉钩子，失败时手动补题干</span></div>
         <div class="toolbar">
-          <select id="sp-ingest-course"></select>
+          <select id="sp-ingest-course" class="sp-course-select"></select>
           <input type="file" id="sp-ingest-image" accept="image/*">
           <input id="sp-ingest-bricks" placeholder="关联砖块（可选，逗号分隔）" style="min-width:260px">
         </div>

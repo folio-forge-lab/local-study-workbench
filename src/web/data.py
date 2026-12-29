@@ -618,9 +618,11 @@ def exam_rows(workspace: Workspace, *, now: datetime | None = None
 
 
 def overview(workspace: Workspace, registry=None, *,
-             now: datetime | None = None) -> dict[str, Any]:
+             now: datetime | None = None,
+             _spaces_payload: dict[str, Any] | None = None) -> dict[str, Any]:
     now = now or datetime.now()
-    rows = spaces_view(workspace, None)["spaces"]
+    rows = (_spaces_payload if _spaces_payload is not None
+            else spaces_view(workspace, None))["spaces"]
     spaces = []
     material_total = 0
     for row in rows:
@@ -817,12 +819,14 @@ def _select_ddl_materials(row: dict[str, Any], items: list[dict[str, Any]]
     return ordered[:limit], len(pdfs)
 
 
-def affairs_view(workspace: Workspace, *, now: datetime | None = None
+def affairs_view(workspace: Workspace, *, now: datetime | None = None,
+                 _spaces_payload: dict[str, Any] | None = None
                  ) -> dict[str, Any]:
     now = now or datetime.now()
     buckets = bucketize(workspace.root / "ddls.json", now)
     buckets = _filter_ddl_buckets(workspace, buckets)
-    material_courses = spaces_view(workspace, None)["spaces"]
+    material_courses = (_spaces_payload if _spaces_payload is not None
+                        else spaces_view(workspace, None))["spaces"]
     attachments = {
         row["slug"]: [item for item in row["items"] if item["kind"] == "pdf"]
         for row in material_courses
@@ -1353,14 +1357,15 @@ def lecture_transcript_view(workspace: Workspace, slug: str, stem: str
                             ) -> tuple[int, dict[str, Any]]:
     """懒加载单讲 transcript.md（严格限制路径不越界到授权课程之外）。"""
     clean_stem = str(stem or "").strip()
-    if not str(slug or "").strip() or not _safe_lecture_stem(clean_stem):
-        blocked = bool(clean_stem and not _safe_lecture_stem(clean_stem))
-        return (403 if blocked else 404), {
+    if not str(slug or "").strip() or not clean_stem:
+        raise WebError("缺少 course 或 stem 参数。")
+    if not _safe_lecture_stem(clean_stem):
+        return 403, {
             "ok": False,
             "has_transcript": False,
             "transcript_bytes": 0,
             "markdown": "",
-            "error": "原文稿路径越界。" if blocked else "缺少 course 或 stem 参数。",
+            "error": "原文稿路径越界。",
         }
     try:
         binding = workspace.binding(slug)

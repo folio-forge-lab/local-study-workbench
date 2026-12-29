@@ -141,6 +141,16 @@ class LectureTranscriptTests(unittest.TestCase):
         self.assertTrue(t_payload["has_transcript"])
         self.assertEqual(t_payload["markdown"], marker)
 
+    def test_lecture_transcript_missing_params_returns_400(self) -> None:
+        for path in (
+            "/api/lecture/transcript",
+            "/api/lecture/transcript?course=calculus-1",
+            "/api/lecture/transcript?stem=2026-09-07_limits",
+        ):
+            status, payload = self._get_json(path)
+            self.assertEqual(status, 400, path)
+            self.assertFalse(payload["ok"])
+
     def test_lecture_transcript_missing_returns_404(self) -> None:
         status, payload = self._get_json(
             "/api/lecture/transcript?course=calculus-1&stem=2026-09-14_derivatives")

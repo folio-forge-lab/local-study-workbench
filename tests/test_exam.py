@@ -411,6 +411,36 @@ class CustomExamAndDualExportTests(unittest.TestCase):
         self.assertNotIn("ANS_ONLY", s_tex)
         self.assertNotIn("HINT_ONLY", s_tex)
 
+    def test_tex_rendering_escapes_currency_pairs_without_breaking_math(self) -> None:
+        from registry.bundles.study_pack.exam.paper_render import render_paper_tex
+
+        paper = {
+            "exam_id": "tex-currency-001",
+            "mode": "written",
+            "duration_min": 60,
+            "counts": {"questions": 1, "points_total": 100},
+            "questions": [{
+                "question_id": "q-curr",
+                "title": "货币与公式混排",
+                "points": 100,
+                "stem_md": (
+                    r"某题售价从 $10 至 $20，其中 $\alpha + \beta$ 与 $\frac{a_1}{b_2}$ "
+                    r"以及 $$\int_0^1 x^2 dx$$ 与 \(\sum_{i=1}^n i\) 均应保持数学式；"
+                    r"代码 `snake_case` 仍转义。"
+                ),
+                "answer_md": "ANS_ONLY",
+                "hints": [],
+                "blank_lines": 1,
+            }],
+        }
+        s_tex = render_paper_tex(paper, "TeX 货币校验", role="student")
+        self.assertIn(r"\$10 至 \$20", s_tex)
+        self.assertIn(r"$\alpha + \beta$", s_tex)
+        self.assertIn(r"$\frac{a_1}{b_2}$", s_tex)
+        self.assertIn(r"$$\int_0^1 x^2 dx$$", s_tex)
+        self.assertIn(r"\(\sum_{i=1}^n i\)", s_tex)
+        self.assertIn(r"\texttt{snake\_case}", s_tex)
+
 
 if __name__ == "__main__":
     unittest.main()

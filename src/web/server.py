@@ -58,6 +58,7 @@ from ..plugins.health import (
 from ..plugins.loader import plugins_root
 from . import channel_bind
 from . import data
+from .assets_version import compute_asset_version
 from .auth_guard import (
     AuthRateLimiter,
     is_previous_token_valid,
@@ -329,6 +330,9 @@ class WebServer(ThreadingHTTPServer):
 
     def registry(self) -> PluginRegistry:
         return PluginRegistry(self.data_dir, plugins_dir=self.plugins_dir)
+
+    def asset_version(self) -> str:
+        return compute_asset_version(self.plugins_dir)
 
     def refresh_token(self) -> None:
         """Token / 轮换宽限文件被插件改写后热更新（显式 --token 不受影响）。"""
@@ -709,13 +713,15 @@ class WebHandler(BaseHTTPRequestHandler):
         if path in ("/mock", "/mock/"):
             mock_boot = ("<script>try{if(!location.hash)"
                          "location.hash='#exam';}catch(e){}</script>")
-            html = PAGE.replace("<head>", "<head>" + mock_boot, 1)
+            html = PAGE.replace("<head>", "<head>" + mock_boot, 1).replace(
+                "__FOLIO_ASSET_V__", self.server.asset_version())
             self._send(html.encode("utf-8"),
                        content_type="text/html; charset=utf-8",
                        extra_headers=headers)
             return
         if path in ("/", "/index.html"):
-            self._send(PAGE.encode("utf-8"),
+            html = PAGE.replace("__FOLIO_ASSET_V__", self.server.asset_version())
+            self._send(html.encode("utf-8"),
                        content_type="text/html; charset=utf-8",
                        extra_headers=headers)
             return
@@ -749,6 +755,7 @@ class WebHandler(BaseHTTPRequestHandler):
             llm = load_llm_config(workspace)
             self._json({"ok": True, "service": "folioforge-web",
                         "require_token": self.server.require_token,
+                        "asset_version": self.server.asset_version(),
                         "tabs": 3 + len(registry.nav_tabs()),
                         "llm_enabled": bool(llm.get("enabled")),
                         "llm_mode": llm.get("mode") or "",
@@ -889,10 +896,14 @@ class WebHandler(BaseHTTPRequestHandler):
                     include_archived=True) if include_archived else workspace
                 self._json(data.overview(read_ws, self._registry()))
             elif path == "/api/today":
+                spaces_payload = data.spaces_view(workspace, None)
                 self._json({
                     "ok": True,
-                    "overview": data.overview(workspace, self._registry()),
-                    "affairs": data.affairs_view(workspace),
+                    "overview": data.overview(
+                        workspace, self._registry(),
+                        _spaces_payload=spaces_payload),
+                    "affairs": data.affairs_view(
+                        workspace, _spaces_payload=spaces_payload),
                     "timetable": view_payload(
                         workspace.root, workspace.semester_id,
                         workspace.semester_start_date(workspace.semester_id)),
@@ -993,6 +1004,9 @@ class WebHandler(BaseHTTPRequestHandler):
                     media_query = dict(query)
                     for key, value in (route.get("params") or {}).items():
                         media_query[key] = [value]
+                    if path == "/sw.js":
+                        media_query["_asset_version"] = [
+                            self.server.asset_version()]
                     if route.get("local_only") and not self._is_local_request():
                         self._json({"ok": False,
                                     "error": {"code": "local_only",

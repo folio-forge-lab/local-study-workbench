@@ -101,7 +101,7 @@
       .sp-drill-actionbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
       .sp-drill-grade{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
       .sp-drill-nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-      .sp-drill-keys{flex:1 1 100%;font-size:11px;line-height:1.35;color:var(--faint,#94a3b8)}
+      .sp-drill-keys{flex:1 1 100%;font-size:11px;line-height:1.35;color:var(--faint,#64748b)}
       .sp-drill-ai-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 100%;margin-top:2px;padding-top:6px;border-top:1px dashed var(--line)}
       .sp-drill-ai{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
       .sp-job-running{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
@@ -130,7 +130,7 @@
       .sp-conclusion-tag{flex:0 0 auto;font-size:11px;font-weight:700;letter-spacing:.08em;color:#3730a3;background:#e0e7ff;border-radius:999px;padding:2px 8px}
       .sp-conclusion-math{flex:1 1 auto;min-width:0;overflow-x:auto;padding:2px 2px}
       .sp-conclusion-math .katex-display{margin:.15em 0}
-      .sp-answer-src{display:inline-block;font-size:11px;color:var(--faint,#94a3b8);border:1px solid var(--line);border-radius:999px;padding:0 7px;cursor:help;vertical-align:1px}
+      .sp-answer-src{display:inline-block;font-size:11px;color:var(--faint,#64748b);border:1px solid var(--line);border-radius:999px;padding:0 7px;cursor:help;vertical-align:1px}
       .sp-self-check{margin-top:10px;padding:8px 10px;border:1px dashed #bbf7d0;border-radius:10px;background:#f0fdf4}
       .sp-self-check .md{line-height:1.85;overflow-wrap:anywhere}
       .sp-ai-solution{border:1px dashed var(--violet-line,#e9d5ff);border-radius:10px;padding:8px 10px;margin-top:8px;background:#fff;min-width:0}
@@ -174,10 +174,11 @@
       .sp-stage-tab.active{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
       .sp-tree{display:flex;flex-direction:column;gap:8px}
       .sp-chapter{border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
-      .sp-chapter>summary{list-style:none;cursor:pointer;padding:10px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
-      .sp-chapter>summary::-webkit-details-marker{display:none}
-      .sp-chapter>summary::before{content:"▸";color:var(--muted);font-size:12px;transition:transform .15s;display:inline-block}
-      .sp-chapter[open]>summary::before{transform:rotate(90deg)}
+      .sp-chapter-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 12px}
+      .sp-chapter-toggle{display:flex;flex:1 1 260px;min-width:0;flex-wrap:wrap;align-items:center;gap:6px 10px;border:0;background:transparent;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+      .sp-chapter-toggle::before{content:"▸";color:var(--muted);font-size:12px;transition:transform .15s;display:inline-block}
+      .sp-chapter.is-open .sp-chapter-toggle::before{transform:rotate(90deg)}
+      .sp-chapter-det>summary.sr-only-summary{display:none}
       .sp-chapter-title{font-weight:650;font-size:14px;min-width:0}
       .sp-chapter-pages{font-size:12px;color:var(--muted)}
       .sp-chapter-progress{flex:1 1 140px;min-width:120px;max-width:280px}
@@ -1606,25 +1607,30 @@
           <em class="sp-review-note">本章待归节题暂无独立知识点体系，不硬造要点；可点下方「搜知识库」或直接刷题。</em></span>
         ${outOfScope ? "" : `<button class="btn small ghost" data-start-chapter="${esc(ch.chapter_id)}">刷整章</button>`}
       </div>` : "";
-    const summary = `<summary>
-        <span class="sp-chapter-title">${esc(ch.display_title || ch.title)}</span>
-        ${scopeTag({scope: ch.exam_scope, starred: false}) ? `<span class="sp-scope-tag">${esc(scopeTag({scope: ch.exam_scope, starred: false}))}</span>` : ""}
-        ${ch.has_december_lecture ? `<span class="sp-dec-tag">含 12 月讲义</span>` : ""}
-        <span class="sp-chapter-pages">${esc(pageRangeText(ch.printed_page_start, ch.printed_page_end))}</span>
-        <span class="sp-chapter-summary">已过 ${skimmed}/${secTotal} 节 · 题 ${done}/${total}${flagged ? ` · ! 待再看 ${flagged}` : ""}</span>
+    const head = `<div class="sp-chapter-hd">
+        <button type="button" class="sp-chapter-toggle" aria-expanded="${open ? "true" : "false"}">
+          <span class="sp-chapter-title">${esc(ch.display_title || ch.title)}</span>
+          ${scopeTag({scope: ch.exam_scope, starred: false}) ? `<span class="sp-scope-tag">${esc(scopeTag({scope: ch.exam_scope, starred: false}))}</span>` : ""}
+          ${ch.has_december_lecture ? `<span class="sp-dec-tag">含 12 月讲义</span>` : ""}
+          <span class="sp-chapter-pages">${esc(pageRangeText(ch.printed_page_start, ch.printed_page_end))}</span>
+          <span class="sp-chapter-summary">已过 ${skimmed}/${secTotal} 节 · 题 ${done}/${total}${flagged ? ` · ! 待再看 ${flagged}` : ""}</span>
+        </button>
         <span class="sp-chapter-actions">
           <button type="button" class="btn small sp-kp-btn" data-kp-chapter="${esc(ch.chapter_id)}">过知识点</button>
           ${outOfScope ? `<span class="meta">范围外 / 略讲</span>` : (total > 0 ? `<button type="button" class="btn small ${ch.default_open ? "primary" : ""} sp-chapter-go" data-start-chapter="${esc(ch.chapter_id)}">刷本章</button>` : `<span class="meta">暂无题目</span>`)}
         </span>
-      </summary>`;
+      </div>`;
     const sectionsHtml = (ch.sections || []).map(sec=>sectionRowHtml(sec)).join("");
     const noteHtml = outOfScope
       ? `<div class="sp-review-row">该章绝大部分为未讲授 / 不考内容（excluded ${Math.round(Number(ch.excluded_ratio || 0) * 100)}%），默认折叠备查；「过知识点」仅作范围外查阅，不计入主线进度。</div>`
       : "";
-    return `<details class="sp-chapter ${outOfScope ? "out-scope" : ""}" data-chapter-id="${esc(ch.chapter_id)}" ${open ? "open" : ""}>
-      ${summary}
-      <div class="sp-chapter-body">${noteHtml}${sectionsHtml}${reviewHtml}</div>
-    </details>`;
+    return `<div class="sp-chapter ${outOfScope ? "out-scope" : ""} ${open ? "is-open" : ""}" data-chapter-id="${esc(ch.chapter_id)}">
+      ${head}
+      <details class="sp-chapter-det" data-chapter-id="${esc(ch.chapter_id)}" ${open ? "open" : ""}>
+        <summary class="sr-only-summary">${esc(ch.display_title || ch.title)}</summary>
+        <div class="sp-chapter-body">${noteHtml}${sectionsHtml}${reviewHtml}</div>
+      </details>
+    </div>`;
   }
 
   function stageOneHtml(slug, data){
@@ -1698,8 +1704,21 @@
         rerender(panel);
       };
     });
-    box.querySelectorAll("details.sp-chapter").forEach(det=>{
+    box.querySelectorAll("details.sp-chapter-det").forEach(det=>{
+      const wrap = det.closest(".sp-chapter");
+      const toggleBtn = wrap ? wrap.querySelector(".sp-chapter-toggle") : null;
+      const syncState = ()=>{
+        if(wrap) wrap.classList.toggle("is-open", det.open);
+        if(toggleBtn) toggleBtn.setAttribute("aria-expanded", det.open ? "true" : "false");
+      };
+      if(toggleBtn){
+        toggleBtn.onclick = ()=>{
+          det.open = !det.open;
+          syncState();
+        };
+      }
       det.addEventListener("toggle", ()=>{
+        syncState();
         if(!D.expanded[slug]) D.expanded[slug] = {};
         D.expanded[slug][det.dataset.chapterId] = det.open;
       });

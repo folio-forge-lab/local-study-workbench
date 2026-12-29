@@ -11,6 +11,7 @@
   let lastPanel = null;
   let listCollapsed = window.matchMedia
     ? window.matchMedia("(max-width:767px)").matches : false;
+  let userPinnedList = false;
   let fullscreenState = null;
   let searchTimer = null;
   const BRICK_DIGEST_KINDS = ["definition", "theorem", "method", "example"];
@@ -721,6 +722,11 @@
     currentLecture = {course: course, lecture};
     currentCompendium = "";
     currentLectureTrack = "lecture";
+    if(!userPinnedList && !listCollapsed){
+      listCollapsed = true;
+      const split = panel.querySelector(".notes-split");
+      if(split) split.classList.add("list-collapsed");
+    }
     renderCompendiums(panel);
     const title = panel.querySelector("#nt-reader-title");
     const sub = panel.querySelector("#nt-reader-sub");
@@ -781,6 +787,12 @@
     if(actions){
       actions.querySelectorAll("[data-view]").forEach(btn=>
         btn.classList.toggle("active", btn.dataset.view === view));
+      const trackBar = actions.querySelector("#nt-track-switch");
+      if(trackBar){
+        const showTracks = view === "md";
+        trackBar.style.display = showTracks ? "" : "none";
+        trackBar.setAttribute("aria-hidden", showTracks ? "false" : "true");
+      }
       actions.querySelectorAll("[data-track]").forEach(btn=>
         btn.classList.toggle("active", view === "md" && btn.dataset.track === currentLectureTrack));
     }
@@ -792,6 +804,7 @@
     panel.querySelectorAll("#nt-toggle-list").forEach(btn=>{
       btn.onclick = ()=>{
         listCollapsed = !listCollapsed;
+        userPinnedList = !listCollapsed;
         const split = panel.querySelector(".notes-split");
         if(split) split.classList.toggle("list-collapsed", listCollapsed);
         panel.querySelectorAll("#nt-toggle-list").forEach(other=>{
