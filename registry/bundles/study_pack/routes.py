@@ -109,6 +109,36 @@ def get_compendiums(workspace: Workspace,
             "entries": compendiums.list_entries(workspace, course)}
 
 
+def get_notes_export_zip(workspace: Workspace,
+                         payload: dict[str, Any] | None = None,
+                         query: dict[str, Any] | None = None) -> dict[str, Any]:
+    import re as _re
+    from urllib.parse import quote as _quote
+
+    course = _query_value(query, "course")
+    raw_stems = [s for s in _query_value(query, "stems").split(",") if s.strip()]
+    raw_tx = _query_value(query, "include_transcript").strip().lower()
+    include_tx = raw_tx in ("1", "true", "yes", "on")
+    data, filename, meta = compendiums.export_lectures_zip(
+        workspace, course, stems=raw_stems, include_transcript=include_tx)
+    binding = workspace.binding(meta["course"])
+    display = _re.sub(r'[\\/:*?"<>|\r\n]+', "_",
+                      str(binding.display_name or binding.course_slug).strip())
+    dl_name = f"{display}_lectures.zip" if display else filename
+    ascii_fallback = _re.sub(r"[^A-Za-z0-9._-]", "_", filename) or "lectures.zip"
+    return {
+        "body": data,
+        "content_type": "application/zip",
+        "headers": {
+            "Cache-Control": "no-store",
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{_quote(dl_name, safe='')}"
+            ),
+        },
+    }
+
+
 # ----------------------------------------------------------- POST 接口 ----
 def post_notes_pin(workspace: Workspace,
                    payload: dict[str, Any] | None = None,
@@ -179,6 +209,7 @@ def post_compendium_build(workspace: Workspace,
     raw_include = payload.get("include_answers")
     include_answers = True if raw_include is None else bool(raw_include)
     only_kinds = payload.get("only_kinds")
+    answer_placement = payload.get("answer_placement")
     return compendiums.build_compilation(
         workspace, str(payload.get("course") or ""),
         title=str(payload.get("title") or ""),
@@ -186,7 +217,8 @@ def post_compendium_build(workspace: Workspace,
         statuses=payload.get("statuses") or [],
         kinds=payload.get("kinds") or [],
         include_answers=include_answers,
-        only_kinds=only_kinds)
+        only_kinds=only_kinds,
+        answer_placement=answer_placement)
 
 
 def post_compendium_delete(workspace: Workspace,

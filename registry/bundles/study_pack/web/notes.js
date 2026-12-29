@@ -47,6 +47,7 @@
                 <span class="sub" id="nt-comp-sub">加载中…</span></div>
               <div class="actions" style="margin-left:auto">
                 <button class="btn primary small" id="nt-bind-open">📚 一键合订</button>
+                <button class="btn small" id="nt-zip-open">📦 打包导出 ZIP</button>
                 <button class="btn small" id="nt-upload-open">+ 上传 PDF</button>
               </div>
             </div>
@@ -86,6 +87,7 @@
         </section>
       </div>`;
     panel.querySelector("#nt-bind-open").onclick = ()=>openCompendiumModal(panel, "bind");
+    panel.querySelector("#nt-zip-open").onclick = ()=>openZipExportModal(panel);
     panel.querySelector("#nt-upload-open").onclick = ()=>openUploadModal(panel);
     const split = panel.querySelector(".notes-split");
     if(split && listCollapsed) split.classList.add("list-collapsed");
@@ -321,6 +323,7 @@
       <span class="nt-page-jump"><input type="number" min="1" max="${maxPage}"
         id="nt-page-input" value="1" title="页码"><button class="btn ghost small"
         id="nt-page-go">跳转</button></span>
+      ${entry.html_url?`<a class="btn small" href="${esc(entry.html_url)}" target="_blank" rel="noreferrer">打印 HTML</a>`:""}
       <a class="btn small" href="${esc(entry.pdf_url)}" target="_blank"
         rel="noreferrer">新标签页</a>
       <a class="btn ghost small" href="${esc(entry.pdf_url)}" download>下载</a>
@@ -473,14 +476,18 @@
               <button type="button" class="nt-chip" data-smart-kinds="pitfall">仅易错点</button>
               <button type="button" class="nt-chip" data-smart-kinds="example">仅例题/习题</button>
             </div>
-            <label class="chk" style="margin-top:8px;display:inline-flex">
-              <input type="checkbox" id="nt-smart-answers" checked> 包含解答 / 提示</label>
-            <p class="meta">取消勾选将剥离解答与提示生成无答案刷题版 PDF（最多 300 块，附讲次书签）。</p>
+            <div class="nt-sub-title" style="margin-top:8px">解答与提示排版</div>
+            <div class="seg" id="nt-smart-answers" role="group" aria-label="解答与提示排版">
+              <button type="button" class="active" data-answer-mode="inline">答案随题</button>
+              <button type="button" data-answer-mode="appendix">答案放附录</button>
+              <button type="button" data-answer-mode="none">不带答案</button>
+            </div>
+            <p class="meta">支持「答案放附录」集中排到卷末或「不带答案」纯刷题（最多 300 块，附讲次书签）。</p>
           </div>
         </div>
         <div class="actions">
           <button class="btn primary" id="nt-smart-run">生成精选汇编</button>
-          <span class="meta">使用 reportlab 生成，零 LaTeX 依赖。</span>
+          <span class="meta">优先使用离线 KaTeX 高清排版，不可用时自动降级为 reportlab。</span>
         </div>
       </div>`);
     mask.querySelectorAll("[data-nt-mode]").forEach(btn=>{
@@ -572,12 +579,21 @@
         selectedOnlyKinds = raw ? raw.split(",").filter(Boolean) : null;
       };
     });
+    const ansBtns = mask.querySelectorAll("[data-answer-mode]");
+    let answerPlacement = "inline";
+    ansBtns.forEach(btn=>{
+      btn.onclick = ()=>{
+        answerPlacement = btn.dataset.answerMode || "inline";
+        ansBtns.forEach(other=>other.classList.toggle("active", other===btn));
+      };
+    });
     const runSmart = mask.querySelector("#nt-smart-run");
     runSmart.onclick = async ()=>{
-      const answersEl = mask.querySelector("#nt-smart-answers");
-      const includeAnswers = answersEl ? Boolean(answersEl.checked) : true;
+      const includeAnswers = answerPlacement !== "none";
       const rawTitle = mask.querySelector("#nt-smart-title").value.trim();
-      const title = rawTitle || `${course.name} · 考前精选汇编${includeAnswers ? "" : "（无答案刷题版）"}`;
+      const suffix = answerPlacement === "none" ? "（无答案刷题版）"
+        : (answerPlacement === "appendix" ? "（答案附录版）" : "");
+      const title = rawTitle || `${course.name} · 考前精选汇编${suffix}`;
       const stems = Array.from(
         mask.querySelectorAll("[data-smart-lecture]:checked")).map(el=>el.value);
       const statuses = Array.from(
@@ -587,7 +603,9 @@
         const data = await F.api("/api/compendiums/build",{method:"POST",
           body:JSON.stringify({course:course.slug, title,
             lecture_stems:stems, statuses, kinds:[],
-            include_answers:includeAnswers, only_kinds:selectedOnlyKinds})});
+            include_answers:includeAnswers,
+            answer_placement:answerPlacement,
+            only_kinds:selectedOnlyKinds})});
         F.toast(`精选汇编已生成：${data.brick_count} 块知识砖 / ${data.page_count} 页`);
         closeNoteModal();
         await load(panel, course.slug);
@@ -654,6 +672,69 @@
         F.toast(err.message);
         run.disabled = false; run.textContent = "上传并登记";
       }
+    };
+  }
+
+  function openZipExportModal(panel){
+    const course = courseOf(current);
+    if(!course){ F.toast("先选择一门课程"); return; }
+    const mdLectures = (course.lectures||[]).filter(l=>l.has_markdown);
+    if(!mdLectures.length){
+      F.toast("该课程还没有可导出的 Markdown 讲义");
+      return;
+    }
+    const mask = noteModal(panel, `📦 打包导出离线 Markdown (${course.name})`, `
+      <p class="meta">生成自包含 ZIP：各讲 Markdown + 自动收集图片至 <code>assets/</code> + <code>README.md</code> 索引，解压即可离线看图。</p>
+      <div class="actions" style="margin-bottom:8px">
+        <button type="button" class="btn ghost small" id="nt-zip-all">全选</button>
+        <button type="button" class="btn ghost small" id="nt-zip-none">全不选</button>
+        <label class="chk" style="margin-left:auto">
+          <input type="checkbox" id="nt-zip-tx"> 附带时间戳原文 transcript.md
+        </label>
+      </div>
+      <div class="nt-src-list" style="max-height:260px;overflow:auto">
+        ${mdLectures.map(lecture=>`<label class="nt-src-row">
+          <input type="checkbox" data-zip-lecture value="${esc(lecture.stem)}" checked>
+          <span>${esc(lecture.date ? lecture.date + " · " : "")}${esc(lecture.title)}</span>
+        </label>`).join("")}
+      </div>
+      <div class="actions" style="margin-top:12px">
+        <button class="btn primary" id="nt-zip-run">下载 ZIP 压缩包</button>
+        <span class="meta" id="nt-zip-status">已选 ${mdLectures.length} 讲</span>
+      </div>`);
+    const updateCount = ()=>{
+      const n = mask.querySelectorAll("[data-zip-lecture]:checked").length;
+      const st = mask.querySelector("#nt-zip-status");
+      if(st) st.textContent = `已选 ${n} 讲`;
+    };
+    mask.querySelectorAll("[data-zip-lecture]").forEach(cb=>{ cb.onchange = updateCount; });
+    mask.querySelector("#nt-zip-all").onclick = ()=>{
+      mask.querySelectorAll("[data-zip-lecture]").forEach(cb=>{ cb.checked = true; });
+      updateCount();
+    };
+    mask.querySelector("#nt-zip-none").onclick = ()=>{
+      mask.querySelectorAll("[data-zip-lecture]").forEach(cb=>{ cb.checked = false; });
+      updateCount();
+    };
+    const run = mask.querySelector("#nt-zip-run");
+    run.onclick = ()=>{
+      const stems = Array.from(
+        mask.querySelectorAll("[data-zip-lecture]:checked")).map(cb=>cb.value);
+      if(!stems.length){ F.toast("请至少勾选 1 篇讲义"); return; }
+      const includeTx = Boolean((mask.querySelector("#nt-zip-tx")||{}).checked);
+      const url = withQuery("/api/notes/export_zip", {
+        course: course.slug,
+        stems: stems.join(","),
+        include_transcript: includeTx ? "1" : "0",
+      });
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${course.slug}_lectures.zip`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      F.toast(`开始下载 ${stems.length} 讲离线包`);
+      closeNoteModal();
     };
   }
 

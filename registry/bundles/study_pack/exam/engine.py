@@ -480,10 +480,12 @@ def paper_markdown(paper: dict[str, Any], display_name: str) -> str:
 def _build_artifacts_list(slug: str, dual_paths: dict[str, str]
                           ) -> list[dict[str, str]]:
     specs = (
-        ("student", "md", "下载学生原卷 (.md)", dual_paths.get("student_md")),
         ("student", "pdf", "下载学生原卷 (.pdf)", dual_paths.get("student_pdf")),
-        ("teacher", "md", "下载教师解析卷 (.md)", dual_paths.get("teacher_md")),
+        ("student", "html", "打印版 HTML (学生)", dual_paths.get("student_html")),
+        ("student", "md", "下载学生原卷 (.md)", dual_paths.get("student_md")),
         ("teacher", "pdf", "下载教师解析卷 (.pdf)", dual_paths.get("teacher_pdf")),
+        ("teacher", "html", "打印版 HTML (教师)", dual_paths.get("teacher_html")),
+        ("teacher", "md", "下载教师解析卷 (.md)", dual_paths.get("teacher_md")),
     )
     out: list[dict[str, str]] = []
     for role, fmt, label, raw_path in specs:

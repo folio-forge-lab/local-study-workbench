@@ -27,6 +27,7 @@ from ..common import semesters as semester_registry
 from ..common.net import is_local_host
 from ..common.workspace import (
     Workspace,
+    request_read_cache,
     resolve_source_root,
     write_sessions_index,
 )
@@ -498,9 +499,10 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
     suffix = target.suffix.lower()
     if root == "media" and suffix not in MEDIA_SUFFIXES:
         raise WebError("媒体根目录仅允许音视频文件。")
-    if root == "exams" and suffix not in (".pdf", ".md", ".markdown", ".txt"):
-        raise WebError("试卷目录仅允许读取 PDF / Markdown 文件。")
-    if suffix not in PREVIEW_SUFFIXES:
+    if root == "exams" and suffix not in (".pdf", ".md", ".markdown", ".txt", ".html"):
+        raise WebError("试卷目录仅允许读取 PDF / Markdown / HTML 文件。")
+    if not (suffix == ".html" and root in ("exams", "compendiums")) \
+            and suffix not in PREVIEW_SUFFIXES:
         raise WebError("该文件类型不支持内嵌预览。")
     if suffix not in MEDIA_SUFFIXES and \
             target.stat().st_size > 256 * 1024 * 1024:
@@ -620,6 +622,16 @@ def exam_rows(workspace: Workspace, *, now: datetime | None = None
 def overview(workspace: Workspace, registry=None, *,
              now: datetime | None = None,
              _spaces_payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    with request_read_cache():
+        return _overview_impl(
+            workspace, registry=registry, now=now,
+            _spaces_payload=_spaces_payload)
+
+
+def _overview_impl(workspace: Workspace, registry=None, *,
+                   now: datetime | None = None,
+                   _spaces_payload: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
     now = now or datetime.now()
     rows = (_spaces_payload if _spaces_payload is not None
             else spaces_view(workspace, None))["spaces"]

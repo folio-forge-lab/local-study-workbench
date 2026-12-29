@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import contextvars
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -16,6 +18,39 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+_REQUEST_CACHE: contextvars.ContextVar[dict[tuple[Any, ...], Any] | None] = \
+    contextvars.ContextVar("folio_request_read_cache", default=None)
+_CACHE_MISSING = object()
+
+
+@contextmanager
+def request_read_cache():
+    """在单次只读聚合请求内共享只读反序列化结果，退出作用域即销毁。"""
+    current = _REQUEST_CACHE.get()
+    if current is not None:
+        yield current
+        return
+    bucket: dict[tuple[Any, ...], Any] = {}
+    token = _REQUEST_CACHE.set(bucket)
+    try:
+        yield bucket
+    finally:
+        _REQUEST_CACHE.reset(token)
+
+
+def cache_get(key: tuple[Any, ...], default: Any = _CACHE_MISSING) -> Any:
+    bucket = _REQUEST_CACHE.get()
+    if bucket is None:
+        return default
+    return bucket.get(key, default)
+
+
+def cache_set(key: tuple[Any, ...], value: Any) -> Any:
+    bucket = _REQUEST_CACHE.get()
+    if bucket is not None:
+        bucket[key] = value
+    return value
 
 from .atomic import atomic_write_json
 from . import semesters as semester_registry

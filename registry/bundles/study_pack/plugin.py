@@ -128,6 +128,7 @@ get_workshop = routes.get_workshop
 get_cheatsheet = routes.get_cheatsheet
 get_notes = routes.get_notes
 get_notes_search = routes.get_notes_search
+get_notes_export_zip = routes.get_notes_export_zip
 get_compendiums = routes.get_compendiums
 get_drill_buckets = routes.get_drill_buckets
 get_drill_session = routes.get_drill_session

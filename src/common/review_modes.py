@@ -225,6 +225,12 @@ def resolve_binding_mode(
 
 def resolve_all(workspace: Any) -> dict[str, dict[str, str]]:
     """当前工作区全部可见空间的模式解析结果：slug -> {review_mode, source}。"""
+    from src.common.workspace import cache_get, cache_set
+    cache_key = ("review_modes.resolve_all", str(getattr(workspace, "root", "")),
+                 tuple(b.course_slug for b in workspace.courses))
+    cached = cache_get(cache_key, None)
+    if cached is not None:
+        return cached
     ws_overrides = load_workspace_overrides(workspace)
     local = load_local_overrides()
     result: dict[str, dict[str, str]] = {}
@@ -233,7 +239,7 @@ def resolve_all(workspace: Any) -> dict[str, dict[str, str]]:
             workspace, binding, workspace_overrides=ws_overrides,
             local_overrides=local)
         result[binding.course_slug] = {"review_mode": mode, "source": source}
-    return result
+    return cache_set(cache_key, result)
 
 
 def resolve_mode(workspace: Any, slug: str) -> tuple[str, str]:

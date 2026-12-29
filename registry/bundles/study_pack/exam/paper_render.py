@@ -16,6 +16,13 @@ from typing import Any
 
 from src.common.atomic import atomic_write_bytes, atomic_write_text
 from src.common.subprocess_utils import silent_subprocess_kwargs
+from ..export_html import (
+    build_document_html,
+    compile_html_to_pdf,
+    find_browser_pdf_binary,
+    markdown_to_html,
+    split_math_tokens,
+)
 
 MIN_BLANK_LINES = 0
 MAX_BLANK_LINES = 8
@@ -217,10 +224,10 @@ def _md_text_to_tex(text: str) -> str:
             inner = re.sub(r"^```[^\n]*\n?", "", block[:-3]).strip("\n")
             out.append("\\begin{verbatim}\n" + inner + "\n\\end{verbatim}")
             continue
-        parts = _MATH_SPAN_RE.split(block)
+        parts = split_math_tokens(block)
         rendered: list[str] = []
-        for idx, part in enumerate(parts):
-            if idx % 2 == 1:
+        for kind, part in parts:
+            if kind == "math":
                 rendered.append(part)
             else:
                 line_text = re.sub(r"^\s{0,3}#{1,6}\s+", "", part, flags=re.M)
@@ -392,20 +399,128 @@ def _build_reportlab_pdf(markdown_text: str, pdf_target: Path,
         temp_path.unlink(missing_ok=True)
 
 
+def render_paper_html(paper: dict[str, Any], display_name: str, *,
+                      role: str = "student",
+                      local_file_uris: bool = False,
+                      print_mode: bool = False) -> str:
+    """生成学生原卷或教师解析卷离线 KaTeX HTML（严格保证学生卷零剧透）。"""
+    import html as _html
+
+    is_teacher = role == "teacher"
+    title = _paper_title_text(
+        paper, display_name, "教师解析卷" if is_teacher else "学生原卷")
+    counts = paper.get("counts") or {}
+    q_count = int(counts.get("questions") or len(paper.get("questions") or []))
+    points_total = int(counts.get("points_total") or 100)
+    meta = [
+        f"试卷号：{paper.get('exam_id') or ''}",
+        f"生成时间：{paper.get('generated_at') or ''}",
+        f"限时：{int(paper.get('duration_min') or 120)} 分钟",
+        f"题量：{q_count} 题 / 总分 {points_total}",
+    ]
+    notice = ""
+    if is_teacher:
+        warnings = [str(w).strip() for w in (paper.get("range_warnings") or [])
+                    if str(w).strip()]
+        if warnings:
+            notice = "范围提醒：" + "；".join(warnings)
+
+    cards: list[str] = []
+    for index, question in enumerate(paper.get("questions") or [], 1):
+        qtitle = str(question.get("title") or "").strip()
+        heading = f"第 {index} 题" + (f" · {qtitle}" if qtitle else "")
+        heading += f"（{int(question.get('points') or 0)} 分）"
+        sub_meta = ""
+        if is_teacher:
+            parts = []
+            qid = str(question.get("question_id") or "").strip()
+            if qid:
+                parts.append(f"ID: {qid}")
+            if question.get("chapter"):
+                parts.append(f"章节/来源：{question['chapter']}")
+            if question.get("source_label"):
+                parts.append(f"讲次/出处：{question['source_label']}")
+            if question.get("exam_scope"):
+                parts.append(f"范围：{question['exam_scope']}")
+            if question.get("brick_ids"):
+                parts.append("考点砖：" + "、".join(
+                    str(b) for b in question["brick_ids"] if str(b).strip()))
+            if parts:
+                sub_meta = (
+                    '<div class="item-meta">'
+                    + _html.escape(" · ".join(parts)) + "</div>"
+                )
+        stem_html = markdown_to_html(str(question.get("stem_md") or "").strip())
+        extra_blocks: list[str] = []
+        if not is_teacher:
+            blank = clamp_blank_lines(question.get("blank_lines"))
+            if blank > 0:
+                rules = "".join("<i></i>" for _ in range(blank))
+                extra_blocks.append(
+                    '<div class="blank-box">'
+                    f'<div>［作答区 · 预留 {blank} 行］</div>'
+                    f'<div class="blank-lines">{rules}</div>'
+                    "</div>"
+                )
+        else:
+            hints = [str(h).strip() for h in (question.get("hints") or [])
+                     if str(h).strip()]
+            if hints:
+                hints_md = "\n".join(f"{i}. {h}" for i, h in enumerate(hints, 1))
+                extra_blocks.append(
+                    '<div class="item-subblock hint">'
+                    '<div class="subblock-label">分步提示</div>'
+                    + markdown_to_html(hints_md) + "</div>"
+                )
+            ans_md = str(question.get("answer_md") or "").strip()
+            ans_html = (
+                markdown_to_html(ans_md) if ans_md
+                else "<p>（暂无参考答案）</p>"
+            )
+            extra_blocks.append(
+                '<div class="item-subblock answer">'
+                '<div class="subblock-label">参考答案与解析</div>'
+                + ans_html + "</div>"
+            )
+        cards.append(
+            '<section class="item-card">'
+            f'<div class="item-title">{_html.escape(heading)}</div>'
+            f"{sub_meta}"
+            f'<div class="item-stem">{stem_html}</div>'
+            + "".join(extra_blocks)
+            + "</section>"
+        )
+    return build_document_html(
+        title=title,
+        meta_lines=meta,
+        notice=notice,
+        body_html="\n".join(cards),
+        local_file_uris=local_file_uris,
+        print_mode=print_mode,
+    )
+
+
 def export_dual_papers(exams_dir: Path, paper: dict[str, Any],
                        display_name: str, *, export_pdf: bool = True,
                        xelatex: Any = None,
-                       force_backend: str | None = None
+                       force_backend: str | None = None,
+                       browser_bin: str | None = None
                        ) -> dict[str, Any]:
-    """落盘学生原卷与教师解析卷（Markdown 必出，PDF 按 xelatex -> reportlab -> none 降级）。"""
+    """落盘学生原卷与教师解析卷（Markdown + 离线 HTML 必出；PDF 按 xelatex -> browser_katex -> reportlab -> none 降级）。"""
     exams_dir.mkdir(parents=True, exist_ok=True)
     exam_id = str(paper.get("exam_id") or "exam")
     student_md_path = exams_dir / f"{exam_id}_student.md"
     teacher_md_path = exams_dir / f"{exam_id}_teacher.md"
+    student_html_path = exams_dir / f"{exam_id}_student.html"
+    teacher_html_path = exams_dir / f"{exam_id}_teacher.html"
     student_md = render_student_markdown(paper, display_name)
     teacher_md = render_teacher_markdown(paper, display_name)
+    student_html = render_paper_html(paper, display_name, role="student")
+    teacher_html = render_paper_html(paper, display_name, role="teacher")
     atomic_write_text(student_md_path, student_md)
     atomic_write_text(teacher_md_path, teacher_md)
+    atomic_write_text(student_html_path, student_html)
+    atomic_write_text(teacher_html_path, teacher_html)
 
     student_pdf_path = exams_dir / f"{exam_id}_student.pdf"
     teacher_pdf_path = exams_dir / f"{exam_id}_teacher.pdf"
@@ -413,7 +528,8 @@ def export_dual_papers(exams_dir: Path, paper: dict[str, Any],
     backend = "none"
 
     if export_pdf and force_backend != "none":
-        engine = None if force_backend == "reportlab" else _find_xelatex(xelatex)
+        engine = (_find_xelatex(xelatex)
+                  if force_backend in (None, "xelatex") else None)
         if engine:
             ok_s, err_s = _compile_xelatex_pdf(
                 render_paper_tex(paper, display_name, role="student"),
@@ -429,8 +545,28 @@ def export_dual_papers(exams_dir: Path, paper: dict[str, Any],
                 student_pdf_path.unlink(missing_ok=True)
                 teacher_pdf_path.unlink(missing_ok=True)
                 warnings.append(
-                    f"XeLaTeX 试卷编译未完成，已自动降级为 reportlab 导出 PDF"
+                    f"XeLaTeX 试卷编译未完成，已尝试离线 KaTeX/reportlab 降级"
                     f"（{str(err_t or err_s)[:80]}）。")
+        if backend == "none" and force_backend in (None, "browser_katex", "xelatex"):
+            browser_exe = browser_bin or find_browser_pdf_binary()
+            if browser_exe:
+                ok_s = compile_html_to_pdf(
+                    render_paper_html(paper, display_name, role="student",
+                                      local_file_uris=True, print_mode=True),
+                    student_pdf_path, browser_bin=browser_exe)
+                ok_t = (
+                    compile_html_to_pdf(
+                        render_paper_html(paper, display_name, role="teacher",
+                                          local_file_uris=True, print_mode=True),
+                        teacher_pdf_path, browser_bin=browser_exe)
+                    if ok_s else False)
+                if ok_s and ok_t:
+                    backend = "browser_katex"
+                else:
+                    student_pdf_path.unlink(missing_ok=True)
+                    teacher_pdf_path.unlink(missing_ok=True)
+                    warnings.append(
+                        "无头浏览器 KaTeX PDF 导出未完成，已自动降级为 reportlab。")
         if backend == "none":
             ok_s, err_s = _build_reportlab_pdf(
                 student_md, student_pdf_path,
@@ -446,13 +582,15 @@ def export_dual_papers(exams_dir: Path, paper: dict[str, Any],
                 student_pdf_path.unlink(missing_ok=True)
                 teacher_pdf_path.unlink(missing_ok=True)
                 warnings.append(
-                    "PDF 后端（xelatex / reportlab）不可用，已导出学生原卷与教师解析卷 Markdown。")
+                    "PDF 后端（xelatex / browser_katex / reportlab）不可用，已导出双卷 Markdown 与离线打印 HTML。")
 
     return {
         "pdf_backend": backend,
         "paths": {
             "student_md": str(student_md_path),
             "teacher_md": str(teacher_md_path),
+            "student_html": str(student_html_path),
+            "teacher_html": str(teacher_html_path),
             "student_pdf": str(student_pdf_path) if backend != "none" else "",
             "teacher_pdf": str(teacher_pdf_path) if backend != "none" else "",
         },

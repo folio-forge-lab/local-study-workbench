@@ -1129,7 +1129,11 @@ class WebHandler(BaseHTTPRequestHandler):
                                   "message": "raw 处理器必须返回 body"}},
                        status=500)
             return
-        body = str(spec.get("body") or "").encode("utf-8")
+        raw_body = spec.get("body")
+        if isinstance(raw_body, (bytes, bytearray)):
+            body = bytes(raw_body)
+        else:
+            body = str(raw_body or "").encode("utf-8")
         headers = spec.get("headers")
         self._send(body, status=int(spec.get("status") or 200),
                    content_type=str(spec.get("content_type")
@@ -1175,6 +1179,31 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _serve_file(self, target: Path, suffix: str) -> None:
         """内嵌预览：PDF/图片/文本 inline，并支持单段 Range 以便阅读器跳页。"""
+        if suffix in (".html", ".htm"):
+            raw_html = target.read_text(encoding="utf-8-sig", errors="replace")
+            # 响应期把任何残留的本地 file:///.../web/assets/katex/ 重写为同源 /assets/katex/
+            rewritten = re.sub(
+                r"file://[^\s\"'<>]*?/web/assets/katex/",
+                "/assets/katex/",
+                raw_html,
+            )
+            payload_bytes = rewritten.encode("utf-8")
+            headers = {
+                "Cache-Control": "no-store",
+                "Content-Disposition": "inline; filename*=UTF-8''%s"
+                                       % quote(target.name, safe=""),
+                "Content-Security-Policy": (
+                    "default-src 'self' 'unsafe-inline' data:; "
+                    "object-src 'none'; form-action 'none'; "
+                    "base-uri 'none'; frame-ancestors 'self'"
+                ),
+                "X-Content-Type-Options": "nosniff",
+            }
+            self._send(payload_bytes,
+                       content_type=CONTENT_TYPES.get(
+                           suffix, "text/html; charset=utf-8"),
+                       extra_headers=headers)
+            return
         size = target.stat().st_size
         headers = {
             "Content-Type": CONTENT_TYPES.get(suffix,

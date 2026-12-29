@@ -282,14 +282,18 @@ class CustomExamAndDualExportTests(unittest.TestCase):
                          "BRICK_SECRET_SOL", "（暂无参考答案）"):
             self.assertIn(expected, teacher_md, expected)
 
-        # 若 reportlab 可用，校验自动降级产物与 PDF 文本隔离
+        # 优先 browser_katex，无浏览器时自动降级 reportlab，且两者均严禁泄漏学生卷答案
         try:
             from pypdf import PdfReader
             import reportlab  # noqa: F401
         except ImportError:
             PdfReader = None  # type: ignore
         if PdfReader is not None:
-            self.assertEqual(result["pdf_backend"], "reportlab")
+            from plugins.study_pack.export_html import find_browser_pdf_binary
+            expected_backend = (
+                "browser_katex" if find_browser_pdf_binary() else "reportlab"
+            )
+            self.assertEqual(result["pdf_backend"], expected_backend)
             s_text = "\n".join(
                 (p.extract_text() or "")
                 for p in PdfReader(result["paths"]["student_pdf"]).pages
@@ -304,6 +308,14 @@ class CustomExamAndDualExportTests(unittest.TestCase):
             self.assertIn("SECRET_ANSWER_OMEGA", t_text)
             self.assertIn("SECRET_HINT_ALPHA", t_text)
             self.assertIn("BRICK_SECRET_SOL", t_text)
+            # 显式验证 reportlab 降级分支
+            rl_res = create_paper(
+                self.course_dir, "calculus-1", now=self.now,
+                selected_items=["q-0001"], xelatex=False,
+                pdf_backend="reportlab")
+            self.assertEqual(rl_res["pdf_backend"], "reportlab")
+            self.assertTrue(Path(rl_res["paths"]["student_pdf"]).is_file())
+            self.assertTrue(Path(rl_res["paths"]["teacher_html"]).is_file())
 
         # 模拟无 PDF 后端兜底为 none 且双 Markdown 仍正常写出
         no_pdf = create_paper(
@@ -356,12 +368,27 @@ class CustomExamAndDualExportTests(unittest.TestCase):
         self.assertEqual(created["pdf_backend"], "none")
         arts = created["artifacts"]
         self.assertEqual({a["role"] for a in arts}, {"student", "teacher"})
-        student_art = next(a for a in arts if a["role"] == "student")
-        with urllib.request.urlopen(base + student_art["url"], timeout=30) as resp:
+        student_md_art = next(
+            a for a in arts if a["role"] == "student" and a["format"] == "md")
+        with urllib.request.urlopen(base + student_md_art["url"], timeout=30) as resp:
             self.assertEqual(resp.status, 200)
             body = resp.read().decode("utf-8")
         self.assertIn("网页自选模考（学生原卷）", body)
         self.assertNotIn("参考答案与解析", body)
+
+        student_html_art = next(
+            a for a in arts if a["role"] == "student" and a["format"] == "html")
+        with urllib.request.urlopen(base + student_html_art["url"], timeout=30) as resp:
+            self.assertEqual(resp.status, 200)
+            csp = resp.headers.get("Content-Security-Policy") or ""
+            self.assertIn("default-src 'self' 'unsafe-inline' data:", csp)
+            html_body = resp.read().decode("utf-8")
+        self.assertNotIn("file:///", html_body)
+        self.assertNotIn("http://", html_body)
+        self.assertNotIn("https://", html_body)
+        self.assertIn("/assets/katex/katex.min.css", html_body)
+        self.assertIn("/assets/katex/katex.min.js", html_body)
+        self.assertNotIn("参考答案与解析", html_body)
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(
@@ -440,6 +467,51 @@ class CustomExamAndDualExportTests(unittest.TestCase):
         self.assertIn(r"$$\int_0^1 x^2 dx$$", s_tex)
         self.assertIn(r"\(\sum_{i=1}^n i\)", s_tex)
         self.assertIn(r"\texttt{snake\_case}", s_tex)
+
+    def test_export_html_offline_xss_currency_and_fallback(self) -> None:
+        from unittest.mock import patch
+        from registry.bundles.study_pack.exam.paper_render import (
+            export_dual_papers,
+            render_paper_html,
+        )
+
+        paper = {
+            "exam_id": "html-offline-001",
+            "mode": "written",
+            "duration_min": 60,
+            "counts": {"questions": 1, "points_total": 100},
+            "questions": [{
+                "question_id": "q-xss",
+                "title": "安全与货币校验",
+                "points": 100,
+                "stem_md": (
+                    r"预算 $10 至 $20；公式 $\frac{a_1}{b_2}$ 与 $$x^2$$；"
+                    "原始脚本 <script>alert(1)</script> 必须转义。"
+                ),
+                "answer_md": "ANS_HTML_SECRET",
+                "hints": ["HINT_HTML_SECRET"],
+                "blank_lines": 2,
+            }],
+        }
+        s_html = render_paper_html(paper, "HTML 离线测试", role="student")
+        self.assertNotIn("http://", s_html)
+        self.assertNotIn("https://", s_html)
+        self.assertIn("$10 至 $20", s_html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", s_html)
+        self.assertNotIn("<script>alert(1)</script>", s_html)
+        self.assertNotIn("ANS_HTML_SECRET", s_html)
+        self.assertNotIn("HINT_HTML_SECRET", s_html)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            with patch("registry.bundles.study_pack.exam.paper_render.find_browser_pdf_binary",
+                       return_value=None):
+                fb = export_dual_papers(out_dir, paper, "降级测试", xelatex=False)
+            self.assertIn(fb["pdf_backend"], ("reportlab", "none"))
+            self.assertTrue(Path(fb["paths"]["student_html"]).is_file())
+            self.assertTrue(Path(fb["paths"]["teacher_html"]).is_file())
+            self.assertTrue(Path(fb["paths"]["student_md"]).is_file())
+            self.assertTrue(Path(fb["paths"]["teacher_md"]).is_file())
 
 
 if __name__ == "__main__":

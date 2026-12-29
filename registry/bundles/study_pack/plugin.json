@@ -125,6 +125,12 @@
       "handler": "get_compendiums"
     },
     {
+      "method": "GET",
+      "path": "/api/notes/export_zip",
+      "handler": "get_notes_export_zip",
+      "raw": true
+    },
+    {
       "method": "POST",
       "path": "/api/compendiums/upload",
       "handler": "post_compendium_upload",

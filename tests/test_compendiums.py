@@ -381,8 +381,126 @@ class CompendiumFilterAndNoAnswerTests(unittest.TestCase):
         notes_js = (ROOT / "registry" / "bundles" / "study_pack" / "web"
                     / "notes.js").read_text(encoding="utf-8")
         for token in ("nt-smart-answers", "nt-smart-kind-chips",
-                      "包含解答 / 提示", "include_answers", "only_kinds"):
+                      "答案随题", "答案放附录", "不带答案",
+                      "answer_placement", "include_answers", "only_kinds"):
             self.assertIn(token, notes_js, token)
+
+    def test_answer_placement_appendix_and_legacy_compat(self) -> None:
+        app = compendiums.build_compilation(
+            self.workspace, self.slug, title="附录测试汇编",
+            lecture_stems=[], statuses=[], kinds=[],
+            answer_placement="appendix", only_kinds=["example"])
+        self.assertTrue(app["ok"])
+        self.assertEqual(app["answer_placement"], "appendix")
+        self.assertTrue(app["include_answers"])
+        self.assertIn("compilation_appendix", app["entry"]["file_name"])
+        self.assertTrue(app["entry"].get("html_url"))
+        html_path = (self.wb / app["entry"]["file_path"]).with_suffix(".html")
+        html_text = html_path.read_text(encoding="utf-8")
+        self.assertIn("参考答案与解析附录", html_text)
+        main_part, app_part = html_text.split("参考答案与解析附录", 1)
+        self.assertIn("经典极限求值题", main_part)
+        self.assertNotIn("剧透过程", main_part)
+        self.assertIn("剧透过程", app_part)
+        pdf_text = self._pdf_text(app["entry"]["file_path"])
+        self.assertIn("参考答案与解析附录", pdf_text)
+        self.assertIn("经典极限求值题", pdf_text)
+        self.assertIn("剧透过程", pdf_text)
+
+        # 旧参数 include_answers=False 自动映射为 none
+        legacy = compendiums.build_compilation(
+            self.workspace, self.slug, title="旧参兼容版",
+            lecture_stems=[], statuses=[], kinds=[],
+            include_answers=False, only_kinds=["example"])
+        self.assertEqual(legacy["answer_placement"], "none")
+        self.assertFalse(legacy["include_answers"])
+
+
+class MultiLectureZipExportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.workspace = Workspace.open(self.wb)
+        self.slug = "calculus-1"
+        binding = self.workspace.binding(self.slug)
+        src = binding.sources[0]
+        from src.common.workspace import resolve_source_root
+        src_root = resolve_source_root(src, self.workspace.root)
+        sessions = load_json(self.workspace.paths(self.slug)["sessions_index"])
+        entry = next(s for s in sessions["sessions"]
+                     if s.get("session_id") == "2026-09-07_limits")
+        md_file = (src_root / entry["notes_markdown"]).resolve()
+        lec_dir = md_file.parent
+        # 为第一讲添加图片引用（真实存在图片 + 缺失图片），并写入 transcript.md
+        img_dir = lec_dir / "imgs"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        (img_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\nDEMO_PNG")
+        orig = md_file.read_text(encoding="utf-8")
+        md_file.write_text(
+            orig + "\n\n![示意图](imgs/chart.png)\n"
+            "![缺失图](imgs/missing.png)\n"
+            "![越界图](../outside/secret.png)\n",
+            encoding="utf-8",
+        )
+        outside = lec_dir.parent / "outside"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / "secret.png").write_bytes(b"SECRET_OUTSIDE_BYTES")
+        tx_file = lec_dir / "transcript.md"
+        tx_file.write_text("# 原文稿\n[00:12] 演示时间戳内容\n", encoding="utf-8")
+
+    def test_export_lectures_zip_assets_transcript_and_traversal(self) -> None:
+        import zipfile
+        import io
+        from plugins.study_pack import routes as sp_routes
+
+        data, filename, meta = compendiums.export_lectures_zip(
+            self.workspace, self.slug,
+            stems=["2026-09-07_limits"], include_transcript=True)
+        self.assertEqual(filename, "calculus-1_lectures.zip")
+        self.assertEqual(meta["exported_lectures"], 1)
+        self.assertEqual(meta["assets_count"], 1)
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("2026-09-07_limits.md", names)
+            self.assertIn("transcripts/2026-09-07_limits.md", names)
+            self.assertIn("README.md", names)
+            asset_names = [n for n in names if n.startswith("assets/")]
+            self.assertEqual(len(asset_names), 1)
+            md_out = zf.read("2026-09-07_limits.md").decode("utf-8")
+            self.assertIn(f"![示意图]({asset_names[0]})", md_out)
+            self.assertIn("imgs/missing.png", md_out)
+            self.assertNotIn("SECRET_OUTSIDE_BYTES", b"".join(zf.read(n) for n in zf.namelist()).decode("utf-8", errors="ignore"))
+            readme = zf.read("README.md").decode("utf-8")
+            self.assertIn("缺失", readme)
+            self.assertEqual(zf.read(asset_names[0]), b"\x89PNG\r\n\x1a\nDEMO_PNG")
+
+        # 路径越界拦截
+        with self.assertRaises(compendiums.CompendiumError):
+            compendiums.export_lectures_zip(
+                self.workspace, self.slug, stems=["../secret"])
+
+        # HTTP /api/notes/export_zip 路由端到端验证
+        server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://{LOOPBACK}:{server.server_address[1]}"
+        with urllib.request.urlopen(
+            base + "/api/notes/export_zip?course=calculus-1"
+            "&stems=2026-09-07_limits&include_transcript=1", timeout=30
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "application/zip")
+            cd = resp.headers.get("Content-Disposition") or ""
+            self.assertIn('filename="calculus-1_lectures.zip"', cd)
+            self.assertIn("filename*=UTF-8''", cd)
+            raw_zip = resp.read()
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            self.assertIn("2026-09-07_limits.md", zf.namelist())
+            self.assertIn("transcripts/2026-09-07_limits.md", zf.namelist())
 
 
 if __name__ == "__main__":

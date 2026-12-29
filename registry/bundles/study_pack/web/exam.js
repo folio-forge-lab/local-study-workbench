@@ -345,6 +345,13 @@
     </div>`;
   }
 
+  const PDF_BACKEND_LABELS = {
+    browser_katex: "KaTeX PDF",
+    xelatex: "XeLaTeX",
+    reportlab: "纯文本降级",
+    none: "Markdown / HTML",
+  };
+
   function artifactsBarHtml(result, paper){
     const artifacts = (result && result.artifacts) || (paper && paper.artifacts) || [];
     const rangeWarnings = (result && result.range_warnings) || (paper && paper.range_warnings) || [];
@@ -353,15 +360,18 @@
       : "";
     if(!artifacts.length) return warnHtml;
     const backend = (result && result.pdf_backend) || (paper && paper.pdf_backend) || "none";
-    const buttons = artifacts.map(art=>
-      `<a class="btn small ${art.role === "student" ? "primary" : ""}"
-        href="${esc(art.url)}" download="${esc(art.filename)}"
-        target="_blank" rel="noreferrer">${esc(art.label)}</a>`
-    ).join("");
+    const backendLabel = PDF_BACKEND_LABELS[backend] || backend;
+    const buttons = artifacts.map(art=>{
+      const isHtml = art.format === "html";
+      const dlAttr = isHtml ? "" : ` download="${esc(art.filename)}"`;
+      return `<a class="btn small ${art.role === "student" && art.format !== "md" ? "primary" : ""}"
+        href="${esc(art.url)}"${dlAttr}
+        target="_blank" rel="noreferrer">${esc(art.label)}</a>`;
+    }).join("");
     return `${warnHtml}<div class="sp-exam-artifacts">
       <b>双卷导出</b>
       ${buttons}
-      <span class="meta">PDF 引擎：${esc(backend)}</span>
+      <span class="meta">PDF 引擎：${esc(backendLabel)}</span>
     </div>`;
   }
 

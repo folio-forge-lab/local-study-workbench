@@ -189,7 +189,7 @@ button{font:inherit}
   .topbar .top-actions .svc{gap:4px;padding:3px 7px;font-size:11.5px}
 }
 @media(max-width:1366px){
-  .topbar .tab{padding:5px 6px;font-size:12px}
+  .topbar .tab{padding:4px 5px;font-size:12px}
   .topbar .tab .tab-icon{display:none}
   .topbar .top-actions{gap:3px}
   .topbar .top-actions .btn{padding:4px 6px;font-size:11.5px}
@@ -1770,8 +1770,8 @@ body.nt-fs-open{overflow:hidden}
   </div>
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="today">概览</button>
-    <button class="tab" data-tab="spaces">空间与资料</button>
-    <button class="tab" data-tab="affairs">事务与监控</button>
+    <button class="tab" data-tab="spaces" title="空间与资料">空间</button>
+    <button class="tab" data-tab="affairs" title="事务与监控">事务</button>
     <div class="nav-more" id="nav-more">
       <button type="button" class="btn ghost small nav-more-btn" id="nav-more-btn"
         aria-haspopup="true" aria-expanded="false" aria-controls="nav-more-menu">更多 ▾</button>
@@ -2126,6 +2126,13 @@ body.nt-fs-open{overflow:hidden}
 <script src="/assets/bridge-router.js?v=__FOLIO_ASSET_V__"></script>
 <script>
 const ASSET_VERSION = "__FOLIO_ASSET_V__";
+const ASSET_PLACEHOLDER = "__FOLIO_" + "ASSET_V__";
+function isDynamicAssetVersion(){
+  return Boolean(ASSET_VERSION && ASSET_VERSION !== ASSET_PLACEHOLDER);
+}
+function pluginAssetVer(fallback){
+  return isDynamicAssetVersion() ? ASSET_VERSION : (fallback || "0");
+}
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const LAYOUT_PARAM = (()=>{
@@ -2614,8 +2621,7 @@ async function openPluginSettings(pluginId){
   }
   try{
     if(!SETTINGS_SCRIPTS[pluginId]){
-      const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
-        ? ASSET_VERSION : (plugin.version || "0");
+      const ver = pluginAssetVer(plugin.version);
       SETTINGS_SCRIPTS[pluginId] = loadScript(
         "/plugin-assets/" + pluginId + "/" + settings.render
         + "?v=" + encodeURIComponent(ver));
@@ -4820,8 +4826,7 @@ async function loadPluginTab(name){
       return;
     }
     try{
-      const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
-        ? ASSET_VERSION : (tab.plugin_version || "0");
+      const ver = pluginAssetVer(tab.plugin_version);
       await loadScript("/plugin-assets/" + tab.plugin_id + "/" + tab.render
                        + "?v=" + encodeURIComponent(ver));
       tab._loaded = true;
@@ -6543,8 +6548,7 @@ async function ensureCalendarRenderer(){
   const plugin = calendarPlugin();
   if(!plugin) return null;
   if(CALENDAR_RENDERERS[plugin.id]) return CALENDAR_RENDERERS[plugin.id];
-  const ver = ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__"
-    ? ASSET_VERSION : (plugin.version || "0");
+  const ver = pluginAssetVer(plugin.version);
   const src = "/plugin-assets/" + plugin.id + "/" + plugin.calendar_view.render
     + "?v=" + encodeURIComponent(ver);
   try{
@@ -8955,7 +8959,7 @@ function installForegroundInstantSync(){
 async function checkService(){
   try{
     const health = await api("/api/health");
-    if(health && health.asset_version && ASSET_VERSION && ASSET_VERSION !== "__FOLIO_ASSET_V__" &&
+    if(health && health.asset_version && isDynamicAssetVersion() &&
        String(health.asset_version) !== String(ASSET_VERSION)){
       showSwUpdateBanner();
     }

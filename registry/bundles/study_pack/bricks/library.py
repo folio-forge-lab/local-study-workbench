@@ -11,6 +11,8 @@ from typing import Any
 from src.common.atomic import atomic_write_json
 from src.common.workspace import (
     Workspace,
+    cache_get,
+    cache_set,
     parse_flat_stem,
     resolve_source_root,
     write_sessions_index,
@@ -220,6 +222,14 @@ def build_library(workspace: Workspace, slug: str, *, dry_run: bool = False,
 def load_library(course_dir: str | Path) -> dict[str, Any]:
     """加载课程全部砖块；返回 index / bricks / files。"""
     course_dir = Path(course_dir)
+    cache_key = ("study_pack.library", str(course_dir.resolve()))
+    cached = cache_get(cache_key, None)
+    if isinstance(cached, dict):
+        return {
+            "index": cached["index"],
+            "bricks": [dict(item) for item in cached["bricks"]],
+            "files": dict(cached["files"]),
+        }
     bricks_dir = course_dir / "bricks"
     index = _read_json(bricks_dir / "bricks_index.json")
     if not index.get("lectures"):
@@ -249,7 +259,9 @@ def load_library(course_dir: str | Path) -> dict[str, Any]:
             item["source_kind"] = str(lecture.get("source_kind") or "")
             item["lecture_title"] = str(lecture.get("title") or stem)
             bricks.append(item)
-    return {"index": index, "bricks": bricks, "files": files}
+    result = {"index": index, "bricks": bricks, "files": files}
+    cache_set(cache_key, result)
+    return {"index": index, "bricks": list(bricks), "files": dict(files)}
 
 
 def find_brick(course_dir: str | Path, brick_id: str) -> dict[str, Any] | None:

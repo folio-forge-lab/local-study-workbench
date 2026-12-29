@@ -9,6 +9,7 @@ from typing import Any
 
 from src.common.atomic import atomic_write_json
 from src.common.locking import FileLock
+from src.common.workspace import cache_get, cache_set
 from src.contracts.models import BrickMastery, MasteryRecord
 from .library import BricksError, is_archived_brick, load_library
 
@@ -33,16 +34,20 @@ def normalize_rating(raw: Any) -> str | None:
 
 def load_mastery(path: str | Path) -> BrickMastery:
     target = Path(path)
+    cache_key = ("study_pack.mastery", str(target.resolve()))
+    cached = cache_get(cache_key, None)
+    if isinstance(cached, BrickMastery):
+        return cached
     try:
         data = json.loads(target.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
-        return BrickMastery()
+        return cache_set(cache_key, BrickMastery())
     try:
         mastery = BrickMastery.from_dict(data)
         mastery.validate()
     except Exception:  # noqa: BLE001 - 损坏文件按空表重建，主流程不中断
-        return BrickMastery()
-    return mastery
+        return cache_set(cache_key, BrickMastery())
+    return cache_set(cache_key, mastery)
 
 
 def save_mastery(path: str | Path, mastery: BrickMastery) -> None:
