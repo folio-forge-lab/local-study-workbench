@@ -9,11 +9,13 @@
 """
 from __future__ import annotations
 
+import functools
 import html
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -36,8 +38,43 @@ def katex_asset_dir() -> Path:
     return Path(src.__file__).resolve().parent / "web" / "assets" / "katex"
 
 
-def find_browser_pdf_binary() -> str | None:
+@functools.lru_cache(maxsize=1)
+def _has_cjk_system_font() -> bool:
+    """检查运行环境是否具备可渲染简体中文的系统字体，防止无头浏览器打出空白豆腐块。"""
+    if os.name == "nt" or sys.platform == "darwin":
+        return True
+    fc_list = shutil.which("fc-list")
+    if fc_list:
+        try:
+            proc = subprocess.run(
+                [fc_list, ":lang=zh", "family"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    cjk_markers = ("noto", "cjk", "wqy", "zenhei", "sourcehan", "han",
+                   "uming", "ukai", "simsun", "yahei", "pingfang")
+    for root in (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
+                 Path.home() / ".local" / "share" / "fonts"):
+        if not root.is_dir():
+            continue
+        try:
+            for item in root.rglob("*"):
+                if item.suffix.lower() in (".ttf", ".otf", ".ttc", ".otc"):
+                    name = item.name.lower()
+                    if any(tok in name for tok in cjk_markers):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def find_browser_pdf_binary(*, require_cjk: bool = True) -> str | None:
     """探测本机可用于无头打印 PDF 的 Edge / Chrome 路径。"""
+    if require_cjk and not _has_cjk_system_font():
+        return None
     for name in ("msedge", "chrome", "chromium", "google-chrome",
                  "chromium-browser"):
         hit = shutil.which(name)
@@ -409,7 +446,7 @@ html, body {
   padding: 0;
   background: #ffffff;
   color: #0f172a;
-  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "SimSun", sans-serif;
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "Source Han Sans SC", "Hiragino Sans GB", "SimSun", sans-serif;
   font-size: 10.5pt;
   line-height: 1.65;
   -webkit-print-color-adjust: exact;
@@ -698,6 +735,7 @@ def compile_html_to_pdf(print_html: str, pdf_path: Path, *,
             "--headless=new",
             "--disable-gpu",
             "--no-sandbox",
+            "--disable-dev-shm-usage",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",

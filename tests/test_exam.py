@@ -513,6 +513,14 @@ class CustomExamAndDualExportTests(unittest.TestCase):
             self.assertTrue(Path(fb["paths"]["student_md"]).is_file())
             self.assertTrue(Path(fb["paths"]["teacher_md"]).is_file())
 
+    def test_missing_cjk_system_font_skips_browser_pdf_binary(self) -> None:
+        from unittest.mock import patch
+        from plugins.study_pack import export_html
+
+        with patch.object(export_html, "_has_cjk_system_font", return_value=False), \
+                patch.object(export_html.shutil, "which", return_value="/usr/bin/google-chrome"):
+            self.assertIsNone(export_html.find_browser_pdf_binary())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -170,7 +170,7 @@ button{font:inherit}
 .pairing-entry .pairing-ico{font-size:12px;line-height:1}
 .pairing-short{display:none}
 @media(max-width:1100px){.pairing-long{display:none}.pairing-short{display:inline}}
-@media(max-width:1440px){
+@media(max-width:1560px){
   .topbar{gap:8px;padding:7px 12px}
   .topbar .brand{gap:7px}
   .topbar .logo{width:29px;height:29px;border-radius:9px;font-size:12px}
@@ -188,8 +188,8 @@ button{font:inherit}
   .topbar .top-actions .week-badge{font-size:10.5px;padding:1px 6px}
   .topbar .top-actions .svc{gap:4px;padding:3px 7px;font-size:11.5px}
 }
-@media(max-width:1366px){
-  .topbar .tab{padding:4px 5px;font-size:12px}
+@media(max-width:1460px){
+  .topbar .tab{padding:4px 6px;font-size:12px}
   .topbar .tab .tab-icon{display:none}
   .topbar .top-actions{gap:3px}
   .topbar .top-actions .btn{padding:4px 6px;font-size:11.5px}
