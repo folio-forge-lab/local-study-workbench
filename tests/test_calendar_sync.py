@@ -46,7 +46,7 @@ def _asset(workspace: Path) -> Workspace:
 
 class CalendarSyncTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.wb = copy_demo(self.tmp)
