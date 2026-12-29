@@ -243,6 +243,8 @@ def build_calendar(workspace: Workspace, *, now: datetime | None = None,
         for item in load_items(ddls_path):
             if item.status != "pending":
                 continue
+            if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
+                continue
             events = _ddl_event(item, stamp, warnings)
             if events:
                 lines.extend(events)

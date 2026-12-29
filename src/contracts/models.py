@@ -719,6 +719,8 @@ class DdlItem:
     early_lecture: bool | None = None
     source_notes: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
+    raw_time_phrase: str = ""
+    source_ref: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "DdlItem":
@@ -756,6 +758,9 @@ class DdlItem:
             early_lecture=_bool_or_none(src.get("early_lecture")),
             source_notes=_str_list(src.get("source_notes")),
             sources=_str_list(src.get("sources")),
+            raw_time_phrase=_text(src.get("raw_time_phrase")).strip(),
+            source_ref=(dict(src.get("source_ref"))
+                        if isinstance(src.get("source_ref"), Mapping) else None),
         )
 
     def validate(self) -> None:
@@ -820,6 +825,9 @@ class DdlItem:
             "early_lecture": self.early_lecture,
             "source_notes": list(self.source_notes),
             "sources": list(self.sources),
+            "raw_time_phrase": self.raw_time_phrase,
+            "source_ref": (dict(self.source_ref)
+                           if isinstance(self.source_ref, Mapping) else None),
         }
 
 

@@ -6,10 +6,17 @@
   let currentLecture = null;
   let currentCompendium = "";
   let currentLectureView = "";
+  let currentLectureTrack = "lecture";
+  let pendingOpenLecture = null;
+  let lastPanel = null;
   let listCollapsed = window.matchMedia
     ? window.matchMedia("(max-width:767px)").matches : false;
   let fullscreenState = null;
   let searchTimer = null;
+  const BRICK_DIGEST_KINDS = ["definition", "theorem", "method", "example"];
+  const BRICK_DIGEST_LABELS = {
+    definition: "定义", theorem: "定理", method: "方法", example: "例题",
+  };
 
   const esc = value => F.esc(value);
   const badge = (cls, text) => F.badge(cls, text);
@@ -458,7 +465,16 @@
               <label class="chk"><input type="checkbox" data-smart-status value="green"> 绿</label>
               <label class="chk"><input type="checkbox" data-smart-status value="unrated"> 未评</label>
             </div>
-            <p class="meta">精选知识砖与讲次标题装订为独立 PDF，最多 300 块，附讲次目录书签。</p>
+            <div class="nt-sub-title" style="margin-top:8px">题型 / 知识砖筛选</div>
+            <div class="nt-chip-row" id="nt-smart-kind-chips">
+              <button type="button" class="nt-chip active" data-smart-kinds="">全部</button>
+              <button type="button" class="nt-chip" data-smart-kinds="definition,theorem,method">仅定义/定理/方法</button>
+              <button type="button" class="nt-chip" data-smart-kinds="pitfall">仅易错点</button>
+              <button type="button" class="nt-chip" data-smart-kinds="example">仅例题/习题</button>
+            </div>
+            <label class="chk" style="margin-top:8px;display:inline-flex">
+              <input type="checkbox" id="nt-smart-answers" checked> 包含解答 / 提示</label>
+            <p class="meta">取消勾选将剥离解答与提示生成无答案刷题版 PDF（最多 300 块，附讲次书签）。</p>
           </div>
         </div>
         <div class="actions">
@@ -546,10 +562,21 @@
         renderPicked();
       }
     };
+    const kindChips = mask.querySelectorAll("[data-smart-kinds]");
+    let selectedOnlyKinds = null;
+    kindChips.forEach(chip=>{
+      chip.onclick = ()=>{
+        kindChips.forEach(other=>other.classList.toggle("active", other===chip));
+        const raw = String(chip.dataset.smartKinds || "").trim();
+        selectedOnlyKinds = raw ? raw.split(",").filter(Boolean) : null;
+      };
+    });
     const runSmart = mask.querySelector("#nt-smart-run");
     runSmart.onclick = async ()=>{
-      const title = mask.querySelector("#nt-smart-title").value.trim()
-        || `${course.name} · 考前精选汇编`;
+      const answersEl = mask.querySelector("#nt-smart-answers");
+      const includeAnswers = answersEl ? Boolean(answersEl.checked) : true;
+      const rawTitle = mask.querySelector("#nt-smart-title").value.trim();
+      const title = rawTitle || `${course.name} · 考前精选汇编${includeAnswers ? "" : "（无答案刷题版）"}`;
       const stems = Array.from(
         mask.querySelectorAll("[data-smart-lecture]:checked")).map(el=>el.value);
       const statuses = Array.from(
@@ -558,7 +585,8 @@
       try{
         const data = await F.api("/api/compendiums/build",{method:"POST",
           body:JSON.stringify({course:course.slug, title,
-            lecture_stems:stems, statuses, kinds:[]})});
+            lecture_stems:stems, statuses, kinds:[],
+            include_answers:includeAnswers, only_kinds:selectedOnlyKinds})});
         F.toast(`精选汇编已生成：${data.brick_count} 块知识砖 / ${data.page_count} 页`);
         closeNoteModal();
         await load(panel, course.slug);
@@ -692,6 +720,7 @@
     if(!lecture) return;
     currentLecture = {course: course, lecture};
     currentCompendium = "";
+    currentLectureTrack = "lecture";
     renderCompendiums(panel);
     const title = panel.querySelector("#nt-reader-title");
     const sub = panel.querySelector("#nt-reader-sub");
@@ -708,6 +737,11 @@
         <button type="button" data-view="pdf" ${hasPdf?"":"disabled"}>PDF</button>
         <button type="button" data-view="md">Markdown</button>
       </div>
+      <div class="seg nt-view-switch nt-track-switch" id="nt-track-switch" aria-label="笔记内容视图">
+        <button type="button" data-track="lecture" class="active">精编讲义</button>
+        <button type="button" data-track="bricks">砖块精简</button>
+        <button type="button" data-track="transcript">时间戳原文</button>
+      </div>
       <button class="btn ghost small" id="nt-toggle-pin">${pinned?"取消置顶":"置顶"}</button>
       <button class="btn small" id="nt-fs-open">⛶ 全屏阅读</button>`;
     actions.querySelector("#nt-toggle-pin").onclick = async ()=>{
@@ -720,6 +754,19 @@
     };
     actions.querySelectorAll("[data-view]").forEach(btn=>{
       btn.onclick = ()=>setLectureView(panel, slug, lecture, btn.dataset.view);
+    });
+    actions.querySelectorAll("[data-track]").forEach(btn=>{
+      btn.onclick = ()=>{
+        if(btn.disabled) return;
+        currentLectureTrack = btn.dataset.track || "lecture";
+        actions.querySelectorAll("[data-track]").forEach(other=>
+          other.classList.toggle("active", other.dataset.track === currentLectureTrack));
+        if(currentLectureView !== "md"){
+          setLectureView(panel, slug, lecture, "md");
+        }else{
+          showMarkdown(panel, slug, lecture.stem);
+        }
+      };
     });
     actions.querySelector("#nt-fs-open").onclick = ()=>openFullscreenReader(
       panel, {kind:"lecture", course:slug, stem});
@@ -734,6 +781,8 @@
     if(actions){
       actions.querySelectorAll("[data-view]").forEach(btn=>
         btn.classList.toggle("active", btn.dataset.view === view));
+      actions.querySelectorAll("[data-track]").forEach(btn=>
+        btn.classList.toggle("active", view === "md" && btn.dataset.track === currentLectureTrack));
     }
     if(view === "pdf") showPdf(panel, lecture);
     else showMarkdown(panel, slug, lecture.stem);
@@ -753,6 +802,8 @@
   }
 
   const LECTURE_PAYLOADS = {};
+  const LECTURE_TRANSCRIPTS = {};
+  let BOARD_BRICKS_CACHE = null;
   async function loadLecturePayload(slug, stem, options){
     const key = slug + "|" + stem;
     if(!(options && options.refresh) && LECTURE_PAYLOADS[key]) return LECTURE_PAYLOADS[key];
@@ -762,6 +813,9 @@
       markdown: String(data.markdown || ""),
       media: data.media && typeof data.media === "object" ? data.media : null,
       sections: Array.isArray(data.sections) ? data.sections : [],
+      has_transcript: Boolean(data.has_transcript),
+      transcript_bytes: Number(data.transcript_bytes || 0),
+      bricks: Array.isArray(data.bricks) ? data.bricks : [],
       duration_sec: data.duration_sec == null ? null : Number(data.duration_sec),
       media_path: String(data.media_path || ""),
       title: String(data.title || ""),
@@ -771,6 +825,47 @@
     };
     LECTURE_PAYLOADS[key] = payload;
     return payload;
+  }
+  async function loadLectureTranscript(slug, stem){
+    const key = slug + "|" + stem;
+    if(LECTURE_TRANSCRIPTS[key]) return LECTURE_TRANSCRIPTS[key];
+    const data = await F.api(
+      `/api/lecture/transcript?course=${encodeURIComponent(slug)}&stem=${encodeURIComponent(stem)}`);
+    const text = String((data && data.markdown) || "");
+    LECTURE_TRANSCRIPTS[key] = text;
+    return text;
+  }
+  async function loadLectureBricks(slug, stem, payload){
+    if(payload && Array.isArray(payload.bricks) && payload.bricks.length){
+      return payload.bricks;
+    }
+    if(BOARD_BRICKS_CACHE === null){
+      try{
+        const board = await F.api("/api/board");
+        BOARD_BRICKS_CACHE = Array.isArray(board && board.bricks) ? board.bricks : [];
+      }catch(err){
+        BOARD_BRICKS_CACHE = [];
+      }
+    }
+    return BOARD_BRICKS_CACHE.filter(row=>
+      row && row.course === slug && row.lecture_stem === stem);
+  }
+  function buildBricksDigestMarkdown(bricks){
+    const picked = (bricks || []).filter(brick=>
+      brick && BRICK_DIGEST_KINDS.indexOf(String(brick.kind || "").toLowerCase()) >= 0);
+    if(!picked.length) return "";
+    return picked.map(brick=>{
+      const kind = String(brick.kind || "").toLowerCase();
+      const label = BRICK_DIGEST_LABELS[kind] || brick.kind_label || kind;
+      const vref = (brick.video_ref && typeof brick.video_ref === "object")
+        ? brick.video_ref : {};
+      const start = vref.start_sec != null && vref.start_sec !== ""
+        ? Number(vref.start_sec) : null;
+      const clock = start != null && isFinite(start) ? ` [${fmtClock(start)}]` : "";
+      const sec = brick.section ? `> 所属章节：${brick.section}\n\n` : "";
+      const body = String(brick.body_md || "").trim() || "（暂无正文）";
+      return `## [${label}] ${brick.title || brick.brick_id || "知识砖"}${clock}\n\n${sec}${body}`;
+    }).join("\n\n---\n\n");
   }
   async function loadLectureMarkdown(slug, stem){
     const payload = await loadLecturePayload(slug, stem);
@@ -1093,9 +1188,10 @@
     container.addEventListener("mouseup", ()=>setTimeout(container._ntSelHandler, 10));
     container.addEventListener("keyup", ()=>setTimeout(container._ntSelHandler, 10));
   }
-  function decorateLectureBody(container, sections){
+  function decorateLectureBody(container, sections, options){
     const bodyBox = container.querySelector(".nt-md-body");
     if(!bodyBox) return;
+    const bareTs = Boolean(options && options.bareTimestamps);
     const headingNodes = Array.from(bodyBox.querySelectorAll("h2, h3, h4"));
     sections.forEach((sec, idx)=>{
       const node = headingNodes[idx];
@@ -1121,7 +1217,9 @@
     const walker = document.createTreeWalker(bodyBox, NodeFilter.SHOW_TEXT, null);
     const textNodes = [];
     while(walker.nextNode()) textNodes.push(walker.currentNode);
-    const bracketTest = /\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]/;
+    const bracketTest = bareTs
+      ? /(?:\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]|(?:^|\s)(\d{1,2}:[0-5]\d(?::[0-5]\d)?)(?=\s|$|[，。,.、：:]))/
+      : /\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–—~]\s*(\d{1,2}:\d{2}(?::\d{2})?))?\]/;
     const bracketRe = new RegExp(bracketTest.source, "g");
     textNodes.forEach(node=>{
       const text = node.nodeValue || "";
@@ -1130,19 +1228,30 @@
       const frag = document.createDocumentFragment();
       let last = 0, match;
       while((match = bracketRe.exec(text))){
-        if(match.index > last){
-          frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+        const isBare = bareTs && !match[1] && match[3];
+        let matchStart = match.index;
+        let labelText = "";
+        let start = null;
+        let end = null;
+        if(isBare){
+          const lead = match[0].slice(0, match[0].length - match[3].length);
+          matchStart += lead.length;
+          labelText = match[3];
+          start = parseClockSeconds(match[3]);
+        }else{
+          labelText = match[0].slice(1, -1);
+          start = parseClockSeconds(match[1]);
+          if(match[2] != null) end = parseClockSeconds(match[2]);
         }
-        const start = parseClockSeconds(match[1]);
+        if(matchStart > last){
+          frag.appendChild(document.createTextNode(text.slice(last, matchStart)));
+        }
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "nt-ts";
         btn.dataset.ts = String(start == null ? 0 : start);
-        if(match[2] != null){
-          const end = parseClockSeconds(match[2]);
-          if(end != null) btn.dataset.tsEnd = String(end);
-        }
-        btn.textContent = match[0].slice(1, -1);
+        if(end != null) btn.dataset.tsEnd = String(end);
+        btn.textContent = labelText;
         frag.appendChild(btn);
         last = bracketRe.lastIndex;
       }
@@ -1305,9 +1414,23 @@
     const gridClass = "nt-reader-grid" + (hasMedia ? " has-media" : "") +
       (hasToc ? " has-toc" : "");
     container.innerHTML = `<div class="${gridClass}">${pieces.join("")}</div>`;
-    decorateLectureBody(container, sections);
+    decorateLectureBody(container, sections,
+      {bareTimestamps: Boolean(payload && payload.bareTimestamps)});
     bindMediaAndToc(container, sections, media, context);
     F.renderMath(container);
+  }
+
+  function syncTrackButtons(panel, payload){
+    const bar = panel.querySelector("#nt-track-switch");
+    if(!bar) return;
+    bar.querySelectorAll("[data-track]").forEach(btn=>{
+      btn.classList.toggle("active", btn.dataset.track === currentLectureTrack);
+      if(btn.dataset.track === "transcript" && payload){
+        const has = Boolean(payload.has_transcript);
+        btn.disabled = !has;
+        btn.title = has ? "" : "暂无原文稿";
+      }
+    });
   }
 
   async function showMarkdown(panel, slug, stem){
@@ -1317,10 +1440,52 @@
       const payload = await loadLecturePayload(slug, stem);
       if(currentLectureView !== "md" || !currentLecture ||
          currentLecture.lecture.stem !== stem) return;
+      syncTrackButtons(panel, payload);
       const lecture = currentLecture.lecture || {};
-      renderLectureMarkdown(body, payload.markdown, Object.assign({}, payload, {
+      const baseCtx = Object.assign({}, payload, {
         slug: slug, stem: stem, title: lecture.title || payload.title,
-      }));
+      });
+      if(currentLectureTrack === "bricks"){
+        const bricks = await loadLectureBricks(slug, stem, payload);
+        if(currentLectureView !== "md" || !currentLecture ||
+           currentLecture.lecture.stem !== stem ||
+           currentLectureTrack !== "bricks") return;
+        const digestMd = buildBricksDigestMarkdown(bricks);
+        if(!digestMd){
+          renderLectureMarkdown(body,
+            "> 本讲暂无可聚类的定义 / 定理 / 方法 / 例题砖块。",
+            Object.assign({}, baseCtx, {sections: []}));
+          return;
+        }
+        renderLectureMarkdown(body, digestMd,
+          Object.assign({}, baseCtx, {sections: null}));
+        return;
+      }
+      if(currentLectureTrack === "transcript"){
+        if(!payload.has_transcript){
+          renderLectureMarkdown(body, "> 暂无原文稿。",
+            Object.assign({}, baseCtx, {sections: []}));
+          return;
+        }
+        body.innerHTML = `<div class="empty">加载时间戳原文…</div>`;
+        try{
+          const transcriptMd = await loadLectureTranscript(slug, stem);
+          if(currentLectureView !== "md" || !currentLecture ||
+             currentLecture.lecture.stem !== stem ||
+             currentLectureTrack !== "transcript") return;
+          if(!transcriptMd.trim()){
+            renderLectureMarkdown(body, "> 暂无原文稿。",
+              Object.assign({}, baseCtx, {sections: []}));
+            return;
+          }
+          renderLectureMarkdown(body, transcriptMd,
+            Object.assign({}, baseCtx, {sections: null, bareTimestamps: true}));
+        }catch(err){
+          body.innerHTML = `<div class="empty">${esc(err.message || "暂无原文稿")}</div>`;
+        }
+        return;
+      }
+      renderLectureMarkdown(body, payload.markdown, baseCtx);
     }catch(err){ body.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
   }
 
@@ -1552,13 +1717,43 @@
       resetReader(panel);
     }
     if(!currentLecture && !currentCompendium) resetReader(panel);
+    if(pendingOpenLecture){
+      const target = pendingOpenLecture;
+      pendingOpenLecture = null;
+      if(target.course && target.stem){
+        if(target.course !== current && courses.some(row=>row.slug === target.course)){
+          current = target.course;
+          renderCourses(panel); renderCompendiums(panel);
+          renderPinned(panel); renderLectures(panel);
+        }
+        openLecture(panel, target.course, target.stem);
+      }
+    }
   }
 
   function render(panel){
+    lastPanel = panel;
     closeFullscreenReader();
     skeleton(panel);
     load(panel);
   }
+
+  F.openNotesLecture = function(slug, stem){
+    if(!slug || !stem) return false;
+    if(lastPanel && DATA.courses && DATA.courses.length){
+      if(slug !== current && courseOf(slug)){
+        current = slug;
+        renderCourses(lastPanel); renderCompendiums(lastPanel);
+        renderPinned(lastPanel); renderLectures(lastPanel);
+      }
+      if(courseOf(slug)){
+        openLecture(lastPanel, slug, stem);
+        return true;
+      }
+    }
+    pendingOpenLecture = {course: slug, stem: stem};
+    return true;
+  };
 
   document.addEventListener("mousedown", event=>{
     if(selToolbarEl && event.target && event.target.closest &&

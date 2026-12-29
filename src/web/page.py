@@ -451,6 +451,8 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 #chat-panel.open{transform:none}
 #chat-panel header{display:flex;align-items:center;gap:8px;padding:10px 12px;
   border-bottom:1px solid var(--line)}
+.chat-trace-seg{margin-left:4px;font-size:11px}
+.chat-trace-seg button{padding:2px 7px;font-size:11px}
 #chat-log{flex:1;overflow:auto;padding:12px}
 .bubble{max-width:90%;margin:6px 0;padding:8px 11px;border-radius:11px;
   white-space:pre-wrap;word-break:break-word;font-size:13px}
@@ -458,6 +460,23 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 .bubble.assistant{background:var(--soft)}
 .bubble .bubble-actions{display:flex;gap:6px;margin-top:8px}
 .bubble .bubble-actions .btn{font-size:11.5px}
+.chat-index-list{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;padding-top:6px;
+  border-top:1px dashed var(--line)}
+.chat-index-list.is-stale{opacity:.55}
+.chat-index-badge{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line-2);
+  background:#fff;border-radius:999px;padding:1px 7px;font-size:11px;color:var(--ink);
+  cursor:pointer}
+.chat-index-badge b{color:var(--blue)}
+.chat-index-list.is-stale .chat-index-badge{text-decoration:line-through;cursor:default}
+.chat-trace-box{margin-top:7px;padding:5px 8px;border:1px solid var(--line);
+  border-radius:8px;background:#fff;font-size:11.5px;color:var(--muted)}
+.chat-trace-box summary{cursor:pointer;font-weight:600;color:var(--ink);user-select:none}
+.chat-trace-item{margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)}
+.chat-trace-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px}
+.chat-trace-meta code{background:var(--soft);padding:1px 5px;border-radius:4px;color:var(--ink)}
+.chat-trace-extra{margin-top:4px;background:var(--soft);border-radius:6px;padding:4px 6px;
+  font-family:ui-monospace,monospace;font-size:10.5px;white-space:pre-wrap;word-break:break-all;
+  color:var(--ink)}
 .bubble.chat-thinking{display:inline-flex;align-items:center;gap:6px;color:var(--muted);
   animation:chatBreathe 1.5s ease-in-out infinite}
 .bubble.chat-thinking::before{content:"";width:7px;height:7px;border-radius:50%;
@@ -868,6 +887,8 @@ main{padding:16px 18px 64px;max-width:1320px;margin:0 auto}
 
 /* ---------- 笔记：PDF / Markdown 视图与元信息折叠 ---------- */
 .nt-view-switch button{min-height:26px;padding:2px 9px;font-size:11.5px}
+.nt-view-switch button:disabled{opacity:.42;cursor:not-allowed}
+.ddl-unconfirmed-badge{background:#fef3c7;color:#92400e;border:1px solid #fde68a}
 .nt-md-meta{border:1px solid var(--line);background:var(--soft);border-radius:9px;
   margin:0 0 10px;font-size:12px}
 .nt-md-meta>summary{list-style:none;display:flex;align-items:center;gap:8px;
@@ -995,6 +1016,24 @@ body.nt-fs-open{overflow:hidden}
 .nt-picked-btns{display:inline-flex;gap:3px;flex:none}
 .nt-picked-btns .btn{min-height:24px;padding:1px 6px;font-size:11px}
 .nt-status-list{display:flex;gap:14px;flex-wrap:wrap;padding:8px 2px}
+.nt-chip-row{display:flex;gap:6px;flex-wrap:wrap;padding:4px 0}
+.nt-chip{border:1px solid var(--line-2);background:#fff;color:var(--muted);
+  border-radius:999px;padding:3px 10px;font-size:11.5px;cursor:pointer}
+.nt-chip.active{background:var(--blue-soft);border-color:var(--blue);color:var(--blue);font-weight:600}
+.sp-custom-builder{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.sp-custom-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:780px){.sp-custom-grid{grid-template-columns:1fr}}
+.sp-custom-col{border:1px solid var(--line);border-radius:10px;padding:10px;background:#fcfdff;min-width:0}
+.sp-custom-list{max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.sp-cand-row,.sp-basket-row{display:flex;align-items:center;gap:7px;padding:6px 8px;
+  border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px;flex-wrap:wrap}
+.sp-cand-row .grow,.sp-basket-row .grow{flex:1;min-width:140px;word-break:break-word}
+.sp-scope-warn{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;
+  font-size:10.5px;background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-line)}
+.sp-range-warnings{border:1px solid var(--amber-line);background:var(--amber-bg);color:var(--amber);
+  border-radius:9px;padding:7px 10px;font-size:12px;margin:8px 0}
+.sp-exam-artifacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px;
+  padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#f8faff}
 @media(max-width:720px){
   .nt-src-grid{grid-template-columns:1fr}
   .nt-comp-grid{grid-template-columns:1fr}
@@ -2002,7 +2041,13 @@ body.nt-fs-open{overflow:hidden}
 </aside>
 
 <aside id="chat-panel">
-  <header><b>AI 助手</b><span class="spacer"></span>
+  <header><b>AI 助手</b>
+    <div class="seg chat-trace-seg" id="chat-trace-switch" aria-label="工具透视级别">
+      <button type="button" data-trace-level="compact" class="active">简洁</button>
+      <button type="button" data-trace-level="detail">详细</button>
+      <button type="button" data-trace-level="full">完整</button>
+    </div>
+    <span class="spacer"></span>
     <button class="btn ghost small" id="chat-close">关闭</button></header>
   <div id="chat-tools"></div>
   <div id="chat-log"></div>
@@ -2407,7 +2452,7 @@ function fmtDdlWindow(item){
 }
 const DDL_KIND_LABELS = {
   event: "考试 / 日程（event）", exam: "考试（exam）", exam_scope: "考试范围（exam_scope）",
-  homework: "作业（homework）", quiz: "测验（quiz）",
+  homework: "作业（homework）", quiz: "测验（quiz）", notice: "通知（notice）",
 };
 function ddlKindLabel(kind){
   const key = String(kind || "").trim();
@@ -2460,6 +2505,12 @@ function ddlMatchesAffairsFilter(item){
   if(kind === "task") return !ddlKindIsEvent(item);
   if(kind === "event") return ddlKindIsEvent(item);
   if(kind === "exam") return ddlIsExam(item);
+  if(kind === "unconfirmed"){
+    if(String(item.kind || "").trim().toLowerCase() === "notice") return false;
+    const prec = String(item.time_precision || "").trim().toLowerCase();
+    return item.due_confirmed === false || !String(item.due || "").trim() ||
+      prec === "fallback" || prec === "unscheduled" || prec === "tbd";
+  }
   return true;
 }
 function joinDdlMoment(dateText, timeText){
@@ -5076,6 +5127,7 @@ function markReopenButtons(root, after){
 }
 function ddlTone(item){
   const kind = String((item && item.kind) || "").trim().toLowerCase();
+  if(kind === "notice") return "slate";
   const startText = String((item && item.start_at) || "").trim();
   const raw = kind === "event" && startText ? startText : String((item && item.due) || "");
   const due = new Date(raw.replace(" ", "T"));
@@ -5911,18 +5963,22 @@ $("#open-studio").onclick = ()=>openStudio($("#open-studio"));
 /* ---------- 事务与监控 ---------- */
 function renderDdl(d, tone){
   const isEvent = d.kind === "event" || d.kind === "exam";
+  const isNotice = String(d.kind || "").trim().toLowerCase() === "notice";
   const placeText = String(d.location || d.place || "").trim();
   const precisionHint = ddlPrecisionHint(d);
   const rows = [
     ["空间", d.course], ["类型", ddlKindLabel(d.kind)], ["地点", placeText],
     ["开始时间", d.start_at ? fmtWhen(d.start_at) : ""],
     ["结束 / 截止", d.due ? fmtWhen(d.due) : ""],
+    ["原文说法", d.raw_time_phrase || ""],
     ["来源", d.source_label || d.source], ["发布时间", d.published_at],
     ["时间精度", ddlPrecisionLabel(d.time_precision) + (precisionHint ? " · " + precisionHint : "")],
     ["重复周期", d.repeat ? (REPEAT_LABELS[d.repeat] || d.repeat) : ""],
     ["截止确认", d.due_confirmed === true ? "已确认" : (d.due_confirmed === false ? "待确认" : "")],
     ["完成时间", d.completed_at], ["完成人", d.completed_by],
   ].filter(([k,v])=>v !== undefined && v !== null && String(v).trim() !== "");
+  const sourceRef = (d.source_ref && typeof d.source_ref === "object") ? d.source_ref : null;
+  const sourceStem = sourceRef ? String(sourceRef.lecture_stem || "").trim() : "";
   const attachItems = d.attachments || [];
   const attachTotal = Number(d.attachments_total || attachItems.length || 0);
   const attach = attachItems.length ? `
@@ -5941,11 +5997,16 @@ function renderDdl(d, tone){
   const statusBadge = d.status === "completed"
     ? `<button type="button" class="badge slate ddl-reopen-badge" data-reopen="${esc(d.id)}"
         data-title="${esc(d.title||"")}" title="点击恢复为待办" aria-label="恢复待办">✓ 已完成</button>`
-    : badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":isEvent?"blue":"slate",
-        isEvent ? "日程" : "待办");
+    : (isNotice
+      ? badge("slate", "通知")
+      : badge(tone==="red"?"red":tone==="amber"?"amber":tone==="blue"?"blue":isEvent?"blue":"slate",
+          isEvent ? "日程" : "待办"));
+  const unconfirmedBadge = d.due_confirmed === false
+    ? `<span class="badge amber ddl-unconfirmed-badge">待确认</span>` : "";
   return `<details class="ddl-card ${tone}" data-ddl-id="${esc(d.id)}">
     <summary>
       ${statusBadge}
+      ${unconfirmedBadge}
       ${d.repeat?badge("violet",REPEAT_LABELS[d.repeat]||d.repeat):""}
       <span class="d-title">${esc(d.title)}</span>
       <span class="d-due">${esc(fmtDdlWindow(d))}${precisionHint?`<span class="d-precision-hint">（${esc(precisionHint)}）</span>`:""}</span>
@@ -5959,8 +6020,15 @@ function renderDdl(d, tone){
       ${link}
       ${attach}
       <div class="actions">
+        ${d.due_confirmed===false ? `<button type="button" class="btn small" data-ddl-confirm="${d.id}"
+          ${READ_ONLY()?"disabled":""}>确认日期</button>` : ""}
         <button class="btn small" data-ddl-edit="${d.id}"
           ${READ_ONLY()?"disabled":""}>编辑</button>
+        ${(!isNotice && d.status==="pending") ? `<button type="button" class="btn ghost small" data-ddl-notice="${d.id}"
+          ${READ_ONLY()?"disabled":""}>转为通知</button>` : ""}
+        ${(isNotice && d.status==="pending") ? `<button type="button" class="btn ghost small" data-ddl-unnotice="${d.id}"
+          ${READ_ONLY()?"disabled":""}>恢复为待办</button>` : ""}
+        ${sourceStem ? `<button type="button" class="btn small" data-ddl-lecture="${esc(d.course||"")}|${esc(sourceStem)}">定位到讲义</button>` : ""}
         ${DDL_SUBMIT_ENABLED ? `<button class="btn small" data-ddl-submit="${d.id}"
           data-course="${esc(d.course||"")}" data-title="${esc(d.title||"")}">投递附件…</button>` : ""}
         ${d.status==="pending"
@@ -6012,7 +6080,8 @@ function renderAffairsList(data){
       ${normCourseName(AFFAIRS_FILTER.course) === normCourseName(name) ? "selected" : ""}>${esc(name)}</option>`)).join("");
   const kindFilter = String(AFFAIRS_FILTER.kind || "");
   const kindOptions = [["", "全部类型"], ["task", "仅任务 (task)"],
-    ["event", "仅日程·考试 (event)"], ["exam", "纯考试"]]
+    ["event", "仅日程·考试 (event)"], ["exam", "纯考试"],
+    ["unconfirmed", "待确认 / 未排期"]]
     .map(([key,label])=>`<option value="${key}"
       ${kindFilter === key ? "selected" : ""}>${label}</option>`).join("");
   const notifyFilterChanged = ()=>{
@@ -6095,6 +6164,76 @@ function renderAffairsList(data){
     btn.onclick = ev=>{
       if(ev){ ev.preventDefault(); ev.stopPropagation(); }
       openDdlEdit(btn.dataset.ddlEdit);
+    };
+  });
+  box.querySelectorAll("[data-ddl-confirm]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      const ddlId = Number(btn.dataset.ddlConfirm);
+      const record = findDdlRecord(ddlId);
+      if(!record || !String(record.due || "").trim()){
+        openDdlEdit(ddlId);
+        return;
+      }
+      btn.disabled = true;
+      try{
+        await action("ddl.update", {id: ddlId, due_confirmed: true});
+        toast("已确认日期");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-notice]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      const ddlId = Number(btn.dataset.ddlNotice);
+      btn.disabled = true;
+      try{
+        await action("ddl.update", {id: ddlId, kind: "notice"});
+        toast("已转为通知");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-unnotice]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      const ddlId = Number(btn.dataset.ddlUnnotice);
+      btn.disabled = true;
+      try{
+        await action("ddl.update", {id: ddlId, kind: "assignment"});
+        toast("已恢复为待办");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-lecture]").forEach(btn=>{
+    btn.onclick = ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      const spec = btn.dataset.ddlLecture || "";
+      const [course, stem] = spec.split("|");
+      if(course && stem && hasTab("notes") && window.FolioForge &&
+         typeof window.FolioForge.openNotesLecture === "function"){
+        window.FolioForge.openNotesLecture(course, stem);
+        switchTab("notes");
+      }else{
+        openLecture(spec);
+      }
     };
   });
   box.querySelectorAll("[data-ddl-submit]").forEach(btn=>{
@@ -6448,7 +6587,7 @@ function readDdlTimeFields(prefix){
 }
 
 /* ---------- 快速添加待办（日历空白日期格 / 通用） ---------- */
-function openDdlQuickAdd(prefillDate, prefillCourse){
+function openDdlQuickAdd(prefillDate, prefillCourse, prefillTime){
   if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
   const rows = (SPACES||[]).length ? SPACES
     : ((LAST_OVERVIEW && LAST_OVERVIEW.courses) || []);
@@ -6456,7 +6595,7 @@ function openDdlQuickAdd(prefillDate, prefillCourse){
     rows.map(space=>`<option value="${esc(space.slug)}"
       ${space.slug === prefillCourse ? "selected" : ""}>${esc(space.name)}</option>`)).join("");
   const initDate = prefillDate || "";
-  const initTime = prefillDate ? "23:59" : "";
+  const initTime = prefillTime || (prefillDate ? "23:59" : "");
   showModal("添加待办", `
     <div class="form-grid" style="grid-template-columns:1fr">
       <section>
@@ -6574,6 +6713,19 @@ function openDdlEdit(ddlId){
   const start = ddlMomentParts(d.start_at) || {date:"", time:""};
   const end = ddlMomentParts(d.due) || {date:"", time:""};
   const priority = String(d.priority || "normal");
+  const curKind = String(d.kind || "").trim().toLowerCase();
+  const baseKinds = [
+    ["assignment", "作业 / 待办 (assignment)"],
+    ["event", "日程 / 活动 (event)"],
+    ["notice", "纯通知 (notice)"],
+    ["", "未分类"],
+  ];
+  if(curKind && !baseKinds.some(([k])=>k===curKind)){
+    baseKinds.unshift([curKind, ddlKindLabel(curKind)]);
+  }
+  const kindSelectOpts = baseKinds.map(([k, label])=>
+    `<option value="${esc(k)}" ${curKind===k?"selected":""}>${esc(label)}</option>`
+  ).join("");
   showModal("编辑待办", `
     <div class="form-grid" style="grid-template-columns:1fr">
       <section>
@@ -6589,6 +6741,8 @@ function openDdlEdit(ddlId){
         <div class="parse-row" style="margin-top:8px">
           <div class="parse-field"><label>所属空间 / 分类</label>
             <select id="ddl-edit-course">${options.join("")}</select></div>
+          <div class="parse-field"><label>类型</label>
+            <select id="ddl-edit-kind">${kindSelectOpts}</select></div>
           <div class="parse-field"><label>优先级</label>
             <select id="ddl-edit-priority">
               <option value="normal" ${priority === "normal" ? "selected" : ""}>普通</option>
@@ -6618,6 +6772,7 @@ function openDdlEdit(ddlId){
         title,
         location: $("#ddl-edit-location").value.trim(),
         course: $("#ddl-edit-course").value,
+        kind: $("#ddl-edit-kind").value,
         start_at: times.start_at,
         due: times.due,
         priority: $("#ddl-edit-priority").value,
@@ -7078,6 +7233,7 @@ function runAssistantQuickAction(id, btn){
 $("#chat-toggle").onclick = ()=>{
   const open = chatPanel.classList.toggle("open");
   if(open){
+    initChatTraceSwitch();
     renderAssistantMeta();
     checkService();
   }
@@ -7115,6 +7271,125 @@ const CHAT_REQUEST_TIMEOUT_MS = 120000;
 const CHAT_STATUS_POLL_MS = 2000;
 const CHAT_STATUS_POLL_MAX_MS = 900000;
 const CHAT_PENDING_KEY = "folioforge_chat_pending_v1";
+const CHAT_TRACE_LEVEL_KEY = "folioforge_chat_trace_level_v1";
+let CHAT_TRACE_LEVEL = "compact";
+let CHAT_LATEST_LIST_MSG_ID = "";
+try{
+  const savedTraceLevel = localStorage.getItem(CHAT_TRACE_LEVEL_KEY);
+  if(savedTraceLevel === "detail" || savedTraceLevel === "full" || savedTraceLevel === "compact"){
+    CHAT_TRACE_LEVEL = savedTraceLevel;
+  }
+}catch(err){}
+function readChatTraceLevel(){ return CHAT_TRACE_LEVEL; }
+function syncChatTraceButtons(){
+  const sw = $("#chat-trace-switch");
+  if(!sw) return;
+  sw.querySelectorAll("[data-trace-level]").forEach(btn=>{
+    btn.classList.toggle("active", btn.dataset.traceLevel === CHAT_TRACE_LEVEL);
+  });
+}
+function applyChatTraceVisibility(){
+  const level = readChatTraceLevel();
+  const log = $("#chat-log");
+  if(!log) return;
+  log.querySelectorAll(".chat-trace-box").forEach(box=>{
+    box.hidden = level === "compact";
+    box.querySelectorAll(".chat-trace-extra").forEach(el=>{
+      el.hidden = level !== "full";
+    });
+  });
+}
+function setChatTraceLevel(level){
+  const norm = (level === "detail" || level === "full") ? level : "compact";
+  CHAT_TRACE_LEVEL = norm;
+  try{ localStorage.setItem(CHAT_TRACE_LEVEL_KEY, norm); }catch(err){}
+  syncChatTraceButtons();
+  applyChatTraceVisibility();
+}
+function initChatTraceSwitch(){
+  const sw = $("#chat-trace-switch");
+  if(!sw) return;
+  syncChatTraceButtons();
+  if(sw.dataset.bound === "1") return;
+  sw.dataset.bound = "1";
+  sw.querySelectorAll("[data-trace-level]").forEach(btn=>{
+    btn.onclick = ()=>setChatTraceLevel(btn.dataset.traceLevel);
+  });
+}
+function buildChatTraceNode(traces){
+  const rows = Array.isArray(traces) ? traces.filter(row=>row && typeof row === "object") : [];
+  if(!rows.length) return null;
+  const details = document.createElement("details");
+  details.className = "chat-trace-box";
+  details.hidden = CHAT_TRACE_LEVEL === "compact";
+  const summary = document.createElement("summary");
+  summary.textContent = `工具透视（${rows.length} 步）`;
+  details.appendChild(summary);
+  rows.forEach(item=>{
+    const wrap = document.createElement("div");
+    wrap.className = "chat-trace-item";
+    const meta = document.createElement("div");
+    meta.className = "chat-trace-meta";
+    const tier = String(item.write_tier || "read_only");
+    const count = Number(item.result_count || 0);
+    const status = String(item.status || "ok");
+    meta.innerHTML = `<code>${esc(item.tool_name || "chat")}</code>`
+      + `<span>结果 ${esc(count)}</span>`
+      + `<span>tier=${esc(tier)}</span>`
+      + `<span>${esc(status)}</span>`;
+    wrap.appendChild(meta);
+    if(item.error){
+      const errEl = document.createElement("div");
+      errEl.className = "meta";
+      errEl.textContent = "错误：" + String(item.error);
+      wrap.appendChild(errEl);
+    }
+    const extra = document.createElement("pre");
+    extra.className = "chat-trace-extra";
+    extra.hidden = CHAT_TRACE_LEVEL !== "full";
+    const extraParts = [];
+    extraParts.push("args: " + JSON.stringify(item.sanitized_args || {}));
+    if(item.diff_summary){
+      extraParts.push("diff: " + JSON.stringify(item.diff_summary));
+    }
+    extra.textContent = extraParts.join("\n");
+    wrap.appendChild(extra);
+    details.appendChild(wrap);
+  });
+  return details;
+}
+function buildChatIndexBadgesNode(msg, isLatest){
+  const listMsgId = String((msg && msg.list_message_id) || "").trim();
+  const previews = Array.isArray(msg && msg.items_preview) ? msg.items_preview : [];
+  if(!listMsgId || !previews.length) return null;
+  const bar = document.createElement("div");
+  bar.className = "chat-index-list" + (isLatest ? "" : " is-stale");
+  bar.setAttribute("data-list-msg-id", listMsgId);
+  previews.slice(0, 12).forEach(entry=>{
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chat-index-badge";
+    btn.disabled = !isLatest;
+    btn.title = isLatest ? `点击输入「${entry.index} 完成」` : "列表已刷新，旧序号已失效";
+    btn.innerHTML = `<b>[${esc(entry.index)}]</b><span>#${esc(entry.id)}</span>`;
+    btn.onclick = ()=>{
+      if(!isLatest) return;
+      const input = $("#chat-input");
+      if(input){
+        input.value = `${entry.index} 完成`;
+        input.focus();
+      }
+    };
+    bar.appendChild(btn);
+  });
+  if(!isLatest){
+    const staleTag = document.createElement("span");
+    staleTag.className = "meta";
+    staleTag.textContent = "已刷新失效";
+    bar.appendChild(staleTag);
+  }
+  return bar;
+}
 let CHAT_SENDING = false;
 let CHAT_ATTACHMENTS = [];
 let CHAT_UPLOADING = 0;
@@ -7668,7 +7943,23 @@ async function finishChatSuccess(data, placeholder, pendingAttachments){
   if(!loaded && placeholder && placeholder.parentNode){
     placeholder.classList.remove("chat-thinking");
     placeholder.classList.add("chat-assistant-reply");
-    placeholder.textContent = String(data.reply || "").trim() || "（无回复）";
+    placeholder.textContent = "";
+    const textEl = document.createElement("div");
+    textEl.textContent = String(data.reply || "").trim() || "（无回复）";
+    placeholder.appendChild(textEl);
+    if(data.list_message_id){
+      CHAT_LATEST_LIST_MSG_ID = String(data.list_message_id);
+      const logEl = $("#chat-log");
+      if(logEl){
+        logEl.querySelectorAll(".chat-index-list").forEach(el=>el.classList.add("is-stale"));
+      }
+    }
+    const idxNode = buildChatIndexBadgesNode(data, Boolean(data.list_message_id));
+    if(idxNode) placeholder.appendChild(idxNode);
+    const traces = Array.isArray(data.traces) ? data.traces
+      : (Array.isArray(data.trace) ? data.trace : (data.trace ? [data.trace] : []));
+    const traceNode = buildChatTraceNode(traces);
+    if(traceNode) placeholder.appendChild(traceNode);
     renderMath(placeholder);
   }
   if(data.mail_draft) renderMailDraftCard(data.mail_draft);
@@ -7718,12 +8009,32 @@ async function loadChat(options){
   options = options || {};
   if(CHAT_SENDING && !options.fromSend) return false;
   try{
+    initChatTraceSwitch();
     const data = await api("/api/chat" + chatSessionQuery());
     const log = $("#chat-log"); log.innerHTML = "";
-    (data.messages||[]).forEach(msg=>{
+    const msgs = data.messages || [];
+    let latestListMsgId = "";
+    msgs.forEach(msg=>{
+      if(msg && msg.role === "assistant" && msg.list_message_id){
+        latestListMsgId = String(msg.list_message_id);
+      }
+    });
+    CHAT_LATEST_LIST_MSG_ID = latestListMsgId;
+    msgs.forEach(msg=>{
       const div = document.createElement("div");
       div.className = "bubble " + (msg.role === "user" ? "user" : "assistant");
-      div.textContent = msg.content;
+      if(msg.role === "user"){
+        div.textContent = msg.content;
+      }else{
+        const textEl = document.createElement("div");
+        textEl.textContent = msg.content;
+        div.appendChild(textEl);
+        const isLatest = Boolean(msg.list_message_id && String(msg.list_message_id) === latestListMsgId);
+        const idxNode = buildChatIndexBadgesNode(msg, isLatest);
+        if(idxNode) div.appendChild(idxNode);
+        const traceNode = buildChatTraceNode(msg.traces);
+        if(traceNode) div.appendChild(traceNode);
+      }
       log.appendChild(div); renderMath(div);
     });
     if(data.mail_draft) renderMailDraftCard(data.mail_draft);
@@ -7753,6 +8064,7 @@ function collectUiContext(){
     selected_ddl_id: (typeof SELECTED_DDL_ID !== "undefined" && SELECTED_DDL_ID)
       ? Number(SELECTED_DDL_ID) : null,
     visible_ddl_ids: visible.slice(0, 20),
+    target_message_id: CHAT_LATEST_LIST_MSG_ID || "",
     page: String(location.hash || ""),
   };
 }
@@ -7781,7 +8093,8 @@ async function sendChatMessage(message){
     savePendingChat(messageId);
     const request = api("/api/chat",{method:"POST", timeoutMs:CHAT_REQUEST_TIMEOUT_MS,
       body:JSON.stringify({message:displayText, client_id:CLIENT_ID,
-        message_id:messageId, attachment_ids, ui_context:collectUiContext()})});
+        message_id:messageId, attachment_ids, ui_context:collectUiContext(),
+        debug_trace:readChatTraceLevel() !== "compact"})});
     const timeoutPromise = new Promise((_, reject)=>{
       timer = setTimeout(()=>reject(new Error("请求超时")), CHAT_REQUEST_TIMEOUT_MS);
     });
@@ -7836,6 +8149,13 @@ window.FolioForge = {
   openPluginSettings, registerSettings, setTabBadge,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
+  openAffairsUnconfirmed: ()=>{
+    AFFAIRS_VIEW = "list";
+    AFFAIRS_FILTER.status = "pending";
+    AFFAIRS_FILTER.kind = "unconfirmed";
+    switchTab("affairs");
+    if(LAST_AFFAIRS) renderAffairsList(LAST_AFFAIRS);
+  },
   openPairingModal, copyPlainText,
   askAssistant,
   withSemester: semesterized, readOnly: READ_ONLY,

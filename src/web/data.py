@@ -51,7 +51,7 @@ from . import affairs_tools
 MATERIAL_STATUSES = {"todo": "未做", "doing": "在做", "done": "已完成"}
 MATERIAL_STATUS_ORDER = ("todo", "doing", "done")
 MATERIAL_ROOTS = ("materials", "cheatsheets", "imports", "compendiums",
-                  "upstream")
+                  "exams", "upstream")
 MATERIAL_CATEGORIES = ("真题", "讲义", "复习资料", "导入笔记", "其他")
 SPACE_CATEGORY_LABELS = {
     "": "通用", "life": "生活", "project": "项目",
@@ -472,6 +472,9 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
     if root in ("materials", "cheatsheets", "imports", "compendiums"):
         base = (course_dir / root).resolve()
         target = (base / rel).resolve()
+    elif root == "exams":
+        base = (course_dir / "bank" / "exams").resolve()
+        target = (base / rel).resolve()
     elif root == "upstream":
         source = next((item for item in binding.sources
                        if item.source_id == str(source_id).strip()), None)
@@ -495,6 +498,8 @@ def resolve_material(workspace: Workspace, slug: str, root: str, rel: str,
     suffix = target.suffix.lower()
     if root == "media" and suffix not in MEDIA_SUFFIXES:
         raise WebError("媒体根目录仅允许音视频文件。")
+    if root == "exams" and suffix not in (".pdf", ".md", ".markdown", ".txt"):
+        raise WebError("试卷目录仅允许读取 PDF / Markdown 文件。")
     if suffix not in PREVIEW_SUFFIXES:
         raise WebError("该文件类型不支持内嵌预览。")
     if suffix not in MEDIA_SUFFIXES and \
@@ -866,6 +871,10 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None
                               bucket="pending", now=now)]
     keep = _ddl_in_semester(workspace)
     pending_ddls = [row for row in pending_ddls if keep(row)]
+    pending_ddls.sort(
+        key=lambda row: (
+            str(row.get("kind") or "").strip().lower() == "notice",
+        ))
     completed_ddls = [attach(item) for item in
                       list_ddls(workspace.root / "ddls.json", bucket="all",
                                 now=now)
@@ -1172,6 +1181,114 @@ def _resolve_lecture_media(workspace: Workspace, binding, entry: dict[str, Any],
     }
 
 
+def _safe_lecture_stem(stem: str) -> bool:
+    text = str(stem or "").strip()
+    if not text or text in (".", ".."):
+        return False
+    return not any(ch in text for ch in ("/", "\\", "\x00")) and ".." not in text
+
+
+def _path_within_any(path: Path, roots: list[Path]) -> bool:
+    resolved = path.resolve()
+    for base in roots:
+        try:
+            resolved.relative_to(base.resolve())
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _resolve_lecture_transcript(workspace: Workspace, binding,
+                                entry: dict[str, Any]
+                                ) -> tuple[Path | None, int, bool]:
+    """探测同讲次关联 transcript.md（严格限制在授权课程或只读源目录内）。"""
+    stem = str(entry.get("session_id") or "").strip()
+    if not _safe_lecture_stem(stem):
+        return None, 0, True
+    source_id = str(entry.get("source_id") or "")
+    source = next((item for item in binding.sources
+                   if item.source_id == source_id), None)
+    course_dir = workspace.course_dir(binding.course_slug).resolve()
+    allowed_roots = [course_dir]
+    source_root: Path | None = None
+    if source is not None:
+        source_root = resolve_source_root(source, workspace.root).resolve()
+        allowed_roots.append(source_root)
+    candidates: list[Path] = []
+    traversal_detected = False
+    explicit_rel = str(entry.get("transcript_markdown") or "").strip()
+    if explicit_rel and source_root is not None:
+        cand = (source_root / explicit_rel).resolve()
+        if _path_within_any(cand, [source_root, course_dir]):
+            candidates.append(cand)
+        else:
+            traversal_detected = True
+    manifest_rel = str(entry.get("manifest_path") or "").strip()
+    if manifest_rel and source_root is not None:
+        mpath = (source_root / manifest_rel).resolve()
+        if _path_within_any(mpath, [source_root]):
+            manifest_data = _read_json(mpath, {})
+            art_rel = str((((manifest_data.get("artifacts") or {})
+                            .get("transcript_markdown") or {})
+                           .get("path")) or "").strip()
+            if art_rel:
+                acand = (source_root / art_rel).resolve()
+                if _path_within_any(acand, [source_root]):
+                    candidates.append(acand)
+                else:
+                    traversal_detected = True
+            candidates.append((mpath.parent / "transcript.md").resolve())
+    notes_rel = str(entry.get("notes_markdown") or "").strip()
+    if notes_rel and source_root is not None:
+        npath = (source_root / notes_rel).resolve()
+        if _path_within_any(npath, [source_root]):
+            candidates.append((npath.parent / "transcript.md").resolve())
+            candidates.append(
+                (npath.parent / f"{stem}.transcript.md").resolve())
+    candidates.append((course_dir / "transcripts" / stem / "transcript.md").resolve())
+    if source_root is not None:
+        candidates.append((source_root / "transcripts" / stem / "transcript.md").resolve())
+    for cand in candidates:
+        if not _path_within_any(cand, allowed_roots):
+            traversal_detected = True
+            continue
+        if cand.is_file() and cand.suffix.lower() in (".md", ".markdown", ".txt"):
+            try:
+                return cand, int(cand.stat().st_size), False
+            except OSError:
+                return cand, 0, False
+    return None, 0, traversal_detected
+
+
+def _load_lecture_bricks(workspace: Workspace, slug: str, stem: str
+                         ) -> list[dict[str, Any]]:
+    if not _safe_lecture_stem(stem):
+        return []
+    bricks_dir = workspace.paths(slug)["bricks_dir"].resolve()
+    target = (bricks_dir / f"{stem}.bricks.json").resolve()
+    if not _path_within_any(target, [bricks_dir]) or not target.is_file():
+        return []
+    payload = _read_json(target, {})
+    rows = payload.get("bricks") if isinstance(payload, dict) else []
+    if not isinstance(rows, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "brick_id": str(item.get("brick_id") or ""),
+            "kind": str(item.get("kind") or ""),
+            "title": str(item.get("title") or ""),
+            "section": str(item.get("section") or ""),
+            "body_md": str(item.get("body_md") or "")[:4000],
+            "video_ref": item.get("video_ref")
+            if isinstance(item.get("video_ref"), dict) else {},
+        })
+    return out
+
+
 def lecture_view(workspace: Workspace, slug: str, stem: str) -> dict[str, Any]:
     binding = workspace.binding(slug)
     sessions = _sessions_raw(workspace, binding.course_slug)
@@ -1203,6 +1320,10 @@ def lecture_view(workspace: Workspace, slug: str, stem: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 媒体解析失败不影响讲义阅读
         media = None
     sections = extract_markdown_sections(text)
+    transcript_path, transcript_bytes, _ = _resolve_lecture_transcript(
+        workspace, binding, entry)
+    bricks = _load_lecture_bricks(
+        workspace, binding.course_slug, str(entry.get("session_id") or stem))
     payload = {
         "ok": True,
         "course": binding.course_slug,
@@ -1213,6 +1334,9 @@ def lecture_view(workspace: Workspace, slug: str, stem: str) -> dict[str, Any]:
         "source": source_id,
         "media": media,
         "sections": sections,
+        "has_transcript": bool(transcript_path is not None),
+        "transcript_bytes": int(transcript_bytes),
+        "bricks": bricks,
         "duration_sec": (media or {}).get("duration_sec")
         or parse_timestamp(entry.get("duration_sec")),
         "media_path": str(entry.get("media_path")
@@ -1223,6 +1347,70 @@ def lecture_view(workspace: Workspace, slug: str, stem: str) -> dict[str, Any]:
         or parse_timestamp(entry.get("media_end_sec")),
     }
     return payload
+
+
+def lecture_transcript_view(workspace: Workspace, slug: str, stem: str
+                            ) -> tuple[int, dict[str, Any]]:
+    """懒加载单讲 transcript.md（严格限制路径不越界到授权课程之外）。"""
+    clean_stem = str(stem or "").strip()
+    if not str(slug or "").strip() or not _safe_lecture_stem(clean_stem):
+        blocked = bool(clean_stem and not _safe_lecture_stem(clean_stem))
+        return (403 if blocked else 404), {
+            "ok": False,
+            "has_transcript": False,
+            "transcript_bytes": 0,
+            "markdown": "",
+            "error": "原文稿路径越界。" if blocked else "缺少 course 或 stem 参数。",
+        }
+    try:
+        binding = workspace.binding(slug)
+    except (ContractError, ValueError):
+        return 404, {
+            "ok": False,
+            "has_transcript": False,
+            "transcript_bytes": 0,
+            "markdown": "",
+            "error": f"未找到课程：{slug}",
+        }
+    sessions = _sessions_raw(workspace, binding.course_slug)
+    entry = next((item for item in sessions.get("sessions") or []
+                  if isinstance(item, dict)
+                  and item.get("session_id") == clean_stem), None)
+    if entry is None:
+        return 404, {
+            "ok": False,
+            "has_transcript": False,
+            "transcript_bytes": 0,
+            "markdown": "",
+            "error": f"未找到讲次：{clean_stem}",
+        }
+    transcript_path, transcript_bytes, traversal = _resolve_lecture_transcript(
+        workspace, binding, entry)
+    if traversal and transcript_path is None:
+        return 403, {
+            "ok": False,
+            "has_transcript": False,
+            "transcript_bytes": 0,
+            "markdown": "",
+            "error": "原文稿路径越出授权课程目录。",
+        }
+    if transcript_path is None:
+        return 404, {
+            "ok": False,
+            "has_transcript": False,
+            "transcript_bytes": 0,
+            "markdown": "",
+            "error": "该讲次暂无原文稿。",
+        }
+    text = transcript_path.read_text(encoding="utf-8-sig", errors="replace")
+    return 200, {
+        "ok": True,
+        "course": binding.course_slug,
+        "stem": clean_stem,
+        "has_transcript": True,
+        "transcript_bytes": int(transcript_bytes),
+        "markdown": text[:400_000],
+    }
 
 
 # ------------------------------------------------------------------ 动作 ----
@@ -1261,6 +1449,7 @@ def run_action(workspace: Workspace, action: str,
     if action == "ddl.add":
         note = (str(args.get("note")) if args.get("note") is not None
                 else str(args.get("notes") or ""))
+        source_ref = args.get("source_ref")
         item = add_ddl(
             workspace.root / "ddls.json",
             course=str(args.get("course") or ""),
@@ -1275,7 +1464,12 @@ def run_action(workspace: Workspace, action: str,
             priority=str(args.get("priority") or ""),
             semester=str(args.get("semester")
                          or workspace.semester_id or ""),
-            source_label=str(args.get("source_label") or "web"))
+            source_label=str(args.get("source_label") or "web"),
+            due_confirmed=(bool(args["due_confirmed"])
+                           if "due_confirmed" in args
+                           and args["due_confirmed"] is not None else None),
+            raw_time_phrase=str(args.get("raw_time_phrase") or ""),
+            source_ref=source_ref if isinstance(source_ref, dict) else None)
         notify("ddl.added", item)
         return {"ok": True, "item": item}
     if action == "ddl.get":
@@ -1302,7 +1496,8 @@ def run_action(workspace: Workspace, action: str,
         fields = {key: args[key] for key in (
             "course", "title", "due", "start_at", "status", "kind", "place",
             "location", "link", "note", "source_label", "time_precision",
-            "repeat", "priority")
+            "repeat", "priority", "due_confirmed", "confirmed_at",
+            "raw_time_phrase", "source_ref")
             if key in args and args[key] is not None}
         if "note" not in fields and "notes" in args \
                 and args["notes"] is not None:
@@ -2291,7 +2486,8 @@ def load_chat(root: Path, session: str | None = None) -> list[dict[str, Any]]:
 
 def append_chat(root: Path, user: str, assistant: str,
                 *, now: datetime | None = None,
-                session: str = "web") -> None:
+                session: str = "web",
+                assistant_meta: dict[str, Any] | None = None) -> None:
     stamp = _stamp(now)
     with FileLock(str(root / "state" / ".web.lock"), tag="web-chat",
                   timeout=10.0):
@@ -2301,8 +2497,24 @@ def append_chat(root: Path, user: str, assistant: str,
                     if isinstance(item, dict)]
         messages.append({"role": "user", "content": user, "at": stamp,
                          "session": session})
-        messages.append({"role": "assistant", "content": assistant,
-                         "at": stamp, "session": session})
+        assistant_row: dict[str, Any] = {
+            "role": "assistant", "content": assistant,
+            "at": stamp, "session": session,
+        }
+        if isinstance(assistant_meta, dict):
+            from ..gateway import tool_trace as _tool_trace
+            for key in ("traces", "index_map", "list_message_id",
+                        "index_expires_at", "items_preview"):
+                val = assistant_meta.get(key)
+                if val in (None, [], {}):
+                    continue
+                if key == "traces":
+                    compact = _tool_trace.compact_traces_for_history(val)
+                    if compact:
+                        assistant_row[key] = compact
+                else:
+                    assistant_row[key] = val
+        messages.append(assistant_row)
         atomic_write_json(chat_path(root), {
             "schema_version": "1.0",
             "updated_at": stamp,
@@ -2379,8 +2591,11 @@ def chat(workspace: Workspace, message: str,
          attachment_ids: list[Any] | None = None,
          mail_hook: Any = None,
          ui_context: dict[str, Any] | None = None,
-         debug_trace: bool = False) -> dict[str, Any]:
+         debug_trace: bool = False,
+         request_id: str = "") -> dict[str, Any]:
     """网页助手：仅显式配置网关地址时转发，其余始终使用本工作区本地路由。"""
+    from ..gateway import tool_trace
+
     text = str(message or "").strip()
     if not text:
         raise WebError("消息不能为空。")
@@ -2388,11 +2603,14 @@ def chat(workspace: Workspace, message: str,
     ids = ([str(item).strip() for item in attachment_ids if str(item).strip()]
            if isinstance(attachment_ids, (list, tuple)) else [])
     ui_context = ui_context if isinstance(ui_context, dict) else None
+    req_id = str(request_id or "").strip()
     response: dict[str, Any] | None = None
     gateway_base = _gateway_base(workspace.root)
     if gateway_base:
         try:
             remote_payload: dict[str, Any] = {"text": text, "session": session}
+            if req_id:
+                remote_payload["request_id"] = req_id
             if ids:
                 remote_payload["attachment_ids"] = ids
             if ui_context:
@@ -2411,6 +2629,8 @@ def chat(workspace: Workspace, message: str,
     if response is None:
         from ..gateway.router import CommandRouter
         local_payload: dict[str, Any] = {"text": text, "session": session}
+        if req_id:
+            local_payload["request_id"] = req_id
         if ids:
             local_payload["attachment_ids"] = ids
         if ui_context:
@@ -2420,7 +2640,19 @@ def chat(workspace: Workspace, message: str,
         response = CommandRouter(workspace, mail_hook=mail_hook).handle(
             local_payload)
     reply = str(response.get("message") or "（无回复）")
-    append_chat(workspace.root, text, reply, session=session)
+    raw_traces = response.get("traces")
+    if raw_traces is None and response.get("trace") is not None:
+        raw_traces = response.get("trace")
+    traces = tool_trace.sanitize_traces(raw_traces)
+    assistant_meta: dict[str, Any] = {}
+    if traces:
+        assistant_meta["traces"] = traces
+    for key in ("index_map", "list_message_id", "index_expires_at",
+                "items_preview"):
+        if response.get(key) not in (None, [], {}):
+            assistant_meta[key] = response[key]
+    append_chat(workspace.root, text, reply, session=session,
+                assistant_meta=assistant_meta or None)
     result_payload = response.get("result")
     mail_draft = response.get("mail_draft")
     if mail_draft is None and isinstance(result_payload, dict):
@@ -2431,6 +2663,11 @@ def chat(workspace: Workspace, message: str,
             "attachment_ids": ids,
             "session": response.get("session") or session,
             "trace": response.get("trace"),
+            "traces": traces,
+            "index_map": response.get("index_map"),
+            "list_message_id": response.get("list_message_id"),
+            "index_expires_at": response.get("index_expires_at"),
+            "items_preview": response.get("items_preview"),
             "history": load_chat(workspace.root, session)[-20:]}
 
 

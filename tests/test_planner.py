@@ -302,5 +302,33 @@ class BriefTests(unittest.TestCase):
         self.assertIn("钩子天气：多云", markdown)
 
 
+class NoticeCalendarTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.workspace = Workspace.open(self.wb)
+        self.now = datetime(2026, 12, 11, 9, 0)
+
+    def test_notice_excluded_from_ics_and_calendar_sync(self) -> None:
+        from registry.bundles.calendar_sync.plugin import _calendar_ddl_rows
+        notice = add_ddl(
+            self.wb / "ddls.json", course="calculus-1",
+            title="纯通知不进日历", due="2026-12-10 10:00", kind="notice")
+        task = add_ddl(
+            self.wb / "ddls.json", course="calculus-1",
+            title="正式作业进日历", due="2026-12-20 23:59", kind="assignment")
+
+        result = build_calendar(self.workspace, now=self.now, sync=False)
+        ics_text = Path(result["ics_path"]).read_bytes().decode("utf-8")
+        self.assertNotIn(f"UID:ddl-{notice['id']}@folioforge.local", ics_text)
+        self.assertIn(f"UID:ddl-{task['id']}@folioforge.local", ics_text)
+
+        cal_ids = {row["id"] for row in _calendar_ddl_rows(self.workspace)}
+        self.assertNotIn(notice["id"], cal_ids)
+        self.assertIn(task["id"], cal_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

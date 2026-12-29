@@ -976,11 +976,17 @@ class AgentEngine:
         status_text = status or ("ok" if ok else "error")
         if not error and not ok:
             error = _clean_text(message, 160)
+        diff_summary = result.get("diff_summary")
+        if diff_summary is None and result.get("diff"):
+            diff_summary = {"diff": result.get("diff")}
+        if tool == "ddl_list" and ok and isinstance(result.get("items"), list):
+            turn["ddl_list_items"] = list(result["items"])
         turn["trace_calls"].append({
             "tool": tool, "args": args if isinstance(args, dict) else {},
             "result_count": self._result_count(tool, ok, result),
             "matched_ids": list(ids), "status": status_text,
-            "error": error, "write_tier": write_tier, "undo_id": undo_id})
+            "error": error, "write_tier": write_tier, "undo_id": undo_id,
+            "diff_summary": diff_summary})
         try:
             self.store.append_tool_log(session_id, {
                 "tool": tool, "status": status_text, "error": error,
@@ -1070,6 +1076,7 @@ class AgentEngine:
                 "error": call.get("error") or error,
                 "write_tier": call.get("write_tier") or "read_only",
                 "undo_id": call.get("undo_id") or "",
+                "diff_summary": call.get("diff_summary"),
             })
             entries.append(tool_trace.append_trace(
                 self.router.workspace.root, record))
@@ -1495,9 +1502,20 @@ class AgentEngine:
             payload.setdefault("matched_ids", list(turn.get("matched_ids") or []))
         response = self.router._response(True, text, reply, {
             "handled": True, "mode": mode, **payload},
-            request_id=request_id)
+            request_id=request_id, traces=traces)
         response["session"] = session_id
         response["intent"] = mode
+        if isinstance(turn, dict) and turn.get("ddl_list_items"):
+            list_msg_id = (str(request_id or "").strip()
+                           or str(turn.get("turn_id") or ""))
+            bound = assistant_state.save_list_index_map(
+                self.router.workspace.root, session_id,
+                message_id=list_msg_id, items=turn["ddl_list_items"],
+                now=self.router.now_provider())
+            response["index_map"] = bound["index_map"]
+            response["list_message_id"] = bound["message_id"]
+            response["index_expires_at"] = bound["expires_at"]
+            response["items_preview"] = bound["items_preview"]
         if debug_trace and traces:
             response["trace"] = traces[-1] if len(traces) == 1 else traces
         return response

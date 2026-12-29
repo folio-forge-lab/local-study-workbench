@@ -1320,5 +1320,93 @@ process.stdout.write(JSON.stringify({
         self.assertIn("非精确", values["fallback"])
 
 
+class FeedCardSubscriptionTests(unittest.TestCase):
+    def test_card_subscription_toggle_wiring_and_sync_with_node(self) -> None:
+        js_path = BUNDLE / "web" / "feed.js"
+        src = js_path.read_text(encoding="utf-8")
+        for token in (
+            "data-sub-toggle=",
+            "function toggleCardSubscription(",
+            "/api/info_feed/subscriptions",
+            "已订阅 ",
+            "+ 订阅 ",
+        ):
+            self.assertIn(token, src)
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const fnStart = src.indexOf('async function toggleCardSubscription(btn){');
+const fnEnd = src.indexOf('\n  async function addTodo(', fnStart);
+if (fnStart < 0 || fnEnd < 0) throw new Error('missing toggleCardSubscription');
+function makeBtn(sourceId, sourceName, sub){
+  return {
+    dataset: {subToggle: sourceId, subName: sourceName, subState: sub ? '1' : '0'},
+    disabled: false,
+    title: '',
+    textContent: sub ? `已订阅 ${sourceName}` : `+ 订阅 ${sourceName}`,
+    _cls: {active: sub},
+    classList: {toggle(c, on){ this._owner._cls[c] = Boolean(on); }},
+  };
+}
+const b1 = makeBtn('cs_news', '院系新闻', false);
+const b2 = makeBtn('cs_news', '院系新闻', false);
+const b3 = makeBtn('lib_notice', '图书馆', true);
+[b1, b2, b3].forEach(b=>{ b.classList._owner = b; });
+let apiCalls = [];
+let toasts = [];
+let renderCountsCalls = 0;
+let paintCalls = 0;
+const PANEL = {querySelectorAll: ()=>[b1, b2, b3]};
+const STATE = {filter: 'all'};
+const DATA = {
+  groups: [], counts: {},
+  items: [{source_id: 'cs_news', subscribed: false}, {source_id: 'lib_notice', subscribed: true}],
+};
+const F = {
+  async api(path, opts){
+    apiCalls.push({path, method: opts.method, body: JSON.parse(opts.body)});
+    return {groups: [{id: 'g1'}], counts: {subscribed_sources: 2}};
+  },
+  toast(msg){ toasts.push(msg); },
+};
+const renderCounts = ()=>{ renderCountsCalls += 1; };
+const paintModeFilter = ()=>{ paintCalls += 1; };
+const load = async ()=>{};
+const document = PANEL;
+eval(src.slice(fnStart, fnEnd));
+toggleCardSubscription(b1).then(()=>{
+  process.stdout.write(JSON.stringify({
+    apiCalls, toasts, renderCountsCalls, paintCalls,
+    b1: {state: b1.dataset.subState, text: b1.textContent, sub: b1._cls.active, disabled: b1.disabled},
+    b2: {state: b2.dataset.subState, text: b2.textContent, sub: b2._cls.active, disabled: b2.disabled},
+    b3: {state: b3.dataset.subState, text: b3.textContent, sub: b3._cls.active},
+    itemSub: DATA.items[0].subscribed,
+  }));
+});
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "card_sub.js").write_text(harness, encoding="utf-8")
+        result = subprocess.run(
+            [NODE, str(tmp / "card_sub.js"), str(js_path)],
+            capture_output=True, text=True, timeout=60, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["apiCalls"], [{
+            "path": "/api/info_feed/subscriptions",
+            "method": "POST",
+            "body": {"toggles": {"cs_news": True}},
+        }])
+        self.assertEqual(out["b1"]["state"], "1")
+        self.assertEqual(out["b1"]["text"], "已订阅 院系新闻")
+        self.assertEqual(out["b2"]["state"], "1")
+        self.assertEqual(out["b2"]["text"], "已订阅 院系新闻")
+        self.assertTrue(out["b2"]["sub"])
+        self.assertFalse(out["b2"]["disabled"])
+        self.assertTrue(out["itemSub"])
+
+
 if __name__ == "__main__":
     unittest.main()

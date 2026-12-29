@@ -8,9 +8,16 @@ import random
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..bricks.library import BricksError, load_library
 from ..bricks.mastery import load_mastery, schedule_review
+from .paper_render import (
+    DEFAULT_BLANK_LINES,
+    clamp_blank_lines,
+    export_dual_papers,
+    split_stem_and_answer,
+)
 from src.common.atomic import atomic_write_json, atomic_write_text
 from src.contracts.models import QuestionBank, QuestionItem, load_question_bank
 
@@ -278,12 +285,175 @@ def select_questions(course_dir: Path, *, chapters: list[str] | None = None,
 
 
 def _exam_id(slug: str, mode: str, stamp: datetime,
-             questions: list[QuestionItem]) -> str:
+             questions: list[Any]) -> str:
     digest = hashlib.sha1(
-        (stamp.isoformat() + "|" + ",".join(question.question_id
-                                            for question in questions)
+        (stamp.isoformat() + "|" + ",".join(
+            str(getattr(question, "question_id", None)
+                or (question.get("question_id") if isinstance(question, dict) else ""))
+            for question in questions)
          ).encode("utf-8")).hexdigest()[:6]
     return f"{slug}-{mode}-{stamp.strftime('%Y%m%d-%H%M%S')}-{digest}"
+
+
+def _exam_file_url(slug: str, filename: str) -> str:
+    return "/api/file?course=%s&root=exams&source=&path=%s" % (
+        quote(str(slug or ""), safe=""), quote(str(filename or ""), safe=""))
+
+
+def _brick_to_custom_entry(brick: dict[str, Any], *,
+                           blank_lines: int) -> dict[str, Any]:
+    brick_id = str(brick.get("brick_id") or "").strip()
+    body = str(brick.get("body_md") or "").strip()
+    stem, answer = split_stem_and_answer(body)
+    hints: list[str] = []
+    for case in brick.get("corner_cases") or []:
+        if isinstance(case, dict):
+            tip = "：".join(str(case.get(k) or "").strip()
+                           for k in ("label", "guard_tip", "sample_note")
+                           if str(case.get(k) or "").strip())
+            if tip:
+                hints.append(tip)
+    while len(hints) < 3:
+        hints.append("")
+    source_label = " · ".join(str(x).strip() for x in (
+        brick.get("lecture_title") or brick.get("lecture_stem") or "",
+        brick.get("section") or "",
+    ) if str(x).strip())
+    return {
+        "question_id": f"brick:{brick_id}",
+        "brick_id": brick_id,
+        "source_type": "brick",
+        "title": str(brick.get("title") or brick_id),
+        "chapter": str(brick.get("lecture_title") or brick.get("section")
+                       or brick.get("lecture_stem") or ""),
+        "source_label": source_label,
+        "tags": [str(brick.get("kind") or "brick")],
+        "difficulty": 3,
+        "stem_md": stem or str(brick.get("title") or ""),
+        "answer_md": answer,
+        "hints": hints[:3],
+        "exam_scope": "core",
+        "brick_ids": [brick_id] if brick_id else [],
+        "blank_lines": clamp_blank_lines(blank_lines),
+        "range_warning": "",
+    }
+
+
+def select_custom_questions(course_dir: Path,
+                            selected_items: list[Any],
+                            ) -> tuple[list[dict[str, Any]], list[str]]:
+    """按显式勾选清单自选组卷：去重、严格保序、钳制留白并记录 excluded 告警。"""
+    if not isinstance(selected_items, (list, tuple)) or not selected_items:
+        raise ExamError("请至少勾选 1 道题目或知识砖后再组卷。")
+    try:
+        bank_questions = list(_bank(course_dir).questions)
+    except ExamError:
+        bank_questions = []
+    oj_questions = _oj_question_items(course_dir)
+    q_by_id: dict[str, QuestionItem] = {}
+    for question in bank_questions + oj_questions:
+        q_by_id.setdefault(str(question.question_id), question)
+
+    library = _library_or_none(course_dir)
+    b_by_id: dict[str, dict[str, Any]] = {}
+    for brick in (library or {}).get("bricks") or []:
+        if isinstance(brick, dict) and brick.get("brick_id"):
+            b_by_id[str(brick["brick_id"])] = brick
+
+    entries: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    range_warnings: list[str] = []
+
+    for raw in selected_items:
+        if isinstance(raw, str):
+            spec: dict[str, Any] = {"id": raw}
+        elif isinstance(raw, dict):
+            spec = raw
+        else:
+            continue
+        raw_type = str(spec.get("source_type") or spec.get("type")
+                       or "auto").strip().lower()
+        raw_id = str(spec.get("id") or spec.get("item_id")
+                     or spec.get("question_id") or spec.get("brick_id") or "").strip()
+        if not raw_id:
+            continue
+        blank_lines = clamp_blank_lines(
+            spec.get("blank_lines"), default=DEFAULT_BLANK_LINES)
+        explicit_points = spec.get("points")
+
+        kind = raw_type
+        resolved_id = raw_id
+        if raw_id.startswith("brick:") and kind in ("auto", "brick"):
+            kind = "brick"
+            resolved_id = raw_id[len("brick:"):].strip()
+        elif kind == "auto":
+            if raw_id in q_by_id:
+                kind = "question"
+            elif raw_id in b_by_id:
+                kind = "brick"
+            else:
+                kind = "question"
+
+        dedupe_key = (kind, resolved_id)
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+
+        if kind == "brick":
+            brick = b_by_id.get(resolved_id)
+            if brick is None:
+                raise ExamError(f"未找到自选知识砖：{raw_id}")
+            row = _brick_to_custom_entry(brick, blank_lines=blank_lines)
+        else:
+            question = q_by_id.get(resolved_id)
+            if question is None:
+                raise ExamError(f"未找到自选题目：{raw_id}")
+            scope = str(getattr(question, "exam_scope", "") or "core").strip().lower()
+            warn_msg = ""
+            if scope == "excluded":
+                warn_msg = (f"题目 {question.question_id}（{question.title}）"
+                            "标记为超纲/排除范围（excluded），已按自选保留入卷。")
+                range_warnings.append(warn_msg)
+            source = question.source if isinstance(question.source, dict) else {}
+            row = {
+                "question_id": question.question_id,
+                "source_type": "question",
+                "title": question.title,
+                "chapter": question.chapter,
+                "source_label": str(source.get("lecture") or question.chapter or ""),
+                "tags": list(question.tags),
+                "difficulty": question.difficulty,
+                "stem_md": question.stem_md,
+                "answer_md": question.answer_md,
+                "hints": list(question.hints),
+                "exam_scope": scope or "core",
+                "brick_ids": list(question.brick_ids),
+                "blank_lines": blank_lines,
+                "range_warning": warn_msg,
+            }
+            if question.question_id.startswith("oj-") or source.get("kind") == "oj":
+                row.update({
+                    "source": "oj",
+                    "problem_id": str(source.get("problem_id")
+                                      or question.question_id[3:]),
+                    "bucket": str(source.get("bucket") or question.chapter),
+                    "tier": int(source.get("tier") or 0),
+                    "tier_label": str(source.get("tier_label") or ""),
+                    "url": str(source.get("url") or ""),
+                    "hint_count": len([h for h in question.hints
+                                       if str(h).strip()]),
+                })
+        if explicit_points not in (None, ""):
+            try:
+                pts = max(1, min(100, int(explicit_points)))
+                row["points"] = pts
+            except (TypeError, ValueError):
+                pass
+        entries.append(row)
+
+    if not entries:
+        raise ExamError("没有可解析的自选题条目，请重新选择。")
+    return entries, range_warnings
 
 
 def paper_markdown(paper: dict[str, Any], display_name: str) -> str:
@@ -307,6 +477,33 @@ def paper_markdown(paper: dict[str, Any], display_name: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _build_artifacts_list(slug: str, dual_paths: dict[str, str]
+                          ) -> list[dict[str, str]]:
+    specs = (
+        ("student", "md", "下载学生原卷 (.md)", dual_paths.get("student_md")),
+        ("student", "pdf", "下载学生原卷 (.pdf)", dual_paths.get("student_pdf")),
+        ("teacher", "md", "下载教师解析卷 (.md)", dual_paths.get("teacher_md")),
+        ("teacher", "pdf", "下载教师解析卷 (.pdf)", dual_paths.get("teacher_pdf")),
+    )
+    out: list[dict[str, str]] = []
+    for role, fmt, label, raw_path in specs:
+        text = str(raw_path or "").strip()
+        if not text:
+            continue
+        p = Path(text)
+        if not p.is_file():
+            continue
+        out.append({
+            "role": role,
+            "format": fmt,
+            "label": label,
+            "filename": p.name,
+            "url": _exam_file_url(slug, p.name),
+            "path": str(p),
+        })
+    return out
+
+
 def create_paper(course_dir: str | Path, slug: str, *,
                  chapters: list[str] | None = None,
                  tags: list[str] | None = None,
@@ -314,67 +511,124 @@ def create_paper(course_dir: str | Path, slug: str, *,
                  duration_min: int | None = None, seed: int | None = None,
                  now: datetime | None = None, weak: bool = False,
                  prefer_ids: list[str] | None = None,
-                 include_prereq: bool = False) -> dict[str, Any]:
+                 include_prereq: bool = False,
+                 selected_items: list[Any] | None = None,
+                 paper_title: str = "",
+                 export_pdf: bool = True,
+                 xelatex: Any = None,
+                 pdf_backend: str | None = None) -> dict[str, Any]:
     course_dir = Path(course_dir)
     stamp = now or datetime.now()
-    picked, warnings = select_questions(
-        course_dir, chapters=chapters, tags=tags, limit=limit, mode=mode,
-        seed=seed, weak=weak, prefer_ids=prefer_ids,
-        include_prereq=include_prereq)
+    warnings: list[str] = []
+    range_warnings: list[str] = []
+    is_custom = selected_items is not None
+    if is_custom:
+        if mode not in ("written", "oj"):
+            raise ExamError(f"不支持的考试模式：{mode!r}（可选 written / oj）")
+        picked_entries, range_warnings = select_custom_questions(
+            course_dir, list(selected_items or []))
+        warnings.extend(range_warnings)
+        default_points = _assign_points(len(picked_entries))
+        questions = []
+        for idx, entry in enumerate(picked_entries):
+            row = dict(entry)
+            row.setdefault("points", default_points[idx])
+            row["blank_lines"] = clamp_blank_lines(row.get("blank_lines"))
+            questions.append(row)
+        exam_id = _exam_id(slug, mode, stamp, questions)
+    else:
+        picked, sel_warnings = select_questions(
+            course_dir, chapters=chapters, tags=tags, limit=limit, mode=mode,
+            seed=seed, weak=weak, prefer_ids=prefer_ids,
+            include_prereq=include_prereq)
+        warnings.extend(sel_warnings)
+        exam_id = _exam_id(slug, mode, stamp, picked)
+        points = _assign_points(len(picked))
+        questions = []
+        for index, question in enumerate(picked):
+            source = question.source if isinstance(question.source, dict) else {}
+            row = {
+                "question_id": question.question_id,
+                "source_type": "question",
+                "title": question.title,
+                "chapter": question.chapter,
+                "source_label": str(source.get("lecture") or question.chapter or ""),
+                "tags": list(question.tags),
+                "difficulty": question.difficulty,
+                "points": points[index],
+                "stem_md": question.stem_md,
+                "answer_md": question.answer_md,
+                "hints": list(question.hints),
+                "exam_scope": question.exam_scope,
+                "brick_ids": list(question.brick_ids),
+                "blank_lines": DEFAULT_BLANK_LINES,
+                "range_warning": "",
+            }
+            if question.question_id.startswith("oj-") or source.get("kind") == "oj":
+                row.update({
+                    "source": "oj",
+                    "problem_id": str(source.get("problem_id")
+                                      or question.question_id[3:]),
+                    "bucket": str(source.get("bucket") or question.chapter),
+                    "tier": int(source.get("tier") or 0),
+                    "tier_label": str(source.get("tier_label") or ""),
+                    "url": str(source.get("url") or ""),
+                    "hint_count": len([hint for hint in question.hints
+                                       if str(hint).strip()]),
+                })
+            questions.append(row)
+
     duration = int(duration_min) if duration_min else (
         OJ_DEFAULT_DURATION if mode == "oj" else 120)
-    exam_id = _exam_id(slug, mode, stamp, picked)
-    points = _assign_points(len(picked))
-    questions = []
-    for index, question in enumerate(picked):
-        row = {
-            "question_id": question.question_id,
-            "title": question.title,
-            "chapter": question.chapter,
-            "tags": list(question.tags),
-            "difficulty": question.difficulty,
-            "points": points[index],
-            "stem_md": question.stem_md,
-            "answer_md": question.answer_md,
-            "exam_scope": question.exam_scope,
-        }
-        source = question.source if isinstance(question.source, dict) else {}
-        if question.question_id.startswith("oj-") or source.get("kind") == "oj":
-            row.update({
-                "source": "oj",
-                "problem_id": str(source.get("problem_id")
-                                  or question.question_id[3:]),
-                "bucket": str(source.get("bucket") or question.chapter),
-                "tier": int(source.get("tier") or 0),
-                "tier_label": str(source.get("tier_label") or ""),
-                "url": str(source.get("url") or ""),
-                "hint_count": len([hint for hint in question.hints
-                                   if str(hint).strip()]),
-            })
-        questions.append(row)
+    points_total = sum(int(q.get("points") or 0) for q in questions)
     paper = {
         "schema_version": SCHEMA_VERSION,
         "exam_id": exam_id,
         "course_slug": slug,
         "mode": mode,
+        "selection_mode": "custom" if is_custom else "random",
+        "paper_title": str(paper_title or "").strip()[:120],
         "generated_at": stamp.astimezone().isoformat(timespec="seconds"),
         "seed": seed,
         "filters": {"chapters": chapters or [], "tags": tags or [],
                     "limit": limit, "weak": bool(weak),
                     "include_prereq": bool(include_prereq)},
         "duration_min": duration,
-        "counts": {"questions": len(questions), "points_total": sum(points)},
+        "counts": {"questions": len(questions), "points_total": points_total},
         "questions": questions,
+        "range_warnings": range_warnings,
         "warnings": warnings,
     }
     exams_dir = course_dir / "bank" / EXAM_DIR_NAME
     exams_dir.mkdir(parents=True, exist_ok=True)
+    display_name = _course_display(course_dir)
     json_path = exams_dir / f"{exam_id}.json"
     md_path = exams_dir / f"{exam_id}.md"
+    dual = export_dual_papers(
+        exams_dir, paper, display_name,
+        export_pdf=bool(export_pdf), xelatex=xelatex,
+        force_backend=pdf_backend)
+    if dual["warnings"]:
+        paper["warnings"] = list(paper["warnings"]) + list(dual["warnings"])
+    paper["pdf_backend"] = dual["pdf_backend"]
+    artifacts = _build_artifacts_list(slug, dual["paths"])
+    paper["artifacts"] = artifacts
     atomic_write_json(json_path, paper)
-    atomic_write_text(md_path, paper_markdown(paper, _course_display(course_dir)))
-    return {"ok": True, "task": "exam-paper", "paper": paper,
-            "paths": {"json": str(json_path), "markdown": str(md_path)}}
+    atomic_write_text(md_path, paper_markdown(paper, display_name))
+    paths = {
+        "json": str(json_path),
+        "markdown": str(md_path),
+        **dual["paths"],
+    }
+    return {
+        "ok": True,
+        "task": "exam-paper",
+        "paper": paper,
+        "paths": paths,
+        "artifacts": artifacts,
+        "pdf_backend": dual["pdf_backend"],
+        "range_warnings": range_warnings,
+    }
 
 
 def _find_question(course_dir: Path,
@@ -394,6 +648,26 @@ def _find_question(course_dir: Path,
                       if item.question_id == wanted), None)
         if found is not None:
             return found
+    if wanted.startswith("brick:"):
+        brick_id = wanted[len("brick:"):].strip()
+        library = _library_or_none(course_dir)
+        brick = next((b for b in (library or {}).get("bricks") or []
+                      if isinstance(b, dict)
+                      and str(b.get("brick_id") or "") == brick_id), None)
+        if brick is not None:
+            entry = _brick_to_custom_entry(brick, blank_lines=DEFAULT_BLANK_LINES)
+            return QuestionItem(
+                question_id=entry["question_id"],
+                title=entry["title"],
+                chapter=entry["chapter"],
+                tags=entry["tags"],
+                difficulty=entry["difficulty"],
+                stem_md=entry["stem_md"],
+                answer_md=entry["answer_md"],
+                hints=entry["hints"],
+                brick_ids=entry["brick_ids"],
+                exam_scope="core",
+            )
     return None
 
 

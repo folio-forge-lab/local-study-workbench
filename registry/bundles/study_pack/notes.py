@@ -187,6 +187,98 @@ def pins_path(workspace: Workspace) -> Path:
     return Path(workspace.root) / "plugin_data" / "study_pack" / "pins.json"
 
 
+def _safe_stem(stem: str) -> bool:
+    text = str(stem or "").strip()
+    if not text or text in (".", ".."):
+        return False
+    return not any(ch in text for ch in ("/", "\\", "\x00")) and ".." not in text
+
+
+def probe_lecture_transcript(workspace: Workspace, slug: str, stem: str
+                             ) -> dict[str, Any]:
+    """只读探测单讲是否关联 transcript.md（不返回正文）。"""
+    clean_stem = str(stem or "").strip()
+    if not _safe_stem(clean_stem):
+        return {"has_transcript": False, "transcript_bytes": 0,
+                "path": None, "traversal": bool(clean_stem)}
+    binding = workspace.binding(slug)
+    sessions = views._sessions_raw(workspace, binding.course_slug)
+    entry = next((item for item in sessions.get("sessions") or []
+                  if isinstance(item, dict)
+                  and item.get("session_id") == clean_stem), None)
+    if entry is None:
+        return {"has_transcript": False, "transcript_bytes": 0,
+                "path": None, "traversal": False}
+    course_dir = workspace.course_dir(binding.course_slug).resolve()
+    source_id = str(entry.get("source_id") or "")
+    source = next((item for item in binding.sources
+                   if item.source_id == source_id), None)
+    source_root = (resolve_source_root(source, workspace.root).resolve()
+                   if source is not None else None)
+    allowed = [course_dir] + ([source_root] if source_root is not None else [])
+    candidates: list[Path] = []
+    traversal = False
+    explicit_rel = str(entry.get("transcript_markdown") or "").strip()
+    if explicit_rel and source_root is not None:
+        cand = (source_root / explicit_rel).resolve()
+        try:
+            cand.relative_to(source_root)
+            candidates.append(cand)
+        except ValueError:
+            traversal = True
+    notes_rel = str(entry.get("notes_markdown") or "").strip()
+    if notes_rel and source_root is not None:
+        npath = (source_root / notes_rel).resolve()
+        try:
+            npath.relative_to(source_root)
+            candidates.append((npath.parent / "transcript.md").resolve())
+        except ValueError:
+            traversal = True
+    candidates.append((course_dir / "transcripts" / clean_stem / "transcript.md").resolve())
+    if source_root is not None:
+        candidates.append((source_root / "transcripts" / clean_stem / "transcript.md").resolve())
+    for cand in candidates:
+        in_allowed = False
+        for base in allowed:
+            try:
+                cand.relative_to(base)
+                in_allowed = True
+                break
+            except ValueError:
+                continue
+        if not in_allowed:
+            traversal = True
+            continue
+        if cand.is_file() and cand.suffix.lower() in (".md", ".markdown", ".txt"):
+            return {"has_transcript": True,
+                    "transcript_bytes": int(cand.stat().st_size),
+                    "path": cand, "traversal": False}
+    return {"has_transcript": False, "transcript_bytes": 0,
+            "path": None, "traversal": traversal}
+
+
+def read_lecture_transcript(workspace: Workspace, slug: str, stem: str
+                            ) -> dict[str, Any]:
+    """懒加载读取单讲关联 transcript.md 内容。"""
+    info = probe_lecture_transcript(workspace, slug, stem)
+    path = info.get("path")
+    if info.get("traversal") and path is None:
+        raise ValueError("原文稿路径越界。")
+    if path is None:
+        return {"ok": False, "has_transcript": False,
+                "transcript_bytes": 0, "markdown": "",
+                "error": "该讲次暂无原文稿。"}
+    return {
+        "ok": True,
+        "course": workspace.binding(slug).course_slug,
+        "stem": str(stem).strip(),
+        "has_transcript": True,
+        "transcript_bytes": int(info.get("transcript_bytes") or 0),
+        "markdown": path.read_text(encoding="utf-8-sig",
+                                   errors="replace")[:400_000],
+    }
+
+
 def load_pins(workspace: Workspace) -> dict[str, Any]:
     payload = _read_json(pins_path(workspace), {})
     if not isinstance(payload, dict):

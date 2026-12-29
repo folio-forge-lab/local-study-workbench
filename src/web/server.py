@@ -907,6 +907,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 course = (query.get("course") or [""])[0]
                 stem = (query.get("stem") or [""])[0]
                 self._json(data.lecture_view(workspace, course, stem))
+            elif path == "/api/lecture/transcript":
+                course = (query.get("course") or [""])[0]
+                stem = (query.get("stem") or [""])[0]
+                status_code, payload = data.lecture_transcript_view(
+                    workspace, course, stem)
+                self._json(payload, status=status_code)
             elif path == "/api/calendar.ics":
                 self._send(data.calendar_text(workspace).encode("utf-8"),
                            content_type="text/calendar; charset=utf-8",
@@ -1549,7 +1555,8 @@ class WebHandler(BaseHTTPRequestHandler):
                         mail_hook=self.server.mail_hook,
                         ui_context=payload.get("ui_context")
                         if isinstance(payload.get("ui_context"), dict) else None,
-                        debug_trace=bool(payload.get("debug_trace")))
+                        debug_trace=bool(payload.get("debug_trace")),
+                        request_id=message_id)
                 except Exception as exc:
                     if message_id:
                         self.server.chat_result_finish(

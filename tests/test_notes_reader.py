@@ -144,5 +144,67 @@ class ReaderWiringTests(unittest.TestCase):
             self.assertIn(token, PAGE, token)
 
 
+class NotesTrackSwitcherTests(unittest.TestCase):
+    def test_three_track_markup_and_lazy_transcript_wiring(self) -> None:
+        notes_js = (ROOT / "registry" / "bundles" / "study_pack"
+                    / "web" / "notes.js").read_text(encoding="utf-8")
+        for token in (
+            'id="nt-track-switch"',
+            "精编讲义",
+            "砖块精简",
+            "时间戳原文",
+            "/api/lecture/transcript",
+            "bareTimestamps: true",
+            "buildBricksDigestMarkdown",
+        ):
+            self.assertIn(token, notes_js)
+
+    def test_bricks_digest_filters_core_kinds_with_node(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        notes_js_path = (ROOT / "registry" / "bundles" / "study_pack"
+                         / "web" / "notes.js")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const kStart = src.indexOf('const BRICK_DIGEST_KINDS =');
+const kEnd = src.indexOf('const esc =', kStart);
+const fStart = src.indexOf('function buildBricksDigestMarkdown(');
+const fEnd = src.indexOf('\n  async function loadLectureMarkdown(', fStart);
+if (kStart < 0 || kEnd < 0 || fStart < 0 || fEnd < 0) {
+  throw new Error('missing digest helpers');
+}
+const helpers = src.slice(kStart, kEnd).replace(/const /g, 'var ');
+const fmtStub = 'function fmtClock(sec){ const s = Math.round(sec); return String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0"); }';
+const fnSrc = src.slice(fStart, fEnd);
+const runFn = new Function(helpers + '\n' + fmtStub + '\n' + fnSrc + '; return buildBricksDigestMarkdown;');
+const buildBricksDigestMarkdown = runFn();
+const md = buildBricksDigestMarkdown([
+  {kind: 'definition', title: '极限定义', section: '1-1', body_md: '存在 N 使得成立', video_ref: {start_sec: 130}},
+  {kind: 'remark', title: '闲聊过渡', section: '1-1', body_md: '不应该出现在砖块精简中'},
+  {kind: 'theorem', title: '夹逼定理', section: '1-2', body_md: '两侧极限相等', video_ref: {start_sec: 330}},
+  {kind: 'method', title: '洛必达法则', section: '', body_md: '0/0 型求导'},
+  {kind: 'example', title: '经典例题 1', section: '', body_md: '解答过程清晰'},
+]);
+process.stdout.write(md);
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            harness_path = Path(tmp) / "digest.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run(
+                [NODE, str(harness_path), str(notes_js_path)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        out = cp.stdout
+        self.assertIn("极限定义", out)
+        self.assertIn("夹逼定理", out)
+        self.assertIn("洛必达法则", out)
+        self.assertIn("经典例题 1", out)
+        self.assertIn("02:10", out)
+        self.assertNotIn("闲聊过渡", out)
+        self.assertNotIn("不应该出现在砖块精简中", out)
+
+
 if __name__ == "__main__":
     unittest.main()

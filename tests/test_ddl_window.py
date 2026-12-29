@@ -473,5 +473,182 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(result["eventFuture"], "amber")
 
 
+class DdlProvenanceAndNoticeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.ddls = self.wb / "ddls.json"
+
+    def test_legacy_ddls_json_compatible_and_preserves_provenance(self) -> None:
+        legacy = {
+            "schema_version": "1.0",
+            "next_id": 2,
+            "items": [{
+                "id": 1,
+                "course": "demo",
+                "title": "旧格式待办",
+                "due": "2026-12-20 23:59",
+                "kind": "assignment",
+                "status": "pending",
+                "due_confirmed": True,
+            }],
+        }
+        self.ddls.write_text(
+            json.dumps(legacy, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        rows = list_ddls(self.ddls, bucket="all")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["raw_time_phrase"], "")
+        self.assertIsNone(rows[0]["source_ref"])
+
+        added = add_ddl(
+            self.ddls, course="calculus-1", title="待核对时间作业",
+            due="2026-12-25 23:59", due_confirmed=False,
+            raw_time_phrase="下周五课前提交",
+            source_ref={"lecture_stem": "2026-09-07_limits",
+                        "timestamp_sec": 125})
+        self.assertFalse(added["due_confirmed"])
+        self.assertEqual(added["raw_time_phrase"], "下周五课前提交")
+        self.assertEqual(added["source_ref"]["lecture_stem"],
+                         "2026-09-07_limits")
+
+        confirmed = update_ddl(self.ddls, added["id"], due_confirmed=True)
+        self.assertTrue(confirmed["due_confirmed"])
+        self.assertTrue(confirmed["confirmed_at"])
+        self.assertEqual(confirmed["raw_time_phrase"], "下周五课前提交")
+        self.assertEqual(confirmed["source_ref"]["timestamp_sec"], 125)
+
+    def test_notice_excluded_from_urgent_buckets_and_api_updates(self) -> None:
+        from src.planner.ddl import bucketize
+        now = datetime(2026, 12, 16, 9, 0)
+        notice = add_ddl(self.ddls, course="demo", title="仅课程通知",
+                         due="2026-12-01 09:00", kind="notice")
+        urgent = add_ddl(self.ddls, course="demo", title="真逾期作业",
+                         due="2026-12-10 23:59", kind="assignment")
+        buckets = bucketize(self.ddls, now=now)
+        all_bucket_ids = {
+            row["id"]
+            for key in ("overdue", "within_24h", "within_7d", "later")
+            for row in buckets[key]
+        }
+        self.assertIn(urgent["id"], all_bucket_ids)
+        self.assertNotIn(notice["id"], all_bucket_ids)
+
+        server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://{LOOPBACK}:{server.server_address[1]}"
+
+        req = urllib.request.Request(
+            base + "/api/action",
+            data=json.dumps({
+                "action": "ddl.add",
+                "args": {
+                    "course": "calculus-1",
+                    "title": "待确认截稿",
+                    "due": "2026-12-26 23:59",
+                    "due_confirmed": False,
+                    "raw_time_phrase": "下周六晚截止",
+                    "source_ref": {"lecture_stem": "2026-09-07_limits",
+                                   "timestamp_sec": 60},
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            created = json.loads(resp.read().decode("utf-8"))
+        ddl_id = created["item"]["id"]
+        self.assertFalse(created["item"]["due_confirmed"])
+        self.assertEqual(created["item"]["raw_time_phrase"], "下周六晚截止")
+
+        req2 = urllib.request.Request(
+            base + "/api/action",
+            data=json.dumps({
+                "action": "ddl.update",
+                "args": {"id": ddl_id, "due_confirmed": True,
+                         "kind": "notice"},
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=30) as resp:
+            updated = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(updated["item"]["due_confirmed"])
+        self.assertEqual(updated["item"]["kind"], "notice")
+
+    def test_page_render_ddl_confirmation_notice_and_provenance(self) -> None:
+        if not NODE:
+            self.skipTest("node 不可用")
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const toneStart = src.indexOf('function ddlTone(item){');
+const toneEnd = src.indexOf('function renderDdlRow(item){', toneStart);
+const renderStart = src.indexOf('function renderDdl(d, tone){');
+const renderEnd = src.indexOf('function renderAffairsList(data){', renderStart);
+if (toneStart < 0 || toneEnd < 0 || renderStart < 0 || renderEnd < 0) {
+  throw new Error('missing ddlTone or renderDdl');
+}
+const helpers = [
+  'const DDL_KIND_LABELS = {assignment:"作业",exam:"考试",event:"日程",notice:"通知",other:"其他"};',
+  'const REPEAT_LABELS = {daily:"每天",weekly:"每周"};',
+  'const CAT_BADGE = {};',
+  'const DDL_SUBMIT_ENABLED = false;',
+  'const READ_ONLY = ()=>false;',
+  'const esc = v => String(v ?? "");',
+  'const badge = (t, l) => `<span class="badge ${t}">${l}</span>`;',
+  'const fmtWhen = v => String(v || "");',
+  'const fmtDdlWindow = d => String(d.due || "");',
+  'const mdToHtml = s => String(s || "");',
+  'const ddlKindLabel = k => DDL_KIND_LABELS[k] || k || "待办";',
+  'const ddlPrecisionLabel = p => String(p || "exact");',
+  'const ddlPrecisionHint = () => "";',
+].join('\n');
+const fn = new Function(
+  'Date',
+  helpers + '\n' + src.slice(toneStart, toneEnd) + '\n' +
+  src.slice(renderStart, renderEnd) +
+  '; return {ddlTone, renderDdl};'
+);
+const api = fn(Date);
+const noticeTone = api.ddlTone({kind: 'notice', due: '2020-01-01 00:00'});
+const html = api.renderDdl({
+  id: 99, course: 'calculus-1', title: '证明题练习',
+  due: '2026-12-26 23:59', status: 'pending',
+  due_confirmed: false, raw_time_phrase: '下周五课前交',
+  source_ref: {lecture_stem: '2026-09-07_limits', timestamp_sec: 90},
+}, 'amber');
+const noticeHtml = api.renderDdl({
+  id: 100, course: 'calculus-1', title: '教室通知',
+  due: '2026-12-27 10:00', status: 'pending', kind: 'notice',
+}, 'slate');
+process.stdout.write(JSON.stringify({noticeTone, html, noticeHtml}));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / "page_source.js"
+            js_path.write_text(PAGE, encoding="utf-8")
+            harness_path = Path(tmp) / "render_ddl.js"
+            harness_path.write_text(harness, encoding="utf-8")
+            cp = subprocess.run([NODE, str(harness_path), str(js_path)],
+                                capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
+                                timeout=60)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        self.assertEqual(data["noticeTone"], "slate")
+        html = data["html"]
+        for expected in ("待确认", "确认日期", "转为通知", "原文说法",
+                         "下周五课前交", "定位到讲义", "2026-09-07_limits"):
+            self.assertIn(expected, html)
+        self.assertIn("恢复为待办", data["noticeHtml"])
+        self.assertIn('data-ddl-unnotice="100"', data["noticeHtml"])
+        self.assertIn('id="ddl-edit-kind"', PAGE)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -12,10 +12,14 @@
   const DAY_END = 22;
   const HOURS = DAY_END - DAY_START;
   const BASE_HOUR_PX = 42;
+  const COMPACT_GAP_PX = 24;
+  const MIN_GAP_HOURS = 2;
+  const COMPACT_STORAGE_KEY = "folioforge_cal_compact_v1";
   const GRID_BOTTOM_PAD = 10;
   const DESKTOP_WEEK_MQ = "(min-width: 961px)";
   let HOUR_PX = BASE_HOUR_PX;
   let TOTAL_PX = HOURS * HOUR_PX;
+  let CURRENT_SCALE = null;
   /* 课程色板与全天 DDL（珊瑚 / 琥珀）和考试（深红 / 紫罗兰）彻底区隔。 */
   const PALETTE = [
     {bg:"#e8f0fe", bd:"#a8c7fa", ink:"#174ea6"},
@@ -32,6 +36,8 @@
   let WEEK = null;
   let MONTH = null;
   let SHOW_OFFWEEK = false;
+  let COMPACT_HOURS = false;
+  try{ COMPACT_HOURS = localStorage.getItem(COMPACT_STORAGE_KEY) === "1"; }catch(err){}
   let BUSY = false;
   let NOW_TIMER = null;
   let POPOVER = null;
@@ -167,15 +173,147 @@
     return {ddls: ddls, exams: exams,
       empty: !ddls.length && !exams.length};
   }
-  function weekHourScale(scrollHeight, fixedHeight){
+  function weekHourScale(scrollHeight, fixedHeight, scaleInfo){
     const space = Number(scrollHeight) - Number(fixedHeight);
     if(!isFinite(space) || space <= 0) return BASE_HOUR_PX;
+    const openHours = scaleInfo && scaleInfo.openHours > 0 ? scaleInfo.openHours : HOURS;
+    const gapPx = scaleInfo ? Number(scaleInfo.gapPx || 0) : 0;
+    const net = Math.max(0, space - gapPx);
     return Math.max(BASE_HOUR_PX,
-      Math.floor((space / HOURS) * 100) / 100);
+      Math.floor((net / openHours) * 100) / 100);
   }
   function applyHourScale(px){
     HOUR_PX = Math.max(BASE_HOUR_PX, Number(px) || BASE_HOUR_PX);
-    TOTAL_PX = HOURS * HOUR_PX;
+    if(COMPACT_HOURS && GRID && GRID.week){
+      CURRENT_SCALE = buildTimeScale(
+        detectGapBands(GRID.week.days || [], SHOW_OFFWEEK, true), HOUR_PX);
+      TOTAL_PX = CURRENT_SCALE.totalHeight;
+    }else{
+      TOTAL_PX = HOURS * HOUR_PX;
+    }
+  }
+  function detectGapBands(days, showOffWeek, compact){
+    if(!compact || !Array.isArray(days) || !days.length) return [];
+    const busyHours = new Set();
+    days.forEach(day => {
+      if(!day || typeof day !== "object") return;
+      (day.courses || []).forEach(course => {
+        if(!course.in_week && !showOffWeek) return;
+        const start = minutesOf(course.start_time);
+        const end = minutesOf(course.end_time);
+        if(start === null || end === null || end <= start) return;
+        for(let h = DAY_START; h < DAY_END; h += 1){
+          if(start < (h + 1) * 60 && end > h * 60) busyHours.add(h);
+        }
+      });
+      (day.ddls || []).forEach(ddl => {
+        const start = minutesOf(ddl.day_start);
+        const end = minutesOf(ddl.day_end);
+        if(start === null || end === null || end <= start) return;
+        for(let h = DAY_START; h < DAY_END; h += 1){
+          if(start < (h + 1) * 60 && end > h * 60) busyHours.add(h);
+        }
+      });
+    });
+    const bands = [];
+    let runStart = null;
+    for(let h = DAY_START; h < DAY_END; h += 1){
+      if(!busyHours.has(h)){
+        if(runStart === null) runStart = h;
+      }else if(runStart !== null){
+        if(h - runStart >= MIN_GAP_HOURS){
+          bands.push({
+            startHour: runStart, endHour: h,
+            startMin: runStart * 60, endMin: h * 60,
+            label: `${pad2(runStart)}:00–${pad2(h)}:00 无日程`,
+          });
+        }
+        runStart = null;
+      }
+    }
+    if(runStart !== null && DAY_END - runStart >= MIN_GAP_HOURS){
+      bands.push({
+        startHour: runStart, endHour: DAY_END,
+        startMin: runStart * 60, endMin: DAY_END * 60,
+        label: `${pad2(runStart)}:00–${pad2(DAY_END)}:00 无日程`,
+      });
+    }
+    return bands;
+  }
+  function buildTimeScale(gaps, hourPx){
+    const pxPerHour = Math.max(BASE_HOUR_PX, Number(hourPx) || BASE_HOUR_PX);
+    const list = Array.isArray(gaps) ? gaps : [];
+    const segments = [];
+    let cursorMin = DAY_START * 60;
+    let cursorY = 0;
+    let gapPx = 0;
+    let foldedMinutes = 0;
+    list.forEach(gap => {
+      if(gap.startMin > cursorMin){
+        const h = (gap.startMin - cursorMin) * pxPerHour / 60;
+        segments.push({
+          kind: "open", startMin: cursorMin, endMin: gap.startMin,
+          yStart: cursorY, yEnd: cursorY + h,
+        });
+        cursorY += h;
+      }
+      const gHeight = COMPACT_GAP_PX;
+      segments.push({
+        kind: "gap", startMin: gap.startMin, endMin: gap.endMin,
+        yStart: cursorY, yEnd: cursorY + gHeight,
+        label: gap.label || `${pad2(Math.floor(gap.startMin / 60))}:00–${pad2(Math.floor(gap.endMin / 60))}:00 无日程`,
+      });
+      cursorY += gHeight;
+      gapPx += gHeight;
+      foldedMinutes += (gap.endMin - gap.startMin);
+      cursorMin = gap.endMin;
+    });
+    const winEnd = DAY_END * 60;
+    if(cursorMin < winEnd){
+      const h = (winEnd - cursorMin) * pxPerHour / 60;
+      segments.push({
+        kind: "open", startMin: cursorMin, endMin: winEnd,
+        yStart: cursorY, yEnd: cursorY + h,
+      });
+      cursorY += h;
+    }
+    return {
+      segments, totalHeight: cursorY, hourPx: pxPerHour,
+      gapPx, openHours: Math.max(1, HOURS - foldedMinutes / 60),
+    };
+  }
+  function timeToY(minutes, scale){
+    const sc = scale || CURRENT_SCALE || buildTimeScale([], HOUR_PX);
+    const winStart = DAY_START * 60;
+    const winEnd = DAY_END * 60;
+    const m = Math.max(winStart, Math.min(winEnd, Number(minutes)));
+    if(!isFinite(m)) return 0;
+    for(let i = 0; i < sc.segments.length; i += 1){
+      const seg = sc.segments[i];
+      if(m <= seg.endMin || i === sc.segments.length - 1){
+        const spanMin = Math.max(1, seg.endMin - seg.startMin);
+        return seg.yStart + ((m - seg.startMin) / spanMin) * (seg.yEnd - seg.yStart);
+      }
+    }
+    return sc.totalHeight;
+  }
+  function yToTime(y, scale){
+    const sc = scale || CURRENT_SCALE || buildTimeScale([], HOUR_PX);
+    const py = Math.max(0, Math.min(sc.totalHeight, Number(y)));
+    if(!isFinite(py)) return DAY_START * 60;
+    for(let i = 0; i < sc.segments.length; i += 1){
+      const seg = sc.segments[i];
+      if(py <= seg.yEnd || i === sc.segments.length - 1){
+        const spanY = Math.max(0.0001, seg.yEnd - seg.yStart);
+        return seg.startMin + ((py - seg.yStart) / spanY) * (seg.endMin - seg.startMin);
+      }
+    }
+    return DAY_END * 60;
+  }
+  function unscheduledCount(grid){
+    const summary = grid && grid.unscheduled_summary;
+    if(summary && typeof summary.total === "number") return Math.max(0, summary.total);
+    return 0;
   }
   function ddlBlockBounds(ddl){
     const start = minutesOf(ddl.day_start);
@@ -184,8 +322,10 @@
     const winStart = DAY_START * 60;
     const winEnd = DAY_END * 60;
     if(end <= winStart || start >= winEnd) return null;
-    const top = (Math.max(start, winStart) - winStart) * HOUR_PX / 60;
-    const bottom = (Math.min(end, winEnd) - winStart) * HOUR_PX / 60;
+    const toY = m => (typeof timeToY === "function"
+      ? timeToY(m) : (m - winStart) * HOUR_PX / 60);
+    const top = toY(Math.max(start, winStart));
+    const bottom = toY(Math.min(end, winEnd));
     if(bottom - top < 8) return null;
     return {top: top, bottom: bottom};
   }
@@ -291,7 +431,9 @@
         <button type="button" class="btn small" data-cal-nav="today"
           ${week.is_current ? "disabled" : ""}>回到本周</button>
         <label class="chk cal-ghost-toggle"><input type="checkbox" id="cal-show-offweek"
-          ${SHOW_OFFWEEK ? "checked" : ""}> 显示非本周课程</label>`;
+          ${SHOW_OFFWEEK ? "checked" : ""}> 显示非本周课程</label>
+        <label class="chk cal-compact-toggle"><input type="checkbox" id="cal-compact-hours"
+          ${COMPACT_HOURS ? "checked" : ""}> 紧凑时段</label>`;
     }else{
       nav = `
         <button type="button" class="btn ghost small" data-cal-nav="prev">‹ 上一月</button>
@@ -300,9 +442,16 @@
         <button type="button" class="btn small" data-cal-nav="today"
           ${month.is_current ? "disabled" : ""}>回到本月</button>`;
     }
+    const unschedTotal = unscheduledCount(GRID);
+    const unschedBtn = `<button type="button" id="cal-unsched-jump"
+      class="cal-unsched-btn ${unschedTotal === 0 ? "is-zero" : ""}"
+      ${unschedTotal === 0 ? "disabled" : ""}
+      title="${unschedTotal > 0 ? "点击前往待办清单处理待确认/未排期条目" : "暂无未排期或待确认条目"}">
+      未排期/待确认 ${esc(unschedTotal)} 件</button>`;
     return `<div class="cal-toolbar">
       <div class="seg cal-mode-switch">${modeButtons}</div>
       <div class="cal-nav">${nav}</div>
+      ${unschedBtn}
     </div>`;
   }
 
@@ -355,14 +504,41 @@
         paint();
       });
     }
+    const compactChk = ROOT.querySelector("#cal-compact-hours");
+    if(compactChk){
+      compactChk.addEventListener("change", () => {
+        COMPACT_HOURS = Boolean(compactChk.checked);
+        try{ localStorage.setItem(COMPACT_STORAGE_KEY, COMPACT_HOURS ? "1" : "0"); }catch(err){}
+        paint();
+        if(MODE === "week"){
+          applyWeekLayout();
+          bindWeek();
+          updateNowLine();
+        }
+      });
+    }
+    const unschedJump = ROOT.querySelector("#cal-unsched-jump");
+    if(unschedJump){
+      unschedJump.addEventListener("click", () => {
+        if(unschedJump.disabled) return;
+        if(typeof F.openAffairsUnconfirmed === "function") F.openAffairsUnconfirmed();
+        else if(typeof F.switchTab === "function") F.switchTab("affairs");
+      });
+    }
   }
 
   /* ------------------------------------------------------------ 周视图 ---- */
   function weekHtml(){
     const week = GRID.week || {days: []};
     const days = week.days || [];
+    const gaps = detectGapBands(days, SHOW_OFFWEEK, COMPACT_HOURS);
+    CURRENT_SCALE = buildTimeScale(gaps, HOUR_PX);
+    TOTAL_PX = CURRENT_SCALE.totalHeight;
+    const isInsideGap = min => gaps.some(g => min > g.startMin && min < g.endMin);
     const hours = [];
-    for(let hour = DAY_START; hour <= DAY_END; hour += 1) hours.push(hour);
+    for(let hour = DAY_START; hour <= DAY_END; hour += 1){
+      if(!isInsideGap(hour * 60)) hours.push(hour);
+    }
     const head = `<div class="cal-week-head">
       <div class="cal-corner"></div>
       ${days.map(day => `<div class="cal-day-head ${day.is_today ? "is-today" : ""}">
@@ -381,15 +557,21 @@
         ${cell.items.empty ? `<span class="cal-allday-empty">—</span>` : ""}
       </div>`).join("")}
     </div>` : "";
+    const gapSegs = CURRENT_SCALE.segments.filter(seg => seg.kind === "gap");
     const grid = `<div class="cal-week-grid">
       <div class="cal-time-col" style="height:${TOTAL_PX + GRID_BOTTOM_PAD}px">
         ${hours.map(hour => `<div class="cal-hour-label"
-          style="top:${(hour - DAY_START) * HOUR_PX}px">${pad2(hour)}:00</div>`).join("")}
+          style="top:${timeToY(hour * 60)}px">${pad2(hour)}:00</div>`).join("")}
+        ${gapSegs.map(seg => `<div class="cal-gap-time-label"
+          style="top:${seg.yStart}px;height:${seg.yEnd - seg.yStart}px"
+          title="${esc(seg.label)}">${pad2(Math.floor(seg.startMin / 60))}–${pad2(Math.floor(seg.endMin / 60))}</div>`).join("")}
       </div>
-      ${days.map(day => `<div class="cal-day-col ${day.is_today ? "is-today" : ""}"
+      ${days.map((day, idx) => `<div class="cal-day-col ${day.is_today ? "is-today" : ""}"
         data-day="${esc(day.date)}" style="height:${TOTAL_PX + GRID_BOTTOM_PAD}px">
         ${hours.map(hour => `<div class="cal-hour-line"
-          style="top:${(hour - DAY_START) * HOUR_PX}px"></div>`).join("")}
+          style="top:${timeToY(hour * 60)}px"></div>`).join("")}
+        ${gapSegs.map(seg => `<div class="cal-gap-row" data-cal-gap="1"
+          style="top:${seg.yStart}px;height:${seg.yEnd - seg.yStart}px">${idx === 0 ? esc(seg.label) : ""}</div>`).join("")}
         ${(day.courses || []).map(courseBlockHtml).join("")}
         ${(day.ddls || []).map(ddlBlockHtml).join("")}
         ${day.is_today ? `<div class="cal-now-line" data-cal-now></div>` : ""}
@@ -420,7 +602,7 @@
         ? allDay.getBoundingClientRect().height : 0);
     return {available: available,
       hourPx: weekHourScale(
-        Math.max(0, scrollHeight - GRID_BOTTOM_PAD - 1), fixedHeight)};
+        Math.max(0, scrollHeight - GRID_BOTTOM_PAD - 1), fixedHeight, CURRENT_SCALE)};
   }
 
   function applyWeekLayout(){
@@ -512,10 +694,11 @@
     const end = minutesOf(course.end_time);
     if(start === null || end === null || end <= start) return "";
     if(!course.in_week && !SHOW_OFFWEEK) return "";
-    const rawTop = (start - DAY_START * 60) * HOUR_PX / 60;
-    const rawBottom = (end - DAY_START * 60) * HOUR_PX / 60;
-    const top = Math.max(0, rawTop);
-    const bottom = Math.min(TOTAL_PX, rawBottom);
+    const winStart = DAY_START * 60;
+    const winEnd = DAY_END * 60;
+    if(end <= winStart || start >= winEnd) return "";
+    const top = timeToY(Math.max(winStart, start));
+    const bottom = timeToY(Math.min(winEnd, end));
     if(bottom - top < 8) return "";
     const color = colorFor(course.color_key || course.title);
     const title = course.title + " · " + fmtClock(course.start_time) +
@@ -572,6 +755,17 @@
       btn.addEventListener("click", event => {
         event.stopPropagation();
         openCoursePopover(btn);
+      });
+    });
+    ROOT.querySelectorAll(".cal-day-col[data-day]").forEach(col => {
+      col.addEventListener("click", event => {
+        if(event.target.closest(".cal-course,.cal-ddl-block,[data-cal-gap]")) return;
+        const rect = col.getBoundingClientRect();
+        const offsetY = event.clientY - rect.top;
+        const snapped = Math.round(yToTime(offsetY) / 30) * 30;
+        const clamped = Math.max(DAY_START * 60, Math.min(DAY_END * 60 - 30, snapped));
+        const timeStr = pad2(Math.floor(clamped / 60)) + ":" + pad2(clamped % 60);
+        if(F.openDdlQuickAdd) F.openDdlQuickAdd(col.dataset.day, "", timeStr);
       });
     });
   }
@@ -876,8 +1070,7 @@
         return;
       }
       line.style.display = "";
-      line.style.top = Math.min(TOTAL_PX,
-        (minutes - DAY_START * 60) * HOUR_PX / 60) + "px";
+      line.style.top = Math.min(TOTAL_PX, timeToY(minutes)) + "px";
     });
   }
 

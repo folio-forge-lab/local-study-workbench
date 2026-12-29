@@ -544,6 +544,8 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
         if str(item.status or "").strip().lower() in (
                 "dropped", "cancelled", "archived", "deleted"):
             continue
+        if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
+            continue
         if getattr(item, "due_confirmed", None) is False:
             continue
         title = str(item.title or "")
@@ -602,6 +604,50 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
         })
     rows.sort(key=lambda row: (row["date"], row["time"], row["id"]))
     return rows
+
+
+def _unscheduled_ddl_summary(workspace: Workspace) -> dict[str, int]:
+    """统计待处理且未明确排期或待确认的 DDL（排除 kind=notice）。"""
+    path = workspace.root / "ddls.json"
+    if not path.is_file():
+        return {"total": 0, "unconfirmed": 0, "unscheduled": 0}
+    keep = _grid_semester_keep(workspace)
+    unconfirmed = 0
+    unscheduled = 0
+    total = 0
+    for item in load_items(path):
+        status = str(item.status or "").strip().lower()
+        if status in ("completed", "dropped", "cancelled", "archived",
+                      "deleted"):
+            continue
+        if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
+            continue
+        title = str(item.title or "")
+        if any(marker in title for marker in DDL_TEST_MARKERS):
+            continue
+        if not keep(item.course, getattr(item, "semester", "")):
+            continue
+        is_unconfirmed = getattr(item, "due_confirmed", None) is False
+        prec = str(getattr(item, "time_precision", "") or "").strip().lower()
+        due_ok = False
+        try:
+            parse_due(item.due)
+            due_ok = True
+        except PlannerError:
+            due_ok = False
+        is_unscheduled = (not due_ok) or prec in ("unscheduled", "tbd",
+                                                  "fallback")
+        if is_unconfirmed:
+            unconfirmed += 1
+        if is_unscheduled:
+            unscheduled += 1
+        if is_unconfirmed or is_unscheduled:
+            total += 1
+    return {
+        "total": total,
+        "unconfirmed": unconfirmed,
+        "unscheduled": unscheduled,
+    }
 
 
 def _calendar_exam_rows(workspace: Workspace) -> list[dict[str, Any]]:
@@ -728,6 +774,7 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
     exams = _calendar_exam_rows(workspace)
     ddl_by_date = _expand_ddl_days(ddls)
     exam_by_date = _group_by_date(exams)
+    unscheduled_summary = _unscheduled_ddl_summary(workspace)
     view = "month" if str(view or "").strip().lower() == "month" else "week"
 
     def day_row(day: Any, week_no: int | None,
@@ -764,6 +811,7 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
         "now_week": current_week,
         "view": view,
         "warnings": warnings,
+        "unscheduled_summary": unscheduled_summary,
         "week": None,
         "month": None,
     }

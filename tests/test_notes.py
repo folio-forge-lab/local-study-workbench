@@ -88,5 +88,95 @@ class NotesApiTests(unittest.TestCase):
             self.assertIn(b"registerTab", response.read())
 
 
+class LectureTranscriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=self.server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def _get_json(self, path: str) -> tuple[int, dict]:
+        request = urllib.request.Request(self.base + path)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, json.loads(
+                    response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_lecture_probes_transcript_and_bricks_without_inlining(self) -> None:
+        status, before = self._get_json(
+            "/api/lecture?course=calculus-1&stem=2026-09-07_limits")
+        self.assertEqual(status, 200)
+        self.assertFalse(before["has_transcript"])
+        self.assertEqual(before["transcript_bytes"], 0)
+        self.assertTrue(isinstance(before.get("bricks"), list)
+                        and len(before["bricks"]) > 0)
+
+        transcript_file = (self.wb.parent / "demo_upstream" / "core_output"
+                           / "CALC" / "2026-09-07_limits" / "transcript.md")
+        marker = "00:05 极限定理演示原文\n"
+        transcript_file.write_bytes(marker.encode("utf-8"))
+
+        status, main_payload = self._get_json(
+            "/api/lecture?course=calculus-1&stem=2026-09-07_limits")
+        self.assertEqual(status, 200)
+        self.assertTrue(main_payload["has_transcript"])
+        self.assertEqual(main_payload["transcript_bytes"],
+                         len(marker.encode("utf-8")))
+        self.assertNotIn(marker.strip(), json.dumps(main_payload,
+                                                    ensure_ascii=False))
+
+        t_status, t_payload = self._get_json(
+            "/api/lecture/transcript?course=calculus-1&stem=2026-09-07_limits")
+        self.assertEqual(t_status, 200)
+        self.assertTrue(t_payload["ok"])
+        self.assertTrue(t_payload["has_transcript"])
+        self.assertEqual(t_payload["markdown"], marker)
+
+    def test_lecture_transcript_missing_returns_404(self) -> None:
+        status, payload = self._get_json(
+            "/api/lecture/transcript?course=calculus-1&stem=2026-09-14_derivatives")
+        self.assertEqual(status, 404)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["has_transcript"])
+
+    def test_lecture_transcript_blocks_path_traversal_and_escape(self) -> None:
+        outside = self.wb.parent / "outside_secret.md"
+        outside.write_text("TOP SECRET SHOULD NOT LEAK", encoding="utf-8")
+        (self.wb.parent / "transcript.md").write_text(
+            "ESCAPE ROOT TRANSCRIPT", encoding="utf-8")
+
+        for bad_stem in ("../outside_secret", "../../transcript",
+                         "CALC/../../outside_secret", "/etc/passwd"):
+            q = urllib.parse.quote(bad_stem, safe="")
+            status, payload = self._get_json(
+                f"/api/lecture/transcript?course=calculus-1&stem={q}")
+            self.assertEqual(status, 403, bad_stem)
+            self.assertFalse(payload["ok"])
+            self.assertNotIn("SECRET", json.dumps(payload))
+
+        index_path = (self.wb / "courses" / "calculus-1"
+                      / "sessions_index.json")
+        index_data = json.loads(index_path.read_text(encoding="utf-8"))
+        index_data["sessions"][0]["transcript_markdown"] = (
+            "../../outside_secret.md")
+        index_path.write_text(
+            json.dumps(index_data, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        status, payload = self._get_json(
+            "/api/lecture/transcript?course=calculus-1&stem=2026-09-07_limits")
+        self.assertEqual(status, 403)
+        self.assertFalse(payload["ok"])
+        self.assertNotIn("SECRET", json.dumps(payload))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -296,5 +296,94 @@ class CompendiumJsSyntaxTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(HAVE_PDF, SKIP_PDF)
+class CompendiumFilterAndNoAnswerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.workspace = Workspace.open(self.wb)
+        self.slug = "calculus-1"
+        # 在演示工作区注入一条含解析的 example 砖块，不触碰任何上游文件
+        bricks_dir = self.wb / "courses" / self.slug / "bricks"
+        (bricks_dir / "2026-09-21_examples.bricks.json").write_text(
+            json.dumps({
+                "schema_version": "1.0",
+                "source_file": "examples.md",
+                "lecture_stem": "2026-09-07_limits",
+                "date": "2026-09-07",
+                "brick_count": 1,
+                "bricks": [{
+                    "brick_id": "2026-09-07_limits#b999",
+                    "lecture_stem": "2026-09-07_limits",
+                    "date": "2026-09-07",
+                    "section": "例题练习",
+                    "kind": "example",
+                    "title": "经典极限求值题",
+                    "body_md": (
+                        "求极限题干表达式。\n\n"
+                        "**解答**：\n"
+                        "这里包含 answer 剧透过程与最终提示。"
+                    ),
+                }],
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        from plugins.study_pack.bricks.library import build_library
+        build_library(self.workspace, self.slug)
+
+    def _pdf_text(self, rel_path: str) -> str:
+        reader = PdfReader(str(self.wb / rel_path))
+        return "\n".join((page.extract_text() or "") for page in reader.pages)
+
+    def test_include_answers_and_only_kinds_and_upstream_tex_untouched(self) -> None:
+        tex_file = (self.wb.parent / "demo_upstream" / "core_output"
+                    / "CALC" / "2026-09-07_limits" / "limits.tex")
+        tex_mtime_before = tex_file.stat().st_mtime_ns
+
+        with_ans = compendiums.build_compilation(
+            self.workspace, self.slug, title="完整汇编",
+            lecture_stems=[], statuses=[], kinds=[],
+            include_answers=True)
+        self.assertTrue(with_ans["ok"])
+        self.assertNotIn("_no_ans", with_ans["entry"]["file_name"])
+        self.assertIn("answer", self._pdf_text(with_ans["entry"]["file_path"]).lower())
+
+        no_ans = compendiums.build_compilation(
+            self.workspace, self.slug, title="无答案刷题版",
+            lecture_stems=[], statuses=[], kinds=[],
+            include_answers=False, only_kinds=["example"])
+        self.assertTrue(no_ans["ok"])
+        self.assertIn("compilation_no_ans", no_ans["entry"]["file_name"])
+        self.assertEqual(no_ans["entry"]["original_name"], "_no_ans.pdf")
+        no_ans_text = self._pdf_text(no_ans["entry"]["file_path"])
+        self.assertNotIn("answer", no_ans_text.lower())
+        self.assertNotIn("剧透过程", no_ans_text)
+        self.assertIn("经典极限求值题", no_ans_text)
+
+        filtered = compendiums.build_compilation(
+            self.workspace, self.slug, title="定理与易错浓缩",
+            lecture_stems=[], statuses=[], kinds=[],
+            include_answers=False, only_kinds=["theorem", "pitfall"])
+        self.assertTrue(filtered["ok"])
+        filtered_text = self._pdf_text(filtered["entry"]["file_path"])
+        self.assertIn("夹逼定理", filtered_text)
+        self.assertIn("链式法则易错点", filtered_text)
+        self.assertNotIn("【例题】", filtered_text)
+        self.assertNotIn("【定义】", filtered_text)
+        self.assertNotIn("经典极限求值题", filtered_text)
+
+        # 上游 .tex 文件 mtime 严禁改动
+        self.assertEqual(tex_file.stat().st_mtime_ns, tex_mtime_before)
+
+        # 前端入口标记检查
+        notes_js = (ROOT / "registry" / "bundles" / "study_pack" / "web"
+                    / "notes.js").read_text(encoding="utf-8")
+        for token in ("nt-smart-answers", "nt-smart-kind-chips",
+                      "包含解答 / 提示", "include_answers", "only_kinds"):
+            self.assertIn(token, notes_js, token)
+
+
 if __name__ == "__main__":
     unittest.main()

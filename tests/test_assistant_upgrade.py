@@ -515,5 +515,172 @@ class FrontendMarkersTests(unittest.TestCase):
         self.assertNotIn('["pending","待办"]', PAGE)
 
 
+class Batch2ChatTraceAndIndexTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+
+    def test_sanitize_text_and_public_trace_strip_paths_and_secrets(self) -> None:
+        win_sample = "C:\\" + "Users" + "\\sampleuser\\private\\secret.txt"
+        posix_sample = "/" + "home" + "/sampleuser/.env"
+        tok_sample = "sk-test-" + ("a" * 24)
+        sample = f"读取 {win_sample} 和 {posix_sample} token={tok_sample}"
+        cleaned = tool_trace.sanitize_text(sample, limit=300)
+        self.assertNotIn("sampleuser", cleaned)
+        self.assertNotIn("secret.txt", cleaned)
+        self.assertNotIn(tok_sample, cleaned)
+        self.assertIn("[redacted-path]", cleaned)
+        self.assertIn("[redacted]", cleaned)
+
+        win_doc = "C:\\" + "Users" + "\\sampleuser\\docs\\plan.md"
+        view = tool_trace.sanitize_traces([{
+            "turn_id": "turn-1",
+            "tool_name": "ddl_update",
+            "result_count": 1,
+            "write_tier": "L2_confirm",
+            "status": "ok",
+            "matched_ids": [12],
+            "sanitized_args": {
+                "path": win_doc,
+                "api_key": "secret-xyz",
+                "due": "2026-12-30 23:59",
+            },
+            "diff_summary": {"before": {"due": "2026-12-20"},
+                             "after": {"due": "2026-12-30 23:59"},
+                             "diff": ["截止 2026-12-20 -> 2026-12-30 23:59"]},
+            "internal_secret": "should-not-appear",
+        }])[0]
+        self.assertNotIn("internal_secret", view)
+        self.assertEqual(view["sanitized_args"]["api_key"], "[redacted]")
+        self.assertNotIn("sampleuser", view["sanitized_args"]["path"])
+        self.assertIn("diff_summary", view)
+        self.assertEqual(view["diff_summary"]["after"]["due"], "2026-12-30 23:59")
+
+    def test_slash_and_index_ref_ttl_stale_ambiguous_and_confirm_gate(self) -> None:
+        from datetime import datetime, timedelta
+        from src.common.workspace import Workspace
+        from src.gateway.router import CommandRouter
+
+        base_now = datetime(2026, 12, 16, 10, 0)
+        now_holder = {"now": base_now}
+        ws = Workspace.open(self.wb)
+        router = CommandRouter(ws, now_provider=lambda: now_holder["now"])
+
+        # 无 LLM 模式：/ddl list 产出带序号列表、绑定 list_message_id 与脱敏 traces
+        res_list = router.handle({
+            "text": "/ddl list pending", "session": "idx1",
+            "request_id": "msg-list-a",
+        })
+        self.assertTrue(res_list["ok"])
+        self.assertTrue(res_list.get("traces"))
+        self.assertEqual(res_list["traces"][0]["tool_name"], "ddl_list")
+        self.assertEqual(res_list["list_message_id"], "msg-list-a")
+        first_id = int(res_list["index_map"]["1"])
+        self.assertIn("[1]", res_list["message"])
+
+        # 若携旧消息 ID 刷新列表后被覆盖 -> 拒绝静默误操作
+        res_list_b = router.handle({
+            "text": "/ddl list pending", "session": "idx1",
+            "request_id": "msg-list-b",
+        })
+        self.assertEqual(res_list_b["list_message_id"], "msg-list-b")
+        stale = router.handle({
+            "text": "1 完成", "session": "idx1",
+            "target_message_id": "msg-list-a",
+        })
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["error"]["code"], "index_ref_stale_message")
+        self.assertIsNone(stale.get("confirm"))
+
+        # 歧义多序号 & 越界序号 -> 拒绝
+        ambig = router.handle({"text": "1 和 2 删除", "session": "idx1"})
+        self.assertFalse(ambig["ok"])
+        self.assertEqual(ambig["error"]["code"], "ambiguous_index_ref")
+        oor = router.handle({"text": "99 完成", "session": "idx1"})
+        self.assertFalse(oor["ok"])
+        self.assertEqual(oor["error"]["code"], "index_ref_out_of_range")
+
+        # 正常序号改期 -> 必须走确认门禁，未确认不改数据
+        defer = router.handle({
+            "text": "1 推迟到明天", "session": "idx1",
+            "target_message_id": "msg-list-b",
+        })
+        self.assertTrue(defer["ok"])
+        self.assertIsNotNone(defer.get("confirm"))
+        self.assertEqual(defer["result"]["ddl_id"], first_id)
+        self.assertIn("2026-12-17", defer["confirm"]["summary"])
+        # 取消本次待确认，验证未改盘
+        router.handle({"text": "取消", "session": "idx1"})
+
+        # TTL 过期 -> 自动拒绝
+        now_holder["now"] = base_now + timedelta(
+            seconds=assistant_state.DEFAULT_INDEX_TTL_SEC + 5)
+        expired = router.handle({"text": "1 完成", "session": "idx1"})
+        self.assertFalse(expired["ok"])
+        self.assertEqual(expired["error"]["code"], "index_ref_expired")
+
+    def test_chat_drawer_trace_toggle_and_badges_wiring(self) -> None:
+        for token in (
+            'id="chat-trace-switch"',
+            'data-trace-level="compact"',
+            'data-trace-level="detail"',
+            'data-trace-level="full"',
+            "CHAT_TRACE_LEVEL_KEY",
+            "buildChatTraceNode",
+            "buildChatIndexBadgesNode",
+            "chat-index-badge",
+            "setChatTraceLevel",
+        ):
+            self.assertIn(token, PAGE, token)
+
+    def test_append_chat_compacts_large_traces_without_mutating_input(self) -> None:
+        from src.web import data as web_data
+
+        raw_traces = []
+        for idx in range(15):
+            raw_traces.append({
+                "turn_id": f"t-{idx}",
+                "tool_name": f"ddl_tool_{idx}",
+                "result_count": idx,
+                "write_tier": "L2_confirm",
+                "status": "ok",
+                "matched_ids": list(range(1, 30)),
+                "sanitized_args": {f"k{j}": f"val-{j}" for j in range(12)},
+                "diff_summary": {
+                    "before": {"note": "x" * 600, "extra": "big-snapshot"},
+                    "after": {"status": "completed"},
+                    "diff": [f"change-{idx}"],
+                },
+            })
+        # 第 2 条注入超 2KB 长报错字段测试回退截断
+        raw_traces[1]["sanitized_args"]["huge"] = "v" * 2500
+        # tool_trace 会限制 160 字，再多塞几个长字符串键测试总体积超 2048B 时的回退裁剪
+        for extra_k in range(8):
+            raw_traces[1]["sanitized_args"][f"long_{extra_k}"] = "z" * 150
+
+        snapshot_len = len(raw_traces)
+        web_data.append_chat(
+            self.wb, "测试长 trace", "完成", session="compact-sess",
+            assistant_meta={"traces": raw_traces},
+        )
+        # 原始输入未受影响
+        self.assertEqual(len(raw_traces), snapshot_len)
+        self.assertIn("before", raw_traces[0]["diff_summary"])
+
+        msgs = web_data.load_chat(self.wb, session="compact-sess")
+        assistant_msg = [m for m in msgs if m.get("role") == "assistant"][-1]
+        saved_traces = assistant_msg["traces"]
+        self.assertEqual(len(saved_traces), 10)
+        self.assertEqual(saved_traces[0]["tool_name"], "ddl_tool_0")
+        self.assertNotIn("before", saved_traces[0]["diff_summary"])
+        self.assertEqual(saved_traces[0]["diff_summary"]["diff"], ["change-0"])
+        self.assertLessEqual(len(saved_traces[0]["matched_ids"]), 10)
+        for row in saved_traces:
+            self.assertLessEqual(
+                len(json.dumps(row, ensure_ascii=False).encode("utf-8")), 2048)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

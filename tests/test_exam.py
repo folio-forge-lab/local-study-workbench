@@ -177,5 +177,240 @@ class ExamTests(unittest.TestCase):
         self.assertEqual(payload["paper"]["counts"]["questions"], 2)
 
 
+class CustomExamAndDualExportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.course_dir = self.wb / "courses" / "calculus-1"
+        self.now = datetime(2026, 12, 11, 10, 0, 0)
+
+    def test_custom_selection_order_dedupe_blank_clamp_and_excluded_warning(self) -> None:
+        bank_path = self.course_dir / "bank" / "question_bank.json"
+        bank = load_json(bank_path)
+        for q in bank["questions"]:
+            if q["question_id"] == "q-0001":
+                q["hints"] = ["SECRET_HINT_ALPHA", "SECOND_HINT_MARKER"]
+                q["answer_md"] = "SECRET_ANSWER_OMEGA：由极限法则得解。"
+            elif q["question_id"] == "q-0003":
+                q["exam_scope"] = "excluded"
+                q["hints"] = ["EXCLUDED_HINT_TOKEN"]
+                q["answer_md"] = "EXCLUDED_ANSWER_TOKEN"
+        bank_path.write_text(
+            json.dumps(bank, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+
+        # 写入一条含解答例题砖与一条无解答方法砖
+        bricks_dir = self.course_dir / "bricks"
+        (bricks_dir / "2026-09-22_custom.bricks.json").write_text(
+            json.dumps({
+                "schema_version": "1.0",
+                "source_file": "custom.md",
+                "lecture_stem": "2026-09-07_limits",
+                "date": "2026-09-07",
+                "brick_count": 2,
+                "bricks": [
+                    {
+                        "brick_id": "2026-09-07_limits#b801",
+                        "lecture_stem": "2026-09-07_limits",
+                        "date": "2026-09-07",
+                        "section": "例题演练",
+                        "kind": "example",
+                        "title": "自选例题砖",
+                        "body_md": "证明该数列单调有界。\n\n**解答**：\nBRICK_SECRET_SOL",
+                    },
+                    {
+                        "brick_id": "2026-09-07_limits#b802",
+                        "lecture_stem": "2026-09-07_limits",
+                        "date": "2026-09-07",
+                        "section": "结论卡",
+                        "kind": "theorem",
+                        "title": "无答案定理砖",
+                        "body_md": "单调有界数列必有极限。",
+                    },
+                ],
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        from plugins.study_pack.bricks.library import build_library
+        from src.common.workspace import Workspace
+        build_library(Workspace.open(self.wb), "calculus-1")
+
+        # 倒序、含重复 q-0001、超限 blank_lines (-5 与 99)、excluded 题目与知识砖
+        result = create_paper(
+            self.course_dir, "calculus-1", now=self.now,
+            paper_title="自选强化测验", xelatex=False,
+            selected_items=[
+                {"id": "q-0003", "source_type": "question", "blank_lines": -5},
+                {"id": "2026-09-07_limits#b801", "source_type": "brick", "blank_lines": 99},
+                {"id": "q-0001", "source_type": "question", "blank_lines": 4},
+                {"id": "q-0001", "source_type": "question", "blank_lines": 1},
+                {"id": "brick:2026-09-07_limits#b802", "source_type": "auto", "blank_lines": 0},
+            ],
+        )
+        paper = result["paper"]
+        self.assertEqual(paper["selection_mode"], "custom")
+        # 严格去重并保持首次出现顺序
+        self.assertEqual(
+            [q["question_id"] for q in paper["questions"]],
+            ["q-0003", "brick:2026-09-07_limits#b801", "q-0001",
+             "brick:2026-09-07_limits#b802"],
+        )
+        # blank_lines 钳制在 0–8
+        self.assertEqual(
+            [q["blank_lines"] for q in paper["questions"]],
+            [0, 8, 4, 0],
+        )
+        # excluded 题目不阻断，但产出 range_warnings
+        self.assertTrue(result["range_warnings"])
+        self.assertIn("q-0003", result["range_warnings"][0])
+        self.assertIn("excluded", result["range_warnings"][0])
+
+        student_md = Path(result["paths"]["student_md"]).read_text(encoding="utf-8")
+        teacher_md = Path(result["paths"]["teacher_md"]).read_text(encoding="utf-8")
+        self.assertIn("自选强化测验（学生原卷）", student_md)
+        self.assertIn("证明该数列单调有界", student_md)
+        self.assertIn("预留 8 行", student_md)
+        for leak in ("SECRET_HINT_ALPHA", "SECRET_ANSWER_OMEGA",
+                     "EXCLUDED_HINT_TOKEN", "EXCLUDED_ANSWER_TOKEN",
+                     "BRICK_SECRET_SOL", "分步提示", "参考答案与解析"):
+            self.assertNotIn(leak, student_md, leak)
+
+        for expected in ("自选强化测验（教师解析卷）", "SECRET_HINT_ALPHA",
+                         "SECRET_ANSWER_OMEGA", "EXCLUDED_ANSWER_TOKEN",
+                         "BRICK_SECRET_SOL", "（暂无参考答案）"):
+            self.assertIn(expected, teacher_md, expected)
+
+        # 若 reportlab 可用，校验自动降级产物与 PDF 文本隔离
+        try:
+            from pypdf import PdfReader
+            import reportlab  # noqa: F401
+        except ImportError:
+            PdfReader = None  # type: ignore
+        if PdfReader is not None:
+            self.assertEqual(result["pdf_backend"], "reportlab")
+            s_text = "\n".join(
+                (p.extract_text() or "")
+                for p in PdfReader(result["paths"]["student_pdf"]).pages
+            )
+            t_text = "\n".join(
+                (p.extract_text() or "")
+                for p in PdfReader(result["paths"]["teacher_pdf"]).pages
+            )
+            self.assertNotIn("SECRET_ANSWER_OMEGA", s_text)
+            self.assertNotIn("SECRET_HINT_ALPHA", s_text)
+            self.assertNotIn("BRICK_SECRET_SOL", s_text)
+            self.assertIn("SECRET_ANSWER_OMEGA", t_text)
+            self.assertIn("SECRET_HINT_ALPHA", t_text)
+            self.assertIn("BRICK_SECRET_SOL", t_text)
+
+        # 模拟无 PDF 后端兜底为 none 且双 Markdown 仍正常写出
+        no_pdf = create_paper(
+            self.course_dir, "calculus-1", now=self.now,
+            selected_items=["q-0001"], pdf_backend="none")
+        self.assertEqual(no_pdf["pdf_backend"], "none")
+        self.assertTrue(Path(no_pdf["paths"]["student_md"]).is_file())
+        self.assertTrue(Path(no_pdf["paths"]["teacher_md"]).is_file())
+        self.assertEqual(no_pdf["paths"]["student_pdf"], "")
+
+    def test_web_custom_exam_routes_and_js_wiring(self) -> None:
+        import shutil
+        import threading
+        import urllib.error
+        import urllib.request
+        from src.web.server import create_web_server
+
+        server = create_web_server(self.wb, host="localhost", port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        with urllib.request.urlopen(base + "/api/exam", timeout=30) as resp:
+            exam_data = json.loads(resp.read().decode("utf-8"))
+        calc = next(c for c in exam_data["courses"] if c["slug"] == "calculus-1")
+        self.assertTrue(calc["custom_questions"])
+        self.assertTrue(calc["custom_bricks"])
+
+        req = urllib.request.Request(
+            base + "/api/action",
+            data=json.dumps({
+                "action": "exam.paper",
+                "args": {
+                    "course": "calculus-1",
+                    "paper_title": "网页自选模考",
+                    "export_pdf": False,
+                    "selected_items": [
+                        {"id": "q-0002", "source_type": "question", "blank_lines": 3},
+                    ],
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            created = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(created["ok"])
+        self.assertEqual(created["pdf_backend"], "none")
+        arts = created["artifacts"]
+        self.assertEqual({a["role"] for a in arts}, {"student", "teacher"})
+        student_art = next(a for a in arts if a["role"] == "student")
+        with urllib.request.urlopen(base + student_art["url"], timeout=30) as resp:
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode("utf-8")
+        self.assertIn("网页自选模考（学生原卷）", body)
+        self.assertNotIn("参考答案与解析", body)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(
+                base + "/api/file?course=calculus-1&root=exams&source=&path=../question_bank.json",
+                timeout=30)
+        self.assertEqual(ctx.exception.code, 400)
+
+        exam_js = (ROOT / "registry" / "bundles" / "study_pack"
+                   / "web" / "exam.js")
+        js_text = exam_js.read_text(encoding="utf-8")
+        for marker in ("随机抽题", "自选组卷", "sp-custom-basket",
+                       "生成自选双卷", "sp-exam-artifacts", "双卷导出"):
+            self.assertIn(marker, js_text, marker)
+        engine_text = (ROOT / "registry" / "bundles" / "study_pack"
+                       / "exam" / "engine.py").read_text(encoding="utf-8")
+        self.assertIn("下载学生原卷", engine_text)
+        self.assertIn("下载教师解析卷", engine_text)
+        node = shutil.which("node")
+        if node:
+            cp = subprocess.run([node, "--check", str(exam_js)],
+                                capture_output=True, text=True,
+                                encoding="utf-8", timeout=60)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+
+    def test_tex_rendering_preserves_paren_math_and_escapes_inline_code(self) -> None:
+        from registry.bundles.study_pack.exam.paper_render import render_paper_tex
+
+        paper = {
+            "exam_id": "tex-escape-001",
+            "mode": "written",
+            "duration_min": 60,
+            "counts": {"questions": 1, "points_total": 100},
+            "questions": [{
+                "question_id": "q-tex",
+                "title": "公式与代码_50%",
+                "points": 100,
+                "stem_md": r"求 \(f(x)=\frac{a_1}{b_2}\)；变量 `snake_case_var` 与 50% #1。",
+                "answer_md": "ANS_ONLY",
+                "hints": ["HINT_ONLY"],
+                "blank_lines": 2,
+            }],
+        }
+        s_tex = render_paper_tex(paper, "TeX 校验", role="student")
+        self.assertIn(r"\(f(x)=\frac{a_1}{b_2}\)", s_tex)
+        self.assertIn(r"\texttt{snake\_case\_var}", s_tex)
+        self.assertIn(r"50\% \#1", s_tex)
+        self.assertNotIn("ANS_ONLY", s_tex)
+        self.assertNotIn("HINT_ONLY", s_tex)
+
+
 if __name__ == "__main__":
     unittest.main()

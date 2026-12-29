@@ -401,6 +401,7 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
                                         "unrated": 0}}
         questions = []
         bank_path = workspace.paths(binding.course_slug)["question_bank"]
+        all_custom_questions: list[dict[str, Any]] = []
         if bank_path.is_file():
             try:
                 bank = load_question_bank(bank_path)
@@ -413,8 +414,18 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
                     "exam_scope": question.exam_scope,
                 } for question in bank.questions
                     if scope_allowed(question)][:100]
+                all_custom_questions = [{
+                    "id": question.question_id,
+                    "source_type": "question",
+                    "title": question.title,
+                    "chapter": question.chapter,
+                    "tags": list(question.tags),
+                    "difficulty": question.difficulty,
+                    "exam_scope": question.exam_scope or "core",
+                } for question in bank.questions][:200]
             except ContractError:
                 questions = []
+                all_custom_questions = []
         oj_questions: list[dict[str, Any]] = []
         oj_hint_total = 0
         if mode == "coding":
@@ -432,6 +443,48 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
             stats["questions"] = int(stats.get("questions") or 0) + len(
                 oj_questions)
             questions = (questions + oj_questions)[:100]
+            seen_custom = {item["id"] for item in all_custom_questions}
+            for row in oj_problems[:100]:
+                qid = str(row.get("question_id") or "")
+                if qid and qid not in seen_custom:
+                    seen_custom.add(qid)
+                    all_custom_questions.append({
+                        "id": qid,
+                        "source_type": "question",
+                        "title": row.get("title") or qid,
+                        "chapter": row.get("bucket") or "",
+                        "tags": ["oj", str(row.get("bucket") or "")],
+                        "difficulty": int(row.get("tier") or 1),
+                        "exam_scope": "core",
+                    })
+        custom_bricks: list[dict[str, Any]] = []
+        try:
+            lib = load_library(course_dir)
+            brick_rows = [b for b in lib.get("bricks") or [] if isinstance(b, dict)]
+            # 优先展示例题/习题类知识砖，其余类型作为补充附后
+            brick_rows.sort(key=lambda b: (
+                0 if str(b.get("kind") or "").lower() in ("example", "exercise") else 1,
+                str(b.get("lecture_stem") or ""),
+                str(b.get("brick_id") or ""),
+            ))
+            for b in brick_rows[:200]:
+                bid = str(b.get("brick_id") or "").strip()
+                if not bid:
+                    continue
+                custom_bricks.append({
+                    "id": bid,
+                    "source_type": "brick",
+                    "kind": str(b.get("kind") or "note"),
+                    "kind_label": KIND_LABELS.get(str(b.get("kind") or ""), "知识砖"),
+                    "title": str(b.get("title") or bid),
+                    "chapter": str(b.get("lecture_title") or b.get("section")
+                                   or b.get("lecture_stem") or ""),
+                    "tags": [str(b.get("kind") or "")],
+                    "difficulty": 3,
+                    "exam_scope": "core",
+                })
+        except BricksError:
+            custom_bricks = []
         recent = []
         exams_dir = course_dir / "bank" / "exams"
         if exams_dir.is_dir():
@@ -442,8 +495,10 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
                 recent.append({
                     "exam_id": paper.get("exam_id") or path.stem,
                     "mode": paper.get("mode") or "",
+                    "selection_mode": paper.get("selection_mode") or "random",
                     "generated_at": paper.get("generated_at") or "",
                     "questions": (paper.get("counts") or {}).get("questions", 0),
+                    "artifacts": paper.get("artifacts") or [],
                 })
         courses.append({
             "slug": binding.course_slug,
@@ -454,6 +509,8 @@ def exam_view(workspace: Workspace) -> dict[str, Any]:
             "oj_questions": len(oj_questions),
             "oj_hint_count": oj_hint_total if mode == "coding" else 0,
             "questions_list": questions,
+            "custom_questions": all_custom_questions,
+            "custom_bricks": custom_bricks,
             "recent_exams": recent,
         })
     return {"ok": True, "courses": courses}

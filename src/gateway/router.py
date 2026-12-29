@@ -83,6 +83,15 @@ _STUDENT_ROOM_FAST_RE = re.compile(
     r"^\s*(?:请)?按学号\s*(?:填写|填|查询|查|核对|解析|更新|改)(?:一下)?\s*"
     r"(?:[#＃]\s*(\d+)\s*(?:这?条|那?条)?\s*(?:的)?\s*(?:考场|地点)"
     r"|(?:考场|地点)\s*[#＃]\s*(\d+))\s*[。.!！?？]?\s*$")
+_MULTI_INDEX_AMBIGUOUS_RE = re.compile(
+    r"(?:^|\s)(?:第?\s*\d{1,2}\s*(?:和|与|、|,|，)\s*第?\s*\d{1,2}\s*(?:条|个|项)?"
+    r"|前[两二三四五1-9][条个项]|这[两三几][条个项]).*(?:完成|删除|删掉|删|推迟|延后|延期|改到)"
+)
+_INDEX_CMD_RE = re.compile(
+    r"^\s*(?:把|将)?\s*(?:第\s*)?(\d{1,2})\s*(?:条|个|项|号)?\s*"
+    r"(完成|标记完成|已交|做完|done|删掉|删除|移除|del|delete|"
+    r"(?:推迟|延后|延期|改到|改为).+?)\s*[。.!！]?\s*$", re.I
+)
 TIMETABLE_ACTIONS = {"timetable_add", "timetable_update", "timetable_delete"}
 READ_ACTIONS = {"status", "today", "timetable", "brick_search",
                 "brick_detail", "ddl_list", "ddl_get", "exam_list",
@@ -273,6 +282,9 @@ class CommandRouter:
         if not isinstance(ui_context, dict):
             ui_context = {}
         debug_trace = bool(payload.get("debug_trace"))
+        target_message_id = str(
+            payload.get("target_message_id")
+            or ui_context.get("target_message_id") or "").strip()
 
         inflight_key = self._begin_natural_inflight(session_id, raw,
                                                     attachment_ids)
@@ -280,6 +292,12 @@ class CommandRouter:
             return self._with_session(
                 self._duplicate_inflight_response(raw, request_id), session_id)
         try:
+            index_handled = self._try_index_reference(
+                raw, session_id=session_id, request_id=request_id,
+                target_message_id=target_message_id)
+            if index_handled is not None:
+                return self._with_session(index_handled, session_id)
+
             # 原生工具循环钩子（私有 SDK 运行时）：在确定性快路径之前接管自然语言，
             # 不再让旧正则快路径拦截主流程；返回 None/异常时回退旧引擎。
             if self.agent_hook is not None:
@@ -311,13 +329,18 @@ class CommandRouter:
                     session_id)
 
             if self.llm is None or self.agent is None:
+                guidance_traces = self._record_router_trace(
+                    raw=raw, route="guidance", tool="chat_guidance",
+                    args={}, ok=True, result_count=0,
+                    write_tier="read_only")
                 return self._with_session(self._response(
                     True, raw,
                     "当前是零依赖纯指令模式（workspace.json 的 llm.enabled=false）。"
                     "想直接聊天的话，到 Web 右上角「设置 → AI 助手」启用，"
                     "或在上次初始化向导里接入 HTTP API / 本机 CLI。\n"
                     "先可以直接用这些斜杠指令：\n" + self.help_text(),
-                    {"handled": False, "guidance": True}, request_id=request_id),
+                    {"handled": False, "guidance": True}, request_id=request_id,
+                    traces=guidance_traces),
                     session_id)
 
             response = self.agent.respond(
@@ -410,13 +433,42 @@ class CommandRouter:
         return response
 
     # ------------------------------------------------------------ 响应构造 ----
+    def _record_router_trace(self, *, raw: str, route: str, tool: str,
+                             args: dict[str, Any] | None = None,
+                             ok: bool = True, result_count: int = 0,
+                             matched_ids: list[int] | None = None,
+                             status: str = "", error: str = "",
+                             write_tier: str = "read_only",
+                             undo_id: str = "",
+                             diff_summary: Any = None,
+                             latency_ms: int = 0
+                             ) -> list[dict[str, Any]]:
+        entry = tool_trace.append_trace(self.workspace.root, {
+            "entry": "web",
+            "user_query_preview": raw,
+            "route": route,
+            "model": "none",
+            "latency_ms": int(latency_ms or 0),
+            "tool_name": tool,
+            "sanitized_args": args or {},
+            "result_count": int(result_count or 0),
+            "matched_ids": list(matched_ids or []),
+            "status": status or ("ok" if ok else "error"),
+            "error": error,
+            "write_tier": write_tier,
+            "undo_id": undo_id,
+            "diff_summary": diff_summary,
+        })
+        return tool_trace.sanitize_traces([entry])
+
     def _response(self, ok: bool, command: str, message: str,
                   result: dict[str, Any] | None = None,
                   error: dict[str, str] | None = None,
                   warnings: list[str] | None = None,
                   confirm: dict[str, Any] | None = None,
-                  request_id: str = "") -> dict[str, Any]:
-        return {
+                  request_id: str = "",
+                  traces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        payload = {
             "ok": bool(ok),
             "request_id": request_id,
             "command": command,
@@ -426,6 +478,9 @@ class CommandRouter:
             "warnings": warnings or [],
             "confirm": confirm,
         }
+        if traces is not None:
+            payload["traces"] = tool_trace.sanitize_traces(traces)
+        return payload
 
     def _error(self, code: str, message: str,
                request_id: str = "") -> dict[str, Any]:
@@ -443,6 +498,8 @@ class CommandRouter:
         try:
             if name in ("reset", "clear-context", "context-reset"):
                 cleared = self.agent.store.reset(session_id) if self.agent else 0
+                assistant_state.clear_list_index_map(
+                    self.workspace.root, session_id, now=self.now_provider())
                 if self.agent_hook is not None:
                     reset_fn = getattr(self.agent_hook, "reset", None)
                     if callable(reset_fn):
@@ -450,45 +507,56 @@ class CommandRouter:
                             reset_fn(session_id)
                         except Exception:  # noqa: BLE001 - 钩子清理失败不影响回执
                             pass
+                traces = self._record_router_trace(
+                    raw=text, route="slash", tool="session_reset",
+                    args={}, ok=True, result_count=cleared)
                 return self._response(
                     True, text,
                     "已清空当前会话的多轮上下文（%d 条历史）。" % cleared
                     if cleared else "当前会话没有需要清空的上下文。",
                     {"reset": True, "cleared": cleared},
-                    request_id=request_id)
+                    request_id=request_id, traces=traces)
             if name in ("help", "h", "?"):
+                traces = self._record_router_trace(
+                    raw=text, route="slash", tool="help", args={}, ok=True)
                 return self._response(True, text, self.help_text(),
                                       {"help": True},
-                                      request_id=request_id)
+                                      request_id=request_id, traces=traces)
             if name in ("undo", "撤回", "撤销"):
                 return self._undo_light_or_last(request_id, text)
             if name == "status":
                 return self._pack("status", self._execute("status", {}),
-                                  text, request_id)
+                                  text, request_id, session_id=session_id)
             if name == "today":
                 return self._pack("today", self._execute("today", {}),
-                                  text, request_id)
+                                  text, request_id, session_id=session_id)
             if name == "brick":
                 if not self.study_enabled:
                     return self._plugin_disabled(text, request_id)
-                return self._slash_brick(rest, text, request_id)
+                return self._slash_brick(rest, text, request_id,
+                                         session_id=session_id)
             if name == "mock":
                 if not self.study_enabled:
                     return self._plugin_disabled(text, request_id)
-                return self._slash_mock(rest, text, request_id)
+                return self._slash_mock(rest, text, request_id,
+                                        session_id=session_id)
             if name == "ddl":
-                return self._slash_ddl(rest, text, request_id)
+                return self._slash_ddl(rest, text, request_id,
+                                       session_id=session_id)
             plugin_command = self.registry.gateway_command(name)
             if plugin_command is not None:
                 return self._run_plugin_command(plugin_command, rest, text,
                                                 request_id, session_id)
             if self.registry.known_gateway_command(name):
                 return self._plugin_disabled(text, request_id)
+            traces = self._record_router_trace(
+                raw=text, route="slash", tool="unknown_command",
+                args={"command": name}, ok=False, error="unknown_command")
             return self._response(
                 False, text, f"未知指令：/{name}\n" + self.help_text(),
                 {"code": "unknown_command"},
                 error={"code": "unknown_command", "message": name},
-                request_id=request_id)
+                request_id=request_id, traces=traces)
         except (WorkspaceError, BricksError, PlannerError, ContractError,
                 ExamError, NotifierError, ValueError, OSError) as exc:
             return self._response(
@@ -559,13 +627,44 @@ class CommandRouter:
             request_id=request_id)
 
     def _pack(self, action: str, outcome: tuple, command: str,
-              request_id: str) -> dict[str, Any]:
+              request_id: str, *, session_id: str = "default",
+              args: dict[str, Any] | None = None) -> dict[str, Any]:
         ok, message, result, error = outcome
-        return self._response(ok, command, message, result, error,
-                              request_id=request_id)
+        res_dict = result if isinstance(result, dict) else {}
+        matched_ids = [int(x) for x in (res_dict.get("matched_ids") or [])
+                       if str(x).lstrip("#＃").isdigit()]
+        if not matched_ids and isinstance(res_dict.get("item"), dict) \
+                and str(res_dict["item"].get("id") or "").isdigit():
+            matched_ids = [int(res_dict["item"]["id"])]
+        items = res_dict.get("items") if isinstance(res_dict.get("items"), list) else None
+        result_count = int(res_dict.get("returned") or res_dict.get("total")
+                           or (len(items) if items is not None else (1 if ok else 0)))
+        tier = "L2_confirm" if action in WRITE_ACTIONS else "read_only"
+        diff_summary = res_dict.get("diff_summary")
+        if diff_summary is None and res_dict.get("diff"):
+            diff_summary = {"diff": res_dict.get("diff")}
+        traces = self._record_router_trace(
+            raw=command, route="slash", tool=action, args=args or {},
+            ok=ok, result_count=result_count, matched_ids=matched_ids,
+            error="" if ok else message, write_tier=tier,
+            diff_summary=diff_summary)
+        response = self._response(ok, command, message, result, error,
+                                  request_id=request_id, traces=traces)
+        if action == "ddl_list" and ok and items:
+            list_msg_id = (str(request_id or "").strip()
+                           or ("msg-" + secrets.token_hex(6)))
+            bound = assistant_state.save_list_index_map(
+                self.workspace.root, session_id, message_id=list_msg_id,
+                items=items, now=self.now_provider())
+            response["index_map"] = bound["index_map"]
+            response["list_message_id"] = bound["message_id"]
+            response["index_expires_at"] = bound["expires_at"]
+            response["items_preview"] = bound["items_preview"]
+        return response
 
     def _slash_brick(self, rest: list[str], text: str,
-                     request_id: str) -> dict[str, Any]:
+                     request_id: str, *, session_id: str = "default"
+                     ) -> dict[str, Any]:
         if not rest:
             return self._response(True, text,
                                   "用法：/brick <关键词或 brick_id>，"
@@ -576,26 +675,31 @@ class CommandRouter:
                 return self._error("bad_argv",
                                    "用法：/brick mark <课程> <brick_id> <评级>",
                                    request_id)
-            outcome = self._execute("brick_mark", {
-                "course": rest[1], "brick_id": rest[2], "rating": rest[3]})
-            return self._pack("brick_mark", outcome, text, request_id)
+            args = {"course": rest[1], "brick_id": rest[2], "rating": rest[3]}
+            outcome = self._execute("brick_mark", args)
+            return self._pack("brick_mark", outcome, text, request_id,
+                              session_id=session_id, args=args)
         target = rest[0]
         found = self._find_brick_anywhere(target)
         if found is not None and len(rest) >= 2 \
                 and normalize_rating(rest[1]) is not None:
-            outcome = self._execute("brick_mark", {
-                "course": found[0].course_slug, "brick_id": target,
-                "rating": rest[1]})
-            return self._pack("brick_mark", outcome, text, request_id)
+            args = {"course": found[0].course_slug, "brick_id": target,
+                    "rating": rest[1]}
+            outcome = self._execute("brick_mark", args)
+            return self._pack("brick_mark", outcome, text, request_id,
+                              session_id=session_id, args=args)
         if found is not None:
-            outcome = self._execute("brick_detail", {"brick_id": target})
+            args = {"brick_id": target}
+            outcome = self._execute("brick_detail", args)
         else:
-            outcome = self._execute("brick_search",
-                                    {"query": " ".join(rest)})
-        return self._pack("brick", outcome, text, request_id)
+            args = {"query": " ".join(rest)}
+            outcome = self._execute("brick_search", args)
+        return self._pack("brick", outcome, text, request_id,
+                          session_id=session_id, args=args)
 
     def _slash_mock(self, rest: list[str], text: str,
-                    request_id: str) -> dict[str, Any]:
+                    request_id: str, *, session_id: str = "default"
+                    ) -> dict[str, Any]:
         tokens = list(rest)
         if tokens and tokens[0].lower() == "hint":
             if len(tokens) < 3:
@@ -603,10 +707,11 @@ class CommandRouter:
                     "bad_argv",
                     "用法：/mock hint <课程> <题目ID> [1-3]", request_id)
             level = int(tokens[3]) if len(tokens) > 3 else 1
-            outcome = self._execute("mock_hint", {
-                "course": tokens[1], "question_id": tokens[2],
-                "level": level})
-            return self._pack("mock_hint", outcome, text, request_id)
+            args = {"course": tokens[1], "question_id": tokens[2],
+                    "level": level}
+            outcome = self._execute("mock_hint", args)
+            return self._pack("mock_hint", outcome, text, request_id,
+                              session_id=session_id, args=args)
         mode = "written"
         if tokens and tokens[0].lower() == "oj":
             mode = "oj"
@@ -618,16 +723,20 @@ class CommandRouter:
                 count = int(tokens[1])
             except ValueError:
                 return self._error("bad_argv", "题量必须是整数。", request_id)
-        outcome = self._execute("mock_paper", {
-            "course": course, "count": count, "mode": mode})
-        return self._pack("mock_paper", outcome, text, request_id)
+        args = {"course": course, "count": count, "mode": mode}
+        outcome = self._execute("mock_paper", args)
+        return self._pack("mock_paper", outcome, text, request_id,
+                          session_id=session_id, args=args)
 
     def _slash_ddl(self, rest: list[str], text: str,
-                   request_id: str) -> dict[str, Any]:
+                   request_id: str, *, session_id: str = "default"
+                   ) -> dict[str, Any]:
         if not rest or rest[0].lower() == "list":
             bucket = rest[1].lower() if len(rest) > 1 else "pending"
+            args = {"bucket": bucket}
             return self._pack("ddl_list", self._execute(
-                "ddl_list", {"bucket": bucket}), text, request_id)
+                "ddl_list", args), text, request_id,
+                session_id=session_id, args=args)
         sub = rest[0].lower()
         if sub == "add":
             if len(rest) < 4:
@@ -636,9 +745,9 @@ class CommandRouter:
                     "用法：/ddl add <课程> <截止时间> <标题…>", request_id)
             course, due = rest[1], rest[2]
             title = " ".join(rest[3:])
-            return self._pack("ddl_add", self._execute("ddl_add", {
-                "course": course, "title": title, "due": due}), text,
-                request_id)
+            args = {"course": course, "title": title, "due": due}
+            return self._pack("ddl_add", self._execute("ddl_add", args), text,
+                              request_id, session_id=session_id, args=args)
         if sub == "update":
             if len(rest) < 3:
                 return self._error(
@@ -651,19 +760,25 @@ class CommandRouter:
                         request_id)
                 key, value = token.split("=", 1)
                 fields[key.strip()] = value.strip()
+            args = {"id": rest[1], **fields}
             return self._pack("ddl_update", self._execute(
-                "ddl_update", {"id": rest[1], **fields}), text, request_id)
+                "ddl_update", args), text, request_id,
+                session_id=session_id, args=args)
         if sub in ("done", "complete", "finish"):
             if len(rest) < 2:
                 return self._error("bad_argv", "用法：/ddl done <id>", request_id)
+            args = {"id": rest[1]}
             return self._pack("ddl_complete", self._execute(
-                "ddl_complete", {"id": rest[1]}), text, request_id)
+                "ddl_complete", args), text, request_id,
+                session_id=session_id, args=args)
         if sub in ("delete", "del", "rm"):
             if len(rest) < 2:
                 return self._error("bad_argv", "用法：/ddl delete <id>",
                                    request_id)
+            args = {"id": rest[1]}
             return self._pack("ddl_delete", self._execute(
-                "ddl_delete", {"id": rest[1]}), text, request_id)
+                "ddl_delete", args), text, request_id,
+                session_id=session_id, args=args)
         return self._error("bad_argv", "用法：/ddl [list|add|update|done|delete]",
                            request_id)
 
@@ -1082,10 +1197,15 @@ class CommandRouter:
             limit = int(count) if count else None
         except (TypeError, ValueError):
             return False, "题量必须是整数。", {"code": "bad_count"}, None
+        selected_items = args.get("selected_items")
         result = create_paper(
             self.workspace.course_dir(binding.course_slug),
             binding.course_slug, limit=limit, mode=mode,
-            duration_min=args.get("duration"), seed=args.get("seed"))
+            duration_min=args.get("duration"), seed=args.get("seed"),
+            selected_items=list(selected_items)
+            if isinstance(selected_items, list) else None,
+            paper_title=str(args.get("paper_title") or ""),
+            export_pdf=bool(args.get("export_pdf", True)))
         paper = result["paper"]
         lines = [f"已生成{('OJ 限时' if mode == 'oj' else '笔试')}练习："
                  f"{paper['exam_id']}",
@@ -1096,7 +1216,10 @@ class CommandRouter:
             lines.append(f"{index}. {question['title']}（{question['points']} 分）")
         return True, "\n".join(lines), {
             "course": binding.course_slug, "paper": paper,
-            "paths": result["paths"]}, None
+            "paths": result["paths"],
+            "artifacts": result.get("artifacts") or [],
+            "pdf_backend": result.get("pdf_backend") or "none",
+            "range_warnings": result.get("range_warnings") or []}, None
 
     def _mock_hint(self, args: dict[str, Any]
                    ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1252,18 +1375,15 @@ class CommandRouter:
         payload = dict(result or {})
         payload.update({"mode": "fast_path", "tool": "ddl_get",
                         "tool_ok": bool(ok), "tools": ["ddl_get"]})
-        tool_trace.append_trace(self.workspace.root, {
-            "entry": "web", "user_query_preview": raw,
-            "route": "fast_path", "model": "none",
-            "latency_ms": int((time.monotonic() - started) * 1000),
-            "tool_name": "ddl_get", "sanitized_args": {"id": ddl_id},
-            "result_count": 1 if ok else 0,
-            "matched_ids": payload.get("matched_ids") or [],
-            "status": "ok" if ok else "error",
-            "error": "" if ok else message,
-            "write_tier": "read_only"})
+        traces = self._record_router_trace(
+            raw=raw, route="fast_path", tool="ddl_get",
+            args={"id": ddl_id}, ok=ok,
+            result_count=1 if ok else 0,
+            matched_ids=payload.get("matched_ids") or [],
+            error="" if ok else message,
+            latency_ms=int((time.monotonic() - started) * 1000))
         response = self._response(ok, raw, message, payload, error,
-                                  request_id=request_id)
+                                  request_id=request_id, traces=traces)
         response["intent"] = "ddl_get"
         return response
 
@@ -1613,7 +1733,9 @@ class CommandRouter:
             filters.append(f"keyword={keyword}")
         suffix = (" · " + " · ".join(filters)) if filters else ""
         lines = [f"DDL（共 {total} 条{suffix}；本页 {returned} 条，offset={offset}）"]
-        for item in page:
+        index_map: dict[str, int] = {}
+        items_preview: list[dict[str, Any]] = []
+        for idx, item in enumerate(page, start=1):
             window = CommandRouter._ddl_window_phrase(item) or str(item.get("due") or "")
             extra = []
             if item.get("kind"):
@@ -1621,8 +1743,18 @@ class CommandRouter:
             if item.get("location"):
                 extra.append(f"地点={item.get('location')}")
             tail = (" · " + " · ".join(extra)) if extra else ""
-            lines.append(f"- #{item['id']} [{item['status']}] "
+            lines.append(f"- [{idx}] #{item['id']} [{item['status']}] "
                          f"{item['title']} · {window}{tail}")
+            if str(item.get("id") or "").isdigit():
+                ddl_num = int(item["id"])
+                index_map[str(idx)] = ddl_num
+                items_preview.append({
+                    "index": idx, "id": ddl_num,
+                    "title": str(item.get("title") or "")[:80],
+                    "status": str(item.get("status") or ""),
+                    "due": str(item.get("due") or ""),
+                    "kind": str(item.get("kind") or ""),
+                })
         if next_offset is not None:
             lines.append(
                 f"（还有 {total - offset - returned} 条未展示；下一页传 "
@@ -1637,6 +1769,8 @@ class CommandRouter:
             "has_more": next_offset is not None,
             "truncated": next_offset is not None,
             "matched_ids": [int(item.get("id") or 0) for item in page],
+            "index_map": index_map,
+            "items_preview": items_preview,
             "items": page}, None
 
     def _exam_list(self, args: dict[str, Any]
@@ -1833,7 +1967,12 @@ class CommandRouter:
         self._notify("ddl.added", item)
         window = self._ddl_window_phrase(item) or item["due"]
         return True, f"已新增 DDL #{item['id']}：{item['title']} · {window}", {
-            "item": self._ddl_view(item)}, None
+            "item": self._ddl_view(item),
+            "diff_summary": {
+                "before": None,
+                "after": {"id": item["id"], "title": item["title"], "due": item["due"]},
+                "diff": [f"新增 #{item['id']} {item['title']}"],
+            }}, None
 
     def _ddl_update(self, args: dict[str, Any]
                     ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1877,7 +2016,9 @@ class CommandRouter:
         fields = {key: args[key] for key in (
             "course", "title", "due", "start_at", "status", "kind", "place",
             "location", "link", "note", "source_label", "time_precision",
-            "repeat") if key in args and args[key] is not None}
+            "repeat", "due_confirmed", "confirmed_at",
+            "raw_time_phrase", "source_ref")
+            if key in args and args[key] is not None}
         if "note" not in fields and "notes" in args and args["notes"] is not None:
             fields["note"] = args["notes"]
         if not fields:
@@ -1891,7 +2032,13 @@ class CommandRouter:
         diff_text = ("；" + "；".join(diff)) if diff else ""
         return True, f"已更新 DDL #{item['id']}{suffix}{diff_text}", {
             "item": self._ddl_view(item), "diff": diff,
-            "before": before or {}}, None
+            "before": before or {},
+            "diff_summary": {
+                "before": before or {},
+                "after": {"id": item["id"], "title": item.get("title", ""),
+                          "due": item.get("due", ""), "status": item.get("status", "")},
+                "diff": diff,
+            }}, None
 
     def _ddl_complete(self, args: dict[str, Any]
                       ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1904,7 +2051,13 @@ class CommandRouter:
         diff_text = ("；" + "；".join(diff)) if diff else ""
         return True, (f"已完成 DDL #{item['id']}：{item['title']}"
                       f"（{item['completed_at']}）{diff_text}"), {
-            "item": self._ddl_view(item), "diff": diff}, None
+            "item": self._ddl_view(item), "diff": diff,
+            "diff_summary": {
+                "before": before or {},
+                "after": {"id": item["id"], "status": item.get("status", "completed"),
+                          "completed_at": item.get("completed_at", "")},
+                "diff": diff,
+            }}, None
 
     def _ddl_delete(self, args: dict[str, Any]
                     ) -> tuple[bool, str, dict[str, Any], None]:
@@ -1918,7 +2071,12 @@ class CommandRouter:
                 {"status": "已删除(deleted)"})
         diff_text = ("；" + "；".join(diff)) if diff else ""
         return True, f"已删除 DDL #{item['id']}：{item['title']}{diff_text}", {
-            "item": item, "diff": diff}, None
+            "item": item, "diff": diff,
+            "diff_summary": {
+                "before": before or {},
+                "after": {"id": item["id"], "status": "deleted"},
+                "diff": diff,
+            }}, None
 
     # ------------------------------------------------------ 课表写操作 ----
     def _semester_timetable_entries(self) -> list[dict[str, Any]]:
@@ -2906,10 +3064,190 @@ class CommandRouter:
         args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
         outcome = self._execute(action, args)
         ok, message, result, error = outcome
+        res_dict = result if isinstance(result, dict) else {}
+        matched_ids = [int(x) for x in (res_dict.get("matched_ids") or [])
+                       if str(x).lstrip("#＃").isdigit()]
+        if not matched_ids and isinstance(res_dict.get("item"), dict) \
+                and str(res_dict["item"].get("id") or "").isdigit():
+            matched_ids = [int(res_dict["item"]["id"])]
+        traces = self._record_router_trace(
+            raw=raw, route="confirm", tool=action, args=args, ok=ok,
+            result_count=1 if ok else 0, matched_ids=matched_ids,
+            error="" if ok else message, write_tier="L2_confirm",
+            diff_summary=res_dict.get("diff_summary") or (
+                {"diff": res_dict.get("diff")} if res_dict.get("diff") else None))
         response = self._response(
             ok, raw, ("已执行：" if ok else "执行失败：") + message,
-            result, error, request_id=request_id)
+            result, error, request_id=request_id, traces=traces)
         response["intent"] = action
+        return response
+
+    # ------------------------------------------------------ 序号快捷指代 ----
+    @staticmethod
+    def _parse_relative_due(op_text: str, base_due: str,
+                            now: datetime) -> str | None:
+        text = str(op_text or "").strip()
+        time_match = re.search(r"(\d{1,2}):(\d{2})", text)
+        if not time_match and re.search(r"\d{1,2}\s*点", text):
+            hm = re.search(r"(\d{1,2})\s*点(?:\s*(\d{1,2})\s*分?)?", text)
+            if hm:
+                hh = int(hm.group(1))
+                if ("下午" in text or "晚上" in text) and hh < 12:
+                    hh += 12
+                mm = int(hm.group(2) or 0)
+                time_part = f"{hh:02d}:{mm:02d}"
+            else:
+                time_part = ""
+        elif time_match:
+            time_part = f"{int(time_match.group(1)):02d}:{int(time_match.group(2)):02d}"
+        else:
+            base_hm = re.search(r"\b(\d{2}:\d{2})\b", str(base_due or ""))
+            time_part = base_hm.group(1) if base_hm else "23:59"
+
+        iso_match = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+        if iso_match:
+            return f"{iso_match.group(1)} {time_part}"
+        cn_match = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", text)
+        if cn_match:
+            month, day = int(cn_match.group(1)), int(cn_match.group(2))
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                year = now.year
+                if month < now.month:
+                    year += 1
+                return f"{year:04d}-{month:02d}-{day:02d} {time_part}"
+        day_offset = None
+        if "大后天" in text:
+            day_offset = 3
+        elif "后天" in text:
+            day_offset = 2
+        elif "明天" in text or "明日" in text:
+            day_offset = 1
+        elif "今天" in text or "今日" in text:
+            day_offset = 0
+        else:
+            days_m = re.search(r"(?:推迟|延后|延期)\s*(\d{1,2})\s*天", text)
+            if days_m:
+                day_offset = int(days_m.group(1))
+        if day_offset is not None:
+            anchor = now.date()
+            if "推迟" in text and base_due and day_offset not in (0, 1, 2, 3):
+                try:
+                    anchor = datetime.fromisoformat(base_due[:10]).date()
+                except ValueError:
+                    anchor = now.date()
+            target_day = anchor + timedelta(days=day_offset)
+            return f"{target_day.isoformat()} {time_part}"
+        return None
+
+    def _try_index_reference(self, raw: str, *, session_id: str,
+                             request_id: str,
+                             target_message_id: str = ""
+                             ) -> dict[str, Any] | None:
+        text = str(raw or "").strip()
+        if not text or text.startswith(("#", "＃", "/")):
+            return None
+        if _MULTI_INDEX_AMBIGUOUS_RE.search(text):
+            traces = self._record_router_trace(
+                raw=text, route="index_ref", tool="index_ref_resolve",
+                args={"ambiguous": True}, ok=False,
+                error="ambiguous_index_ref")
+            return self._response(
+                False, text,
+                "检测到多个序号指代，存在歧义；请一次只指定单个序号或明确写出 `#ID`。",
+                {"code": "ambiguous_index_ref"},
+                error={"code": "ambiguous_index_ref",
+                       "message": "序号指代存在歧义"},
+                request_id=request_id, traces=traces)
+        match = _INDEX_CMD_RE.match(text)
+        if not match:
+            return None
+        idx = int(match.group(1))
+        op = str(match.group(2) or "").strip()
+        now = self.now_provider()
+        resolved = assistant_state.resolve_list_index_ref(
+            self.workspace.root, session_id, idx,
+            expected_message_id=target_message_id, now=now)
+        if not resolved.get("ok"):
+            reason = str(resolved.get("reason") or "missing")
+            tips = {
+                "missing": "当前会话还没有可用序号列表；请先发送 `/ddl list` 拉取列表后再用序号操作。",
+                "expired": "当前列表序号映射已过期；为避免误操作，请重新拉取列表或直接指定 `#ID`。",
+                "stale_message": "DDL 列表已刷新，该条旧消息的序号已失效；请使用最新列表序号或 `#ID`。",
+                "out_of_range": f"当前列表共 {resolved.get('count', 0)} 条，未找到序号 {idx}；请重新拉取列表或指定 `#ID`。",
+            }
+            traces = self._record_router_trace(
+                raw=text, route="index_ref", tool="index_ref_resolve",
+                args={"index": idx, "reason": reason},
+                ok=False, error="index_ref_" + reason)
+            return self._response(
+                False, text, tips.get(reason, "序号解析失败，请重新拉取列表。"),
+                {"code": "index_ref_" + reason, "index": idx},
+                error={"code": "index_ref_" + reason,
+                       "message": tips.get(reason, "序号解析失败")},
+                request_id=request_id, traces=traces)
+
+        ddl_id = int(resolved["ddl_id"])
+        ok_get, msg_get, res_get, _ = self._ddl_get({"id": ddl_id})
+        if not ok_get:
+            traces = self._record_router_trace(
+                raw=text, route="index_ref", tool="index_ref_resolve",
+                args={"index": idx, "ddl_id": ddl_id},
+                ok=False, matched_ids=[ddl_id], error=msg_get)
+            return self._response(
+                False, text, f"序号 [{idx}] 对应的 DDL #{ddl_id} 已不存在，请刷新列表。",
+                {"code": "index_target_missing", "ddl_id": ddl_id},
+                error={"code": "index_target_missing", "message": msg_get},
+                request_id=request_id, traces=traces)
+
+        item = (res_get or {}).get("item") or {}
+        title = str(item.get("title") or f"#{ddl_id}")
+        low_op = op.lower()
+        if low_op in ("完成", "标记完成", "已交", "做完", "done"):
+            action, action_args = "ddl_complete", {"id": ddl_id}
+            summary = f"完成序号 [{idx}] 对应的 DDL #{ddl_id}（{title}）"
+        elif low_op in ("删掉", "删除", "移除", "del", "delete"):
+            action, action_args = "ddl_delete", {"id": ddl_id}
+            summary = f"删除序号 [{idx}] 对应的 DDL #{ddl_id}（{title}）"
+        else:
+            new_due = self._parse_relative_due(
+                op, str(item.get("due") or ""), now)
+            if not new_due:
+                traces = self._record_router_trace(
+                    raw=text, route="index_ref", tool="index_ref_resolve",
+                    args={"index": idx, "ddl_id": ddl_id, "op": op},
+                    ok=False, matched_ids=[ddl_id], error="unclear_target_due")
+                return self._response(
+                    False, text,
+                    f"已定位序号 [{idx}] → DDL #{ddl_id}（{title}），但未识别到明确的新时间；"
+                    "请说明具体日期，例如：`2 推迟到明天` 或 `2 改到 2026-12-30 23:59`。",
+                    {"code": "unclear_target_due", "ddl_id": ddl_id},
+                    error={"code": "unclear_target_due", "message": "缺少明确目标日期"},
+                    request_id=request_id, traces=traces)
+            action = "ddl_update"
+            action_args = {"id": ddl_id, "due": new_due}
+            summary = (f"将序号 [{idx}] 对应的 DDL #{ddl_id}（{title}）"
+                       f"改期至 {new_due}")
+
+        pending = self._create_pending(action, action_args, summary, session_id)
+        traces = self._record_router_trace(
+            raw=text, route="index_ref", tool=action,
+            args={"index": idx, **action_args}, ok=True,
+            result_count=1, matched_ids=[ddl_id],
+            status="pending_confirm", write_tier="L2_confirm")
+        reply = (f"先跟你确认一下：{summary}\n"
+                 f"回复「确认 / 发吧 / 行」在 {self.confirmation_ttl_sec} 秒内执行，"
+                 "回复「取消」放弃。")
+        response = self._response(
+            True, text, reply,
+            {"handled": True, "mode": "confirm", "intent": action,
+             "tool": action, "tool_ok": True, "write_tier": "L2_confirm",
+             "pending": pending.get("id"), "ddl_id": ddl_id,
+             "matched_ids": [ddl_id], "resolved_index": idx,
+             "bound_message_id": resolved.get("message_id")},
+            confirm={"id": pending.get("id"), "summary": summary,
+                     "expires_at": pending.get("expires_at")},
+            request_id=request_id, traces=traces)
+        response["intent"] = "confirm"
         return response
 
     # ------------------------------------------------------- 旧版结构化 API ----

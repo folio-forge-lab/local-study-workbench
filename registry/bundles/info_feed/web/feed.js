@@ -113,6 +113,7 @@
     border-radius:999px;background:#ef4444;color:#fff;font-size:10.5px;
     font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
   .if-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .if-actions .if-sub-btn.active{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;font-weight:600}
   .if-card .hint{margin-left:2px}
   .if-modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.46);z-index:70;
     display:flex;align-items:center;justify-content:center;padding:16px}
@@ -797,6 +798,12 @@
         <button type="button" class="btn ghost small"
           data-read-toggle="${esc(item.id)}" data-read-state="${item.read ? "1" : "0"}">
           ${item.read ? "标为未读" : "标为已读"}</button>
+        ${item.source_id ? `<button type="button"
+          class="btn ghost small if-sub-btn ${item.subscribed ? "active" : ""}"
+          data-sub-toggle="${esc(item.source_id)}"
+          data-sub-state="${item.subscribed ? "1" : "0"}"
+          data-sub-name="${esc(item.source_name || item.source_id)}">
+          ${item.subscribed ? `已订阅 ${esc(item.source_name || item.source_id)}` : `+ 订阅 ${esc(item.source_name || item.source_id)}`}</button>` : ""}
         ${item.url ? `<a class="btn ghost small" href="${esc(item.url)}"
           target="_blank" rel="noreferrer">打开原链接</a>` : ""}
         ${item.added && item.added_at
@@ -839,6 +846,51 @@
     box.querySelectorAll("[data-read-toggle]").forEach(btn=>{
       btn.onclick = ()=>toggleRead(btn);
     });
+    box.querySelectorAll("[data-sub-toggle]").forEach(btn=>{
+      btn.onclick = ()=>toggleCardSubscription(btn);
+    });
+  }
+
+  async function toggleCardSubscription(btn){
+    const sourceId = String(btn.dataset.subToggle || "").trim();
+    if(!sourceId) return;
+    const sourceName = btn.dataset.subName || sourceId;
+    const nextSub = btn.dataset.subState !== "1";
+    const root = PANEL || document;
+    const sameBtns = Array.from(root.querySelectorAll("[data-sub-toggle]"))
+      .filter(el=>el.dataset.subToggle === sourceId);
+    sameBtns.forEach(el=>{ el.disabled = true; });
+    try{
+      const toggles = {};
+      toggles[sourceId] = nextSub;
+      const data = await F.api("/api/info_feed/subscriptions", {
+        method: "POST", body: JSON.stringify({toggles}),
+      });
+      if(DATA){
+        DATA.groups = data.groups || DATA.groups;
+        DATA.counts = data.counts || DATA.counts;
+        (DATA.items || []).forEach(row=>{
+          if(row && row.source_id === sourceId) row.subscribed = nextSub;
+        });
+      }
+      F.toast(nextSub ? `已订阅「${sourceName}」` : `已退订「${sourceName}」`);
+      if(STATE.filter === "subscribed" && !nextSub){
+        await load(PANEL);
+      }else{
+        renderCounts(PANEL);
+        paintModeFilter(PANEL);
+        sameBtns.forEach(el=>{
+          const name = el.dataset.subName || sourceId;
+          el.dataset.subState = nextSub ? "1" : "0";
+          el.classList.toggle("active", nextSub);
+          el.textContent = nextSub ? `已订阅 ${name}` : `+ 订阅 ${name}`;
+          el.disabled = false;
+        });
+      }
+    }catch(err){
+      sameBtns.forEach(el=>{ el.disabled = false; });
+      F.toast(err.message);
+    }
   }
 
   async function addTodo(btn){

@@ -6,7 +6,7 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,8 @@ from ..common.locking import FileLock
 BACKUP_DIR_REL = Path("state") / "backups"
 UNDO_FILE_REL = Path("state") / "assistant_undo.json"
 L1_UNDO_FILE_REL = Path("state") / "assistant_l1_undo.json"
+INDEX_MAP_FILE_REL = Path("state") / "chat_index_maps.json"
+DEFAULT_INDEX_TTL_SEC = 600
 MEMORY_FILE_REL = Path("state") / "assistant_memory.json"
 ASSISTANT_MEMORY_MD_REL = Path("state") / "assistant_memory.md"
 BACKUP_RETENTION = 10
@@ -346,3 +348,142 @@ def delete_memory(root: str | Path, ref: str) -> dict[str, Any]:
             raise ValueError(f"未找到记忆：{value}")
         save_memory(root, entries)
     return removed
+
+
+# ------------------------------------------------ 列表序号绑定（防串台） ----
+def _index_maps_path(root: str | Path) -> Path:
+    return Path(root) / INDEX_MAP_FILE_REL
+
+
+def _load_index_maps(root: str | Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(_index_maps_path(root).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    sessions = payload.get("sessions") if isinstance(payload, dict) else {}
+    return dict(sessions) if isinstance(sessions, dict) else {}
+
+
+def _save_index_maps(root: str | Path, sessions: dict[str, Any],
+                     stamp: str) -> None:
+    path = _index_maps_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(path, {
+        "schema_version": "1.0",
+        "updated_at": stamp,
+        "sessions": sessions,
+    })
+
+
+def save_list_index_map(root: str | Path, session_id: str, *,
+                        message_id: str, items: list[dict[str, Any]],
+                        now: datetime | None = None,
+                        ttl_sec: int = DEFAULT_INDEX_TTL_SEC
+                        ) -> dict[str, Any]:
+    """为指定消息绑定 1-based DDL 序号映射，刷新即覆盖使旧消息自动失效。"""
+    moment = now or datetime.now().astimezone()
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    ttl = max(1, int(ttl_sec or DEFAULT_INDEX_TTL_SEC))
+    expires = moment + timedelta(seconds=ttl)
+    sess = str(session_id or "default").strip() or "default"
+    msg_id = str(message_id or "").strip() or ("msg-" + secrets.token_hex(6))
+    index_map: dict[str, int] = {}
+    items_preview: list[dict[str, Any]] = []
+    for idx, row in enumerate((items or [])[:50], start=1):
+        if not isinstance(row, dict):
+            continue
+        try:
+            ddl_id = int(row.get("id") or 0)
+        except (TypeError, ValueError):
+            ddl_id = 0
+        if ddl_id <= 0:
+            continue
+        index_map[str(idx)] = ddl_id
+        items_preview.append({
+            "index": idx,
+            "id": ddl_id,
+            "title": str(row.get("title") or "")[:80],
+            "status": str(row.get("status") or ""),
+            "due": str(row.get("due") or ""),
+            "kind": str(row.get("kind") or ""),
+        })
+    record = {
+        "message_id": msg_id,
+        "created_at": moment.isoformat(timespec="seconds"),
+        "expires_at": expires.isoformat(timespec="seconds"),
+        "index_map": index_map,
+        "items_preview": items_preview,
+    }
+    path = _index_maps_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", tag="assistant-index-maps", timeout=10.0):
+        sessions = _load_index_maps(root)
+        if len(sessions) > 64:
+            # 控制并发会话数，避免文件无限膨胀
+            sessions = dict(list(sessions.items())[-32:])
+        sessions[sess] = record
+        _save_index_maps(root, sessions, moment.isoformat(timespec="seconds"))
+    return record
+
+
+def resolve_list_index_ref(root: str | Path, session_id: str, index_no: int, *,
+                           expected_message_id: str = "",
+                           now: datetime | None = None) -> dict[str, Any]:
+    """校验序号指代是否绑定最新未过期列表，任何过期/跨消息/越界均拒绝猜选。"""
+    moment = now or datetime.now().astimezone()
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    sess = str(session_id or "default").strip() or "default"
+    path = _index_maps_path(root)
+    with FileLock(str(path) + ".lock", tag="assistant-index-maps", timeout=10.0):
+        sessions = _load_index_maps(root)
+        record = sessions.get(sess) if isinstance(sessions.get(sess), dict) else None
+        if not record or not isinstance(record.get("index_map"), dict) \
+                or not record["index_map"]:
+            return {"ok": False, "reason": "missing", "ddl_id": None,
+                    "message_id": "", "count": 0}
+        try:
+            expires = datetime.fromisoformat(str(record.get("expires_at") or ""))
+            if expires.tzinfo is None:
+                expires = expires.astimezone()
+        except ValueError:
+            expires = None
+        if expires is None or moment > expires:
+            sessions.pop(sess, None)
+            _save_index_maps(root, sessions, moment.isoformat(timespec="seconds"))
+            return {"ok": False, "reason": "expired", "ddl_id": None,
+                    "message_id": str(record.get("message_id") or ""), "count": 0}
+    msg_id = str(record.get("message_id") or "")
+    expected = str(expected_message_id or "").strip()
+    if expected and expected != msg_id:
+        return {"ok": False, "reason": "stale_message", "ddl_id": None,
+                "message_id": msg_id,
+                "count": len(record.get("index_map") or {})}
+    index_map = record.get("index_map") or {}
+    key = str(int(index_no))
+    if key not in index_map:
+        return {"ok": False, "reason": "out_of_range", "ddl_id": None,
+                "message_id": msg_id, "count": len(index_map)}
+    ddl_id = int(index_map[key])
+    preview = next((row for row in record.get("items_preview") or []
+                    if isinstance(row, dict) and int(row.get("index") or 0) == int(index_no)),
+                   None)
+    return {"ok": True, "reason": "ok", "ddl_id": ddl_id,
+            "message_id": msg_id, "count": len(index_map), "item": preview}
+
+
+def clear_list_index_map(root: str | Path, session_id: str,
+                         *, now: datetime | None = None) -> None:
+    moment = now or datetime.now().astimezone()
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    sess = str(session_id or "default").strip() or "default"
+    path = _index_maps_path(root)
+    if not path.exists():
+        return
+    with FileLock(str(path) + ".lock", tag="assistant-index-maps", timeout=10.0):
+        sessions = _load_index_maps(root)
+        if sess in sessions:
+            sessions.pop(sess, None)
+            _save_index_maps(root, sessions, moment.isoformat(timespec="seconds"))

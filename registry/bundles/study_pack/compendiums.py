@@ -453,6 +453,77 @@ def _escape_xml(text: str) -> str:
             .replace(">", "&gt;"))
 
 
+_SPOILER_HEAD_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*|\*{1,2}|【|\[)?\s*"
+    r"(?:标准答案|参考答案|参考解答|详细解析|解题思路|解答与解析|答案|解答|解析|提示|思路|"
+    r"易错提示|易错点|Spoiler|Answer|Solution|Explanation|Hint)s?"
+    r"\s*(?:\*{1,2}|】|\])?\s*(?:[:：]|$)",
+    re.I,
+)
+_INLINE_SPOILER_RE = re.compile(
+    r"(?:（|\(|\[)?\s*(?:答案|解答|解析|提示|answer|solution|hint)\s*[:：][^）\)\]\n]*(?:）|\)|\])?",
+    re.I,
+)
+
+
+def _strip_answer_sections(text: str) -> str:
+    """在无答案刷题模式下剥离解析/解答/提示/answer 剧透，保留题干。"""
+    raw = str(text or "").replace("\r\n", "\n")
+    kept: list[str] = []
+    skipping = False
+    for line in raw.split("\n"):
+        stripped = line.strip()
+        if _SPOILER_HEAD_RE.match(stripped):
+            skipping = True
+            continue
+        if skipping:
+            if re.match(r"^\s*#{1,3}\s+", line) and not _SPOILER_HEAD_RE.match(stripped):
+                skipping = False
+            else:
+                continue
+        cleaned = _INLINE_SPOILER_RE.sub("", line).strip()
+        if cleaned:
+            kept.append(cleaned)
+    return "\n".join(kept).strip()
+
+
+def _brick_compilation_body(brick: dict[str, Any], *,
+                            include_answers: bool = True) -> str:
+    source = str(brick.get("body_md") or brick.get("question_md")
+                 or brick.get("prompt") or "")
+    if not include_answers:
+        stripped = _strip_answer_sections(source)
+        plain = _plain_markdown(stripped)
+        if str(brick.get("kind") or "").lower() == "example":
+            note = "［作答留白：请独立推导后核对解析］"
+            return (plain + "\n" + note).strip() if plain else note
+        return plain
+    return _plain_markdown(source)
+
+
+def _normalize_only_kinds(only_kinds: Iterable[str] | None,
+                          kinds: Iterable[str] | None) -> list[str]:
+    base = [str(item).strip().lower() for item in (kinds or [])
+            if str(item).strip()]
+    if only_kinds is None:
+        return base
+    if isinstance(only_kinds, str):
+        only_list = [part.strip().lower() for part in only_kinds.split(",")
+                     if part.strip()]
+    else:
+        only_list = [str(item).strip().lower() for item in only_kinds
+                     if str(item).strip()]
+    if not only_list:
+        return base
+    invalid = set(only_list) - set(KIND_FILTERS)
+    if invalid:
+        raise CompendiumError("知识砖类型不受支持。")
+    if base:
+        inter = [k for k in only_list if k in set(base)]
+        return inter or only_list
+    return only_list
+
+
 def _plain_markdown(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     raw = str(text or "")[:limit]
     raw = re.sub(r"```.*?```", " ", raw, flags=re.S)
@@ -521,11 +592,15 @@ def _outline_doc_class(BaseDocTemplate):
 def build_compilation(workspace: Workspace, slug: str, *, title: str,
                       lecture_stems: Iterable[str],
                       statuses: Iterable[str],
-                      kinds: Iterable[str]) -> dict[str, Any]:
+                      kinds: Iterable[str],
+                      include_answers: bool = True,
+                      only_kinds: Iterable[str] | None = None
+                      ) -> dict[str, Any]:
     binding = workspace.binding(slug)
+    effective_kinds = _normalize_only_kinds(only_kinds, kinds)
     bricks, warnings = _select_bricks(
         workspace, binding, lecture_stems=lecture_stems,
-        statuses=statuses, kinds=kinds)
+        statuses=statuses, kinds=effective_kinds)
     lib = _require_reportlab()
     A4 = lib["A4"]
     mm = lib["mm"]
@@ -563,12 +638,15 @@ def build_compilation(workspace: Workspace, slug: str, *, title: str,
     if statuses:
         filters.append("掌握度 " + ",".join(
             STATUS_LABELS.get(item, item) for item in statuses))
-    if kinds:
+    if effective_kinds:
         filters.append("类型 " + ",".join(
-            BRICK_LABELS.get(item, item) for item in kinds))
+            BRICK_LABELS.get(item, item) for item in effective_kinds))
+    if not include_answers:
+        filters.append("无答案刷题版")
     out_dir = compendium_dir(workspace, binding.course_slug)
     out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / _unique_name("compilation")
+    name_prefix = "compilation" if include_answers else "compilation_no_ans"
+    target = out_dir / _unique_name(name_prefix)
     temp = out_dir / ("build-" + secrets.token_hex(4) + ".pdf")
 
     def footer(canvas, doc):
@@ -576,19 +654,22 @@ def build_compilation(workspace: Workspace, slug: str, *, title: str,
         canvas.setFillColorRGB(0.45, 0.45, 0.5)
         canvas.drawRightString(A4[0] - 15 * mm, 9 * mm, f"第 {doc.page} 页")
 
+    doc_title = title or (
+        f"{display_name} · 考前精选汇编"
+        + ("" if include_answers else "（无答案刷题版）")
+    )
     doc = OutlineDoc(
         str(temp), pagesize=A4,
         leftMargin=16 * mm, rightMargin=16 * mm,
         topMargin=16 * mm, bottomMargin=16 * mm,
-        title=title or f"{display_name} · 考前精选汇编",
+        title=doc_title,
         author="FolioForge Study Pack")
     frame = lib["Frame"](doc.leftMargin, doc.bottomMargin,
                          doc.width, doc.height, id="body-frame")
     doc.addPageTemplates([lib["PageTemplate"](
         id="body", frames=[frame], onPage=footer)])
     story = [
-        Paragraph(_escape_xml(title or f"{display_name} · 考前精选汇编"),
-                  title_style),
+        Paragraph(_escape_xml(doc_title), title_style),
         Paragraph(_escape_xml(
             f"{display_name} · {len(summary)} 个讲次 · {len(bricks)} 块知识砖"
             + ("；" + "；".join(filters) if filters else "")),
@@ -614,7 +695,8 @@ def build_compilation(workspace: Workspace, slug: str, *, title: str,
             story.append(Paragraph(
                 _escape_xml(f"【{kind_label}】{brick.get('title') or '未命名'}"
                             f"（掌握度：{status}）"), body_style))
-            body = _plain_markdown(str(brick.get("body_md") or ""))
+            body = _brick_compilation_body(
+                brick, include_answers=bool(include_answers))
             if body:
                 story.append(Paragraph(
                     _escape_xml(body).replace("\n", "<br/>"), body_style))
@@ -625,12 +707,15 @@ def build_compilation(workspace: Workspace, slug: str, *, title: str,
     finally:
         temp.unlink(missing_ok=True)
     pages = _page_count(target)
+    orig_suffix = "" if include_answers else "_no_ans.pdf"
     row = _register(workspace, binding,
-                    title=title or f"{display_name} · 考前精选汇编",
+                    title=doc_title,
                     kind="compilation", source="generated", path=target,
-                    page_count=pages)
+                    page_count=pages, original_name=orig_suffix)
     return {"ok": True, "entry": row, "page_count": pages,
             "brick_count": len(bricks), "lecture_count": len(summary),
+            "include_answers": bool(include_answers),
+            "only_kinds": effective_kinds,
             "warnings": warnings}
 
 

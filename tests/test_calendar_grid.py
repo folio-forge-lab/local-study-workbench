@@ -614,5 +614,118 @@ class CalendarJsSyntaxTests(unittest.TestCase):
                              f"{target.name}: {result.stderr}")
 
 
+class CalendarCompactAndUnscheduledTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.workspace = Workspace.open(self.wb)
+
+    def test_unscheduled_summary_excludes_notice_and_keeps_unconfirmed(self) -> None:
+        from src.planner.ddl import add_ddl
+        from src.planner.ics import build_calendar
+        ddls = self.wb / "ddls.json"
+        before_ics = Path(build_calendar(
+            self.workspace, now=datetime(2026, 9, 14, 9, 0), sync=False
+        )["ics_path"]).read_text(encoding="utf-8")
+        before = plugin.build_grid(self.workspace, view="week", week=2)
+        base_total = before["unscheduled_summary"]["total"]
+
+        # notice 且无明确确认日期 -> 不计入未排期/待确认，且不进 ICS
+        notice = add_ddl(ddls, course="calculus-1", title="纯通知不计数",
+                         due="2026-09-20 12:00", kind="notice",
+                         due_confirmed=False)
+        task = add_ddl(ddls, course="calculus-1", title="待确认时间任务",
+                       due="2026-09-21 23:59", kind="assignment",
+                       due_confirmed=False)
+        after = plugin.build_grid(self.workspace, view="week", week=2)
+        self.assertEqual(after["unscheduled_summary"]["total"], base_total + 1)
+        self.assertGreaterEqual(after["unscheduled_summary"]["unconfirmed"], 1)
+
+        after_ics = Path(build_calendar(
+            self.workspace, now=datetime(2026, 9, 14, 9, 0), sync=False
+        )["ics_path"]).read_text(encoding="utf-8")
+        self.assertNotIn(f"UID:ddl-{notice['id']}", after_ics)
+        self.assertIn(f"UID:ddl-{task['id']}", after_ics)
+        self.assertEqual(after_ics.count("BEGIN:VEVENT"),
+                         before_ics.count("BEGIN:VEVENT") + 1)
+
+    @unittest.skipUnless(NODE, "node 未安装，跳过真实 JS 渲染用例")
+    def test_compact_gap_scale_monotonic_and_reversible_with_node(self) -> None:
+        cal_js = (BUNDLE / "web" / "calendar.js").read_text(encoding="utf-8")
+        for marker in ("cal-compact-hours", "cal-gap-row", "cal-unsched-jump",
+                       "detectGapBands", "buildTimeScale", "timeToY", "yToTime"):
+            self.assertIn(marker, cal_js, marker)
+        cal_css = (BUNDLE / "web" / "calendar.css").read_text(encoding="utf-8")
+        self.assertIn(".cal-gap-row", cal_css)
+        self.assertIn(".cal-unsched-btn", cal_css)
+
+        harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const closeAt = src.lastIndexOf('})();');
+const patched = src.slice(0, closeAt) + `
+  window.__CAL_P03B__ = {
+    detectGapBands, buildTimeScale, timeToY, yToTime, unscheduledCount,
+  };
+` + src.slice(closeAt);
+const windowStub = {
+  FolioForge: { esc: s => String(s), registerCalendarView: function(){} },
+  addEventListener: function(){},
+  matchMedia: function(){ return {matches: false}; },
+};
+global.window = windowStub;
+global.document = {addEventListener: function(){}};
+eval(patched);
+const T = windowStub.__CAL_P03B__;
+const days = [{
+  date: '2026-09-14', is_today: false,
+  courses: [
+    {in_week: true, start_time: '08:00', end_time: '10:00'},
+    {in_week: true, start_time: '15:00', end_time: '17:00'},
+  ],
+  ddls: [
+    {day_start: '18:00', day_end: '19:30'},
+  ],
+}];
+const gapsOff = T.detectGapBands(days, false, false);
+const gapsOn = T.detectGapBands(days, false, true);
+const scaleOff = T.buildTimeScale(gapsOff, 42);
+const scaleOn = T.buildTimeScale(gapsOn, 42);
+const sampleMins = [480, 540, 600, 660, 720, 840, 900, 960, 1080, 1200];
+const roundOff = sampleMins.map(m => ({
+  m, y: T.timeToY(m, scaleOff), inv: Math.round(T.yToTime(T.timeToY(m, scaleOff), scaleOff))
+}));
+const roundOn = sampleMins.map(m => ({
+  m, y: T.timeToY(m, scaleOn), inv: Math.round(T.yToTime(T.timeToY(m, scaleOn), scaleOn))
+}));
+const countZero = T.unscheduledCount({unscheduled_summary: {total: 0}});
+const countTwo = T.unscheduledCount({unscheduled_summary: {total: 2}});
+process.stdout.write(JSON.stringify({gapsOff, gapsOn, scaleOff, scaleOn, roundOff, roundOn, countZero, countTwo}));
+"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "p03b.js").write_text(harness, encoding="utf-8")
+        cp = subprocess.run(
+            [NODE, str(tmp / "p03b.js"), str(BUNDLE / "web" / "calendar.js")],
+            capture_output=True, text=True, timeout=60, encoding="utf-8")
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        self.assertEqual(data["gapsOff"], [])
+        self.assertTrue(any(g["label"] == "10:00–15:00 无日程"
+                            for g in data["gapsOn"]))
+        # 两种状态坐标严格单调且边界可逆
+        for key in ("roundOff", "roundOn"):
+            ys = [row["y"] for row in data[key]]
+            self.assertEqual(ys, sorted(ys))
+            self.assertTrue(all(ys[i] < ys[i + 1] for i in range(len(ys) - 1)))
+            for row in data[key]:
+                if key == "roundOff" or row["m"] not in (660, 720):
+                    self.assertEqual(row["inv"], row["m"])
+        self.assertEqual(data["countZero"], 0)
+        self.assertEqual(data["countTwo"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

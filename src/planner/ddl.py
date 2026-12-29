@@ -141,7 +141,9 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             kind: str = "", place: str = "", location: str = "", link: str = "",
             note: str = "", source_label: str = "", time_precision: str = "",
             repeat: str = "", semester: str = "", priority: str = "",
-            start_at: str = "", now: datetime | None = None) -> dict[str, Any]:
+            start_at: str = "", due_confirmed: bool | None = None,
+            raw_time_phrase: str = "", source_ref: dict[str, Any] | None = None,
+            now: datetime | None = None) -> dict[str, Any]:
     if not str(title or "").strip():
         raise PlannerError("DDL 标题不能为空。")
     parse_due(due)
@@ -169,6 +171,9 @@ def add_ddl(path: str | Path, *, course: str, title: str, due: str,
             repeat=repeat,
             priority=str(priority or "").strip().lower(),
             semester=str(semester or "").strip(),
+            due_confirmed=due_confirmed,
+            raw_time_phrase=str(raw_time_phrase or "").strip(),
+            source_ref=dict(source_ref) if isinstance(source_ref, dict) else None,
         )
         item.validate()
         items.append(item)
@@ -181,7 +186,8 @@ def update_ddl(path: str | Path, ddl_id: Any,
     allowed = {"course", "title", "due", "start_at", "status", "kind", "place",
                "location", "link", "note", "source_label", "time_precision",
                "completed_at", "completed_by", "repeat", "semester",
-               "priority"}
+               "priority", "due_confirmed", "confirmed_at",
+               "raw_time_phrase", "source_ref"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")
@@ -202,9 +208,16 @@ def update_ddl(path: str | Path, ddl_id: Any,
         for key, value in fields.items():
             if value is None:
                 continue
-            setattr(item, key, str(value).strip() if isinstance(value, str)
-                    else value)
+            if key == "source_ref":
+                setattr(item, key, dict(value) if isinstance(value, dict) else None)
+            elif key == "due_confirmed":
+                setattr(item, key, bool(value))
+            else:
+                setattr(item, key, str(value).strip() if isinstance(value, str)
+                        else value)
         validate_span(item.start_at, item.due)
+        if fields.get("due_confirmed") is True and not item.confirmed_at:
+            item.confirmed_at = datetime.now().strftime("%Y-%m-%d %H:%M")
         if str(item.status or "") == "pending":
             item.completed_at = ""
             item.completed_by = ""
@@ -321,17 +334,23 @@ def delete_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:
     return removed.to_dict()
 
 
+def _is_notice_kind(item: Any) -> bool:
+    kind = item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
+    return str(kind or "").strip().lower() == "notice"
+
+
 def bucketize(path: str | Path, now: datetime | None = None,
               ) -> dict[str, list[dict[str, Any]]]:
     """未完成 DDL 分为互斥的四档：逾期 / 24h 内 / 7 天内 / 更晚。
 
-    kind=event 且有 start_at 时以开始时间作为提醒锚点（due 仍是结束时间）。
+    kind=notice（纯通知）不进入紧急 DDL 分桶；kind=event 且有 start_at 时以开始时间
+    作为提醒锚点（due 仍是结束时间）。
     """
     now = now or datetime.now()
     buckets: dict[str, list[dict[str, Any]]] = {
         "overdue": [], "within_24h": [], "within_7d": [], "later": []}
     for item in load_items(path):
-        if item.status != "pending":
+        if item.status != "pending" or _is_notice_kind(item):
             continue
         anchor = reminder_moment(item)
         if anchor is None:

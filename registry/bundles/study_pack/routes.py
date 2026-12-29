@@ -176,12 +176,17 @@ def post_compendium_build(workspace: Workspace,
                           query: dict[str, Any] | None = None
                           ) -> dict[str, Any]:
     payload = payload or {}
+    raw_include = payload.get("include_answers")
+    include_answers = True if raw_include is None else bool(raw_include)
+    only_kinds = payload.get("only_kinds")
     return compendiums.build_compilation(
         workspace, str(payload.get("course") or ""),
         title=str(payload.get("title") or ""),
         lecture_stems=payload.get("lecture_stems") or [],
         statuses=payload.get("statuses") or [],
-        kinds=payload.get("kinds") or [])
+        kinds=payload.get("kinds") or [],
+        include_answers=include_answers,
+        only_kinds=only_kinds)
 
 
 def post_compendium_delete(workspace: Workspace,
@@ -247,6 +252,9 @@ def action_exam_paper(workspace: Workspace,
         prefer_ids = review_state.weak_problem_ids(
             {"coding": state}, wrong_items if isinstance(wrong_items, list)
             else [])
+    raw_export_pdf = args.get("export_pdf")
+    export_pdf = True if raw_export_pdf is None else bool(raw_export_pdf)
+    selected_items = args.get("selected_items")
     return create_paper(
         workspace.course_dir(binding.course_slug), binding.course_slug,
         chapters=list(args.get("chapters") or []),
@@ -256,7 +264,11 @@ def action_exam_paper(workspace: Workspace,
         duration_min=int(args["duration"]) if args.get("duration") else None,
         seed=args.get("seed"), weak=weak,
         prefer_ids=prefer_ids or None,
-        include_prereq=bool(args.get("include_prereq") or args.get("include-prereq")))
+        include_prereq=bool(args.get("include_prereq") or args.get("include-prereq")),
+        selected_items=list(selected_items) if isinstance(selected_items, list) else None,
+        paper_title=str(args.get("paper_title") or ""),
+        export_pdf=export_pdf,
+        pdf_backend=args.get("pdf_backend"))
 
 
 def action_exam_hint(workspace: Workspace,
