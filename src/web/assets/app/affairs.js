@@ -1020,16 +1020,36 @@ function renderTodayTimetable(){
   const box = $("#today-timetable");
   if(!card || !box) return;
   const data = state.TIMETABLE;
-  if(!data || !(data.entries || []).length){ card.style.display = "none"; return; }
+  if(!data || !(data.entries || []).length){
+    card.classList.remove("is-tt-empty");
+    card.style.display = "none";
+    return;
+  }
   card.style.display = "";
   const today = data.today || {};
+  const metaParts = [today.date || "", today.weekday_label || "",
+    today.teaching_week ? "第 " + today.teaching_week + " 教学周" : ""].filter(Boolean);
   const sub = $("#tt-today-sub");
-  if(sub){
-    sub.textContent = [today.date || "", today.weekday_label || "",
-      today.teaching_week ? "第 " + today.teaching_week + " 教学周" : ""]
-      .filter(Boolean).join(" · ");
-  }
+  if(sub) sub.textContent = metaParts.join(" · ");
   const items = today.items || [];
+  if(!items.length){
+    card.classList.add("is-tt-empty");
+    const ico = state.loaders.svgIcon ? state.loaders.svgIcon("calendar") : "";
+    const nextPart = (today.next && today.next.date !== today.date)
+      ? `<span class="tt-empty-meta">下一节：${esc(ttNextText(today.next))}</span>` : "";
+    box.innerHTML = `<div class="tt-empty-bar">
+      <span class="tt-empty-ico">${ico}</span>
+      <span class="tt-empty-text">今天无课</span>
+      ${metaParts.length ? `<span class="tt-empty-meta">${esc(metaParts.join(" · "))}</span>` : ""}
+      ${nextPart}
+      <div class="actions"><button type="button" class="btn ghost small" data-open-week-calendar="1">查看完整周课表 →</button></div>
+    </div>`;
+    const inlineWeekBtn = box.querySelector("[data-open-week-calendar]");
+    if(inlineWeekBtn) inlineWeekBtn.onclick = openCalendarWeek;
+    renderOverviewKpis();
+    return;
+  }
+  card.classList.remove("is-tt-empty");
   const rows = items.map(row=>{
     const entry = row.entry || {};
     const cls = row.status === "ongoing" ? "tt-now" : row.status === "next" ? "tt-next" : "";
@@ -1041,7 +1061,7 @@ function renderTodayTimetable(){
   }).join("");
   const nextHint = (today.next && today.next.date !== today.date)
     ? `<div class="meta" style="margin-top:6px">下一节：${esc(ttNextText(today.next))}</div>` : "";
-  box.innerHTML = (rows || `<div class="empty">今天没有课。</div>`) + nextHint;
+  box.innerHTML = rows + nextHint;
   renderOverviewKpis();
 }
 function renderTimetableBody(){

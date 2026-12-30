@@ -151,6 +151,73 @@ function ensureClientId(){
   }catch(err){ return ""; }
 }
 state.CLIENT_ID = state.CURRENT_LAYOUT === "desktop" ? "" : ensureClientId();
+function isDesktopSidebarActive(){
+  return state.CURRENT_LAYOUT === "desktop" && window.innerWidth >= 1024;
+}
+function syncShellToolSlots(){
+  const sidebar = $("#app-sidebar");
+  const footer = $("#sidebar-footer");
+  const tabs = $("#tabs");
+  const topbar = document.querySelector(".topbar");
+  const topActions = $("#top-actions") || document.querySelector(".top-actions");
+  const pairingBtn = $("#pairing-toggle");
+  const pairingSlot = $("#sidebar-pairing-slot");
+  const chatBtn = $("#chat-toggle");
+  const serviceEl = $("#service-status");
+  if(!sidebar || !topbar || !tabs) return;
+  const sidebarMode = isDesktopSidebarActive();
+  if(sidebarMode){
+    if(footer && tabs.parentElement !== sidebar){
+      sidebar.insertBefore(tabs, footer);
+    }
+    if(footer && pairingBtn && pairingBtn.parentElement !== footer){
+      if(pairingSlot && pairingSlot.parentElement === footer){
+        footer.insertBefore(pairingBtn, pairingSlot.nextSibling);
+      }else{
+        footer.insertBefore(pairingBtn, $("#plugin-center") || footer.firstChild);
+      }
+    }
+  }else{
+    if(tabs.parentElement !== topbar){
+      topbar.insertBefore(tabs, topActions || null);
+    }
+    if(topActions && pairingBtn && pairingBtn.parentElement !== topActions){
+      if(serviceEl && serviceEl.parentElement === topActions){
+        topActions.insertBefore(pairingBtn, serviceEl.nextSibling);
+      }else if(chatBtn && chatBtn.parentElement === topActions){
+        topActions.insertBefore(pairingBtn, chatBtn);
+      }else{
+        topActions.appendChild(pairingBtn);
+      }
+    }
+  }
+}
+function readThemePref(){
+  try{
+    const val = localStorage.getItem("folioforge_theme");
+    return val === "dark" ? "dark" : "light";
+  }catch(err){ return "light"; }
+}
+function applyTheme(theme){
+  const next = theme === "dark" ? "dark" : "light";
+  try{ document.documentElement.dataset.theme = next; }catch(err){}
+  try{ localStorage.setItem("folioforge_theme", next); }catch(err){}
+  try{
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if(meta) meta.setAttribute("content", next === "dark" ? "#0e0e10" : "#ffffff");
+  }catch(err){}
+  const btn = $("#theme-toggle");
+  if(btn){
+    const isDark = next === "dark";
+    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    btn.innerHTML = `${svgIcon(isDark ? "sun" : "moon")}<span id="theme-toggle-label">${isDark ? "浅色模式" : "深色模式"}</span>`;
+  }
+  return next;
+}
+function toggleTheme(){
+  const cur = (document.documentElement && document.documentElement.dataset.theme) || readThemePref();
+  return applyTheme(cur === "dark" ? "light" : "dark");
+}
 function updateResponsiveLayout(){
   const next = detectLayout();
   if(next !== state.CURRENT_LAYOUT){
@@ -159,6 +226,7 @@ function updateResponsiveLayout(){
     if(typeof state.loaders.closeMobilePanels === "function") state.loaders.closeMobilePanels();
     if(state.TABLET_LAYOUT && typeof state.loaders.loadTabletWorkspace === "function") state.loaders.loadTabletWorkspace();
   }
+  syncShellToolSlots();
   scheduleNavOverflow();
 }
 function bindLayoutMedia(mq){
@@ -183,23 +251,26 @@ function refreshNavOverflow(){
   const moreBtn = $("#nav-more-btn");
   if(!nav || !more || !menu) return;
   const tabs = Array.from(nav.querySelectorAll(".tab"));
+  const sep = nav.querySelector(".tab-sep");
   tabs.forEach(tab=>tab.classList.remove("tab-overflow"));
+  if(sep) sep.style.display = "";
   more.classList.remove("show", "open", "active");
   if(menu) menu.innerHTML = "";
   if(moreBtn) moreBtn.setAttribute("aria-expanded", "false");
-  if(state.CURRENT_LAYOUT !== "desktop" || !tabs.length) return;
+  if(isDesktopSidebarActive() || state.CURRENT_LAYOUT !== "desktop" || !tabs.length) return;
   const navStyle = window.getComputedStyle(nav);
   const gap = parseFloat(navStyle.columnGap || navStyle.gap || "4") || 4;
+  const sepWidth = sep ? (sep.getBoundingClientRect().width || sep.offsetWidth || 1) + gap : 0;
   const available = nav.clientWidth
     - (parseFloat(navStyle.paddingLeft) || 0)
     - (parseFloat(navStyle.paddingRight) || 0);
   if(available <= 0) return;
   const widths = tabs.map(tab=>tab.getBoundingClientRect().width || tab.offsetWidth || 0);
-  const total = widths.reduce((sum, width, idx)=>sum + width + (idx ? gap : 0), 0);
+  const total = widths.reduce((sum, width, idx)=>sum + width + (idx ? gap : 0), 0) + sepWidth;
   if(total <= available + 1) return;
   more.classList.add("show");
   const moreWidth = (moreBtn && moreBtn.getBoundingClientRect().width) || 88;
-  const budget = Math.max(0, available - moreWidth - gap);
+  const budget = Math.max(0, available - moreWidth - gap - sepWidth);
   const visible = [];
   let used = 0;
   tabs.forEach((tab, idx)=>{
@@ -212,6 +283,10 @@ function refreshNavOverflow(){
     }
   });
   const hidden = tabs.filter(tab=>tab.classList.contains("tab-overflow"));
+  if(sep){
+    const hasVisibleExt = tabs.some(tab=>!tab.classList.contains("tab-overflow") && navOrderOf(tab.dataset.tab) >= 6);
+    sep.style.display = hasVisibleExt ? "" : "none";
+  }
   if(!hidden.length){ more.classList.remove("show"); return; }
   menu.innerHTML = hidden.map(tab=>{
     const clone = tab.cloneNode(true);
@@ -1006,6 +1081,14 @@ async function refreshPlugins(probe, rebuild){
     throw err;
   }
   if(rebuild) rebuildNav();
+  if(state.LAST_OVERVIEW){
+    try{
+      if(typeof state.loaders.syncStudySummaryCard === "function"){
+        state.loaders.syncStudySummaryCard(state.LAST_OVERVIEW);
+      }
+      state.loaders.renderOverviewKpis();
+    }catch(err){}
+  }
   renderAffairsShortcuts();
   state.loaders.applyDeviceBridgeState();
   scheduleNavOverflow();
@@ -1045,12 +1128,55 @@ function renderTabBadge(tab){
   return n > 99 ? `<span class="tab-unread">99+</span>`
     : n > 0 ? `<span class="tab-unread">${n}</span>` : "";
 }
+const SVG_ICONS = {
+  today: '<path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
+  spaces: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  affairs: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 9h18"/><path d="m9 15 2 2 4-4"/>',
+  notes: '<path d="M2 5a2 2 0 0 1 2-2h6a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H4a2 2 0 0 1-2-2V5Z"/><path d="M22 5a2 2 0 0 0-2-2h-6a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h7a2 2 0 0 0 2-2V5Z"/>',
+  recall: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  exam: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 12l2 2 4-4M9 17h4"/>',
+  board: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  info_feed: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.2"/>',
+  clips: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/>',
+  habits: '<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>',
+  snooker: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/>',
+  calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 9h18"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  plugins: '<path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
+  desktop: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  smart_parse: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
+  watch: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  notify: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  brief: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+};
+function svgIcon(name){
+  const body = SVG_ICONS[name] || '<circle cx="12" cy="12" r="4"/>';
+  return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+state.loaders.svgIcon = svgIcon;
+function hydrateBaseTabIcons(){
+  $$("#tabs .tab[data-tab]").forEach(btn=>{
+    if(btn.dataset.pluginId || btn.querySelector(".tab-icon")) return;
+    const ico = svgIcon(btn.dataset.tab || "");
+    const span = document.createElement("span");
+    span.className = "tab-icon";
+    span.innerHTML = ico;
+    btn.insertBefore(span, btn.firstChild);
+  });
+}
 const NAV_PRIORITY = {today:0,spaces:1,notes:2,recall:3,exam:4,affairs:5,info_feed:6,board:7,clips:8,snooker:9};
 function navOrderOf(tabId){
   return Object.prototype.hasOwnProperty.call(NAV_PRIORITY, tabId) ? NAV_PRIORITY[tabId] : 50;
 }
 function rebuildNav(){
+  hydrateBaseTabIcons();
   $$("#tabs .tab[data-plugin-id]").forEach(el=>el.remove());
+  $$("#tabs .tab-sep").forEach(el=>el.remove());
   $$("main > .panel[data-plugin-id]").forEach(el=>el.remove());
   const orderedPlugins = (state.PLUGIN_META.nav_tabs || []).slice().sort((a, b)=>
     navOrderOf(a && a.id) - navOrderOf(b && b.id));
@@ -1064,7 +1190,7 @@ function rebuildNav(){
     btn.className = "tab";
     btn.dataset.tab = tab.id;
     btn.dataset.pluginId = tab.plugin_id;
-    btn.innerHTML = `${tab.icon?`<span class="tab-icon">${esc(tab.icon)}</span>`:""}${esc(tab.label)}${renderTabBadge(tab)}`;
+    btn.innerHTML = `<span class="tab-icon">${svgIcon(tab.id)}</span>${esc(tab.label)}${renderTabBadge(tab)}`;
     btn.onclick = ()=>switchTab(tab.id);
     const tabsEl = $("#tabs");
     const moreAnchor = $("#nav-more");
@@ -1081,6 +1207,17 @@ function rebuildNav(){
     panel.dataset.pluginId = tab.plugin_id;
     $("main").appendChild(panel);
   });
+  const tabsEl = $("#tabs");
+  if(tabsEl){
+    const firstExt = Array.from(tabsEl.querySelectorAll(".tab"))
+      .find(el=>navOrderOf(el.dataset.tab) >= 6);
+    if(firstExt){
+      const sep = document.createElement("span");
+      sep.className = "tab-sep";
+      sep.setAttribute("aria-hidden", "true");
+      tabsEl.insertBefore(sep, firstExt);
+    }
+  }
   const active = document.querySelector("#tabs .tab.active");
   if(active && !BASE_TABS[active.dataset.tab] &&
      !(state.PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){
@@ -1929,12 +2066,13 @@ function renderDdlRow(item){
   const tone = ddlTone(item);
   const dueCls = tone === "red" ? "overdue" : tone === "amber" ? "today" : "";
   const notifyCls = item.source_label === "info_feed" || item.source === "info_feed";
+  const isExam = ddlIsExam(item);
   return `<div class="ddl-line ${dueCls}">
     <button type="button" class="ddl-check" data-complete="${item.id}"
       data-title="${esc(item.title||"")}"
-      title="标记完成" aria-label="标记完成">✓</button>
+      title="标记完成" aria-label="标记完成"><i>${svgIcon("check")}</i></button>
     <div class="d-main">
-      <div class="d-title">${esc(item.title)} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""} ${notifyCls?badge("amber","通知入库"):""}</div>
+      <div class="d-title">${esc(item.title)} ${isExam?`<span class="ddl-kind-exam">考试</span>`:""} ${item.repeat?badge("violet",REPEAT_LABELS[item.repeat]||item.repeat):""} ${notifyCls?`<span class="ddl-origin-tag">通知入库</span>`:""}</div>
       <div class="d-meta">${item.course?esc(item.course):"通用"}${item.place?" · "+esc(item.place):""}</div>
     </div>
     <span class="d-due">${esc(fmtDdlWindow(item))}</span>
@@ -2013,7 +2151,7 @@ function deviceBridgeEnabled(){
     plugin=>plugin.id === "device_bridge" && plugin.enabled);
 }
 
-export { esc };
+export { esc, svgIcon, hydrateBaseTabIcons, syncShellToolSlots, applyTheme, toggleTheme };
 export {
   state,
   ASSET_VERSION, ASSET_PLACEHOLDER, isDynamicAssetVersion, pluginAssetVer,

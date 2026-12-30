@@ -22,21 +22,36 @@ function renderOverviewKpis(){
   const rush = Number(totals.red || 0) + Number(totals.yellow || 0);
   const exams = (overview.exams || []).filter(row => Number(row.days_left) >= 0);
   const nextExam = exams[0] || null;
+  const examIsToday = Boolean(nextExam && Number(nextExam.days_left) === 0);
   const examText = nextExam
-    ? (Number(nextExam.days_left) === 0 ? "今天" : `还有 ${nextExam.days_left} 天`)
+    ? (examIsToday ? "今天" : `还有 ${nextExam.days_left} 天`)
     : "—";
   const studyOn = pluginEnabled("study_pack");
   let kpiHtml = `
-    <div class="kpi-pill ${overdue ? "red" : pending ? "amber" : ""}">
+    <div class="kpi-pill kpi-cell">
       <b>${pending}</b><span>待办 DDL${overdue ? " · 逾期 " + overdue : ""}</span></div>`;
   if(studyOn){
     kpiHtml += `
-    <div class="kpi-pill ${todayCount ? "blue" : ""}"><b>${todayCount}</b><span>今日课数</span></div>
-    <div class="kpi-pill ${rush ? "amber" : ""}"><b>${rush}</b><span>待冲刺红/黄砖</span></div>
-    <div class="kpi-pill ${nextExam && Number(nextExam.days_left) <= 7 ? "red" : ""}">
+    <div class="kpi-pill kpi-cell"><b>${todayCount}</b><span>今日课数</span></div>
+    <div class="kpi-pill kpi-cell"><b>${rush}</b><span>待冲刺红/黄砖</span></div>
+    <div class="kpi-pill kpi-cell ${examIsToday ? "is-urgent" : ""}">
       <b>${esc(examText)}</b><span>${nextExam ? esc(nextExam.name) : "最近考试倒计时"}</span></div>`;
   }
   box.innerHTML = kpiHtml;
+  const sumEl = $("#today-summary-line");
+  if(sumEl){
+    const tt = (state.TIMETABLE && state.TIMETABLE.today) || {};
+    const ttEntries = (state.TIMETABLE && state.TIMETABLE.entries) || [];
+    const parts = [];
+    if(tt.date) parts.push(tt.date);
+    if(tt.weekday_label) parts.push(tt.weekday_label);
+    if(tt.teaching_week) parts.push("第 " + tt.teaching_week + " 教学周");
+    if(ttEntries.length){
+      parts.push(todayCount ? `今日 ${todayCount} 节课` : "今日无课");
+    }
+    if(pending) parts.push(`${pending} 项待办${overdue ? "（逾期 " + overdue + "）" : ""}`);
+    sumEl.textContent = parts.length ? parts.join(" · ") : "先清逾期待办，再看今日课表、冲刺进度与后台动态。";
+  }
 }
 function renderTodayDdls(affairs){
   const ddlBox = $("#today-ddls");
@@ -131,21 +146,22 @@ function renderSprintCard(overview){
   }else{
     box.innerHTML = courses.map(row=>{
       const counts = row.counts || {};
-      const total = ["red","yellow","green","unrated"].reduce(
-        (sum,key)=>sum + Number(counts[key] || 0), 0) || 1;
-      const seg = key => `<i class="${key === "red" ? "r" : key === "yellow" ? "y"
-        : key === "green" ? "g" : "u"}"
-        style="width:${(Number(counts[key] || 0) / total * 100).toFixed(1)}%"></i>`;
+      const rated = Number(counts.red || 0) + Number(counts.yellow || 0) + Number(counts.green || 0);
+      const total = rated + Number(counts.unrated || 0) || 1;
+      const pct = Math.min(100, (rated / total * 100)).toFixed(1);
+      if(rated === 0){
+        return `<div class="sprint-course">
+          <span class="sc-name" title="${esc(row.name)}">${esc(row.name)}</span>
+          <span class="sprint-bar is-unrated"><i class="u" style="width:100%"></i></span>
+          <span class="sprint-count"><i class="sprint-unrated-dot"></i>待评 ${Number(counts.unrated || 0)} 砖</span>
+        </div>`;
+      }
       return `<div class="sprint-course">
         <span class="sc-name" title="${esc(row.name)}">${esc(row.name)}</span>
-        <span class="sprint-bar">${seg("red")}${seg("yellow")}${seg("green")}${seg("unrated")}</span>
+        <span class="sprint-bar"><i class="mono" style="width:${pct}%"></i></span>
         <span class="sprint-count">红 ${Number(counts.red || 0)} · 黄 ${Number(counts.yellow || 0)} · 绿 ${Number(counts.green || 0)}</span>
       </div>`;
-    }).join("") + `<div class="sprint-legend">
-      <span><i style="background:#dc2626"></i>红</span>
-      <span><i style="background:#f59e0b"></i>黄</span>
-      <span><i style="background:#16a34a"></i>绿</span>
-      <span><i style="background:#cbd5e1"></i>未评</span></div>`;
+    }).join("");
   }
   const start = $("#start-sprint");
   if(start){
@@ -174,6 +190,7 @@ function examReviewText(row){
 }
 function renderExamCard(overview){
   const box = $("#exam-list");
+  const focusBox = $("#today-focus-exam");
   if(!box) return;
   const upcoming = ((overview && overview.exams) || [])
     .filter(row => Number(row.days_left) >= 0);
@@ -184,13 +201,76 @@ function renderExamCard(overview){
       ? `${upcoming.length} 场待考 · 最近「${next.name}」${Number(next.days_left) === 0 ? "今天" : "还有 " + next.days_left + " 天"}`
       : "";
   }
+  const examActionLabel = (link, type)=>{
+    const raw = String((link && link.label) || "").trim();
+    if(type === "pdf") return "速查 PDF";
+    if(type === "recall") return "Recall";
+    if(type === "mock") return raw || "Mock";
+    return raw || type;
+  };
+  const renderExamActionLinks = row => (row.links || []).map(link=>{
+    const type = String(link.type || "");
+    if(!["pdf", "recall", "mock"].includes(type)) return "";
+    return `<button type="button" class="btn-text-action" data-exam-action="${type}"
+      data-exam-course="${esc(row.slug || "")}">${esc(examActionLabel(link, type))}</button>`;
+  }).join("");
+  const bindExamActions = container => {
+    if(!container) return;
+    container.querySelectorAll("button[data-exam-action]").forEach(btn=>{
+      btn.onclick = async ()=>{
+        const slug = btn.dataset.examCourse || "";
+        const action = btn.dataset.examAction || "";
+        if(action === "recall"){
+          if(typeof window.FolioForge.openRecallCourse === "function")
+            window.FolioForge.openRecallCourse(slug);
+          switchTab("recall");
+          return;
+        }
+        if(action === "mock"){
+          if(typeof window.FolioForge.openExamCourse === "function")
+            window.FolioForge.openExamCourse(slug);
+          switchTab("exam");
+          return;
+        }
+        if(action === "pdf"){
+          try{
+            const data = await api(`/api/compendiums?course=${encodeURIComponent(slug)}`);
+            const entries = (data && data.entries) || [];
+            const pick = entries.find(entry => String(entry.id || "").startsWith("sprint-"))
+              || entries.find(entry => /冲刺|精简速查/.test(String(entry.title || "")))
+              || entries.find(entry => /sprint/i.test(String(entry.file_name || "")));
+            if(pick && pick.pdf_url) openPdf(pick.pdf_url, pick.title || "冲刺 PDF");
+            else toast("该课程暂无冲刺 PDF");
+          }catch(err){ toast(err.message); }
+        }
+      };
+    });
+  };
+  if(focusBox){
+    const urgentExam = upcoming.find(row => Number(row.days_left) === 0);
+    if(urgentExam){
+      const timeText = urgentExam.time_text || "时段待通知";
+      const placeForm = [urgentExam.place, urgentExam.form].filter(Boolean).join(" · ");
+      const focusLinks = renderExamActionLinks(urgentExam);
+      focusBox.innerHTML = `<div class="focus-exam-row">
+        <span class="focus-exam-dot" aria-hidden="true"></span>
+        <span class="focus-exam-badge">今天</span>
+        <span class="focus-exam-title">${esc(urgentExam.name)}</span>
+        <span class="focus-exam-meta">${esc(urgentExam.date)} · ${esc(timeText)}${placeForm ? " · " + esc(placeForm) : ""}</span>
+        ${focusLinks ? `<div class="focus-exam-actions">${focusLinks}</div>` : ""}
+      </div>`;
+      bindExamActions(focusBox);
+    }else{
+      focusBox.innerHTML = "";
+    }
+  }
   if(!upcoming.length){
     box.innerHTML = `<div class="empty">还没有设置考试日期；可在空间设置中填写考试日期。</div>`;
     return;
   }
   box.innerHTML = upcoming.map(row=>{
     const days = Number(row.days_left);
-    const tone = days <= 7 ? "red" : days <= 21 ? "amber" : "slate";
+    const isToday = days === 0;
     const timeText = row.time_text || "时段待通知";
     const whenTitle = row.time_source_label
       ? ` title="时间来源：${esc(row.time_source_label)}"` : "";
@@ -198,56 +278,28 @@ function renderExamCard(overview){
     const metaText = placeForm || "地点/形式待通知";
     const reviewText = examReviewText(row);
     const sourceHint = row.time_status === "tentative"
-      ? `<span class="e-meta">待核对</span>` : "";
-    const links = (row.links || []).map(link=>{
-      const type = String(link.type || "");
-      if(!["pdf", "recall", "mock"].includes(type)) return "";
-      return `<button type="button" class="btn ghost small" data-exam-action="${type}"
-        data-exam-course="${esc(row.slug || "")}">${esc(link.label || type)}</button>`;
-    }).join("");
+      ? `<span class="e-tentative">待核对</span>` : "";
+    const links = renderExamActionLinks(row);
+    const daysBadge = isToday
+      ? `<span class="exam-today-tag"><span class="exam-today-dot" aria-hidden="true"></span> 今天</span>`
+      : `<span class="exam-days-tag">还有 ${days} 天</span>`;
     return `<div class="exam-item" data-exam-slug="${esc(row.slug || "")}">
-      <div class="exam-row1">
-        <span class="e-main" title="${esc(row.name)}">${esc(row.name)}</span>
-        <span class="e-when"${whenTitle}>${esc(row.date)} · ${esc(timeText)}</span>
-        ${sourceHint}
-        <span class="e-meta">${esc(metaText)}</span>
-        <span class="e-badge">${badge(tone, days === 0 ? "今天" : `还有 ${days} 天`)}</span>
+      <div class="exam-main">
+        <span class="e-main" title="${esc(row.name)}">${isToday ? `<span class="exam-today-dot" aria-hidden="true"></span>` : ""}${esc(row.name)}</span>
+        <div class="exam-subline">
+          <span class="e-when"${whenTitle}>${esc(row.date)} · ${esc(timeText)}</span>
+          ${sourceHint}
+          <span class="e-meta">${esc(metaText)}</span>
+        </div>
+        ${reviewText ? `<div class="exam-review">${esc(reviewText)}</div>` : ""}
       </div>
-      <div class="exam-row2">
-        <span class="exam-review">${esc(reviewText)}</span>
-        ${links ? `<span class="exam-links">${links}</span>` : ""}
+      <div class="exam-aside">
+        <span class="e-badge">${daysBadge}</span>
+        ${links ? `<div class="exam-links">${links}</div>` : ""}
       </div>
     </div>`;
   }).join("");
-  box.querySelectorAll("button[data-exam-action]").forEach(btn=>{
-    btn.onclick = async ()=>{
-      const slug = btn.dataset.examCourse || "";
-      const action = btn.dataset.examAction || "";
-      if(action === "recall"){
-        if(typeof window.FolioForge.openRecallCourse === "function")
-          window.FolioForge.openRecallCourse(slug);
-        switchTab("recall");
-        return;
-      }
-      if(action === "mock"){
-        if(typeof window.FolioForge.openExamCourse === "function")
-          window.FolioForge.openExamCourse(slug);
-        switchTab("exam");
-        return;
-      }
-      if(action === "pdf"){
-        try{
-          const data = await api(`/api/compendiums?course=${encodeURIComponent(slug)}`);
-          const entries = (data && data.entries) || [];
-          const pick = entries.find(entry => String(entry.id || "").startsWith("sprint-"))
-            || entries.find(entry => /冲刺|精简速查/.test(String(entry.title || "")))
-            || entries.find(entry => /sprint/i.test(String(entry.file_name || "")));
-          if(pick && pick.pdf_url) openPdf(pick.pdf_url, pick.title || "冲刺 PDF");
-          else toast("该课程暂无冲刺 PDF");
-        }catch(err){ toast(err.message); }
-      }
-    };
-  });
+  bindExamActions(box);
 }
 function renderHealthBrief(){
   const box = $("#health-brief-body");
@@ -310,49 +362,14 @@ async function loadToday(){
     renderOnboarding(overview);
     renderOverviewKpis();
     renderTodayDdls(affairs);
-    const studyOn = pluginEnabled("study_pack");
-    const studyCard = $("#study-summary-card");
-    if(studyCard) studyCard.style.display = studyOn ? "" : "none";
-    if(studyOn){
-      renderSprintCard(overview);
-      renderExamCard(overview);
-      loadFirstPassGuide(overview);
-    }else{
-      const examBox = $("#exam-list"); if(examBox) examBox.innerHTML = "";
-      const sprintBox = $("#sprint-bars"); if(sprintBox) sprintBox.innerHTML = "";
-      const examSub = $("#exam-summary-sub"); if(examSub) examSub.textContent = "";
-      const sprintSub = $("#sprint-sub"); if(sprintSub) sprintSub.textContent = "";
-      const firstPass = $("#first-pass-guide"); if(firstPass) firstPass.innerHTML = "";
-      const startSprint = $("#start-sprint"); if(startSprint) startSprint.disabled = true;
-    }
+    syncStudySummaryCard(overview);
     renderHealthBrief();
     loadWeaknessSummary();
-    const spacesBox = $("#today-spaces");
-    const spaces = overview.spaces || [];
-    spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
-      <div class="item"><div class="title">${esc(space.name)} ${badge((SPACE_CAT_BADGE[space.category]||["slate","通用"])[0], space.category_label||"通用")}</div>
-        <div class="meta">资料 ${space.items} 份 · 笔记 ${space.notes} 篇
-          ${space.domain?" · "+esc(space.domain):""}</div>
-      </div>`).join("") : state.ONBOARDING_ACTIVE
-      ? `<div class="empty">还没有空间；先按上方三步引导创建一个。</div>`
-      : `<div class="empty">还没有空间。
-        <div class="empty-actions"><button class="btn primary small" data-empty="space">新建空间</button>
-        <button class="btn small" data-empty="demo">加载演示数据</button></div></div>`;
-    const eventBox = $("#today-events");
-    const events = (affairs.events||[]).slice(0,4);
-    eventBox.innerHTML = events.length ? events.map(event=>`
-      <div class="item"><div class="title">${esc(event.title)}</div>
-        <div class="meta">${esc(event.target||"")} · ${esc(event.detected_at||"")}
-          ${event.due?" · 截止 "+esc(event.due):""} · ${badge("slate",event.status)}</div>
-        ${event.url?`<div class="meta"><a href="${esc(event.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
-      </div>`).join("")
-      : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
-    renderWidgets(overview);
+    renderTodayExtras(overview, affairs);
     state.loaders.loadTriage();
     if(state.HEALTH) renderHealthBrief(); else loadHealth();
     if(state.TIMETABLE){ state.loaders.renderTodayTimetable(); state.loaders.renderTimetableBody(); }
     else state.loaders.loadTimetable();
-    bindEmptyActions($("#tab-today"));
   }catch(err){
     if(isAuthError(err)){
       if(!state.LAST_AFFAIRS && readHomeSnapshot()){
@@ -368,6 +385,53 @@ async function loadToday(){
     $("#today-ddls").innerHTML = `<div class="empty">${esc(err.message)}</div>`;
   }
 }
+function syncStudySummaryCard(overview){
+  const studyOn = pluginEnabled("study_pack");
+  const studyCard = $("#study-summary-card");
+  if(studyCard) studyCard.style.display = studyOn ? "" : "none";
+  if(studyOn){
+    renderSprintCard(overview);
+    renderExamCard(overview);
+    loadFirstPassGuide(overview);
+  }else{
+    const examBox = $("#exam-list"); if(examBox) examBox.innerHTML = "";
+    const sprintBox = $("#sprint-bars"); if(sprintBox) sprintBox.innerHTML = "";
+    const examSub = $("#exam-summary-sub"); if(examSub) examSub.textContent = "";
+    const sprintSub = $("#sprint-sub"); if(sprintSub) sprintSub.textContent = "";
+    const firstPass = $("#first-pass-guide"); if(firstPass) firstPass.innerHTML = "";
+    const startSprint = $("#start-sprint"); if(startSprint) startSprint.disabled = true;
+  }
+}
+function renderTodayExtras(overview, affairs){
+  const ov = overview || state.LAST_OVERVIEW || {};
+  const af = affairs || state.LAST_AFFAIRS || {};
+  const spacesBox = $("#today-spaces");
+  if(spacesBox){
+    const spaces = ov.spaces || [];
+    spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
+      <div class="item"><div class="title">${esc(space.name)} ${badge((SPACE_CAT_BADGE[space.category]||["slate","通用"])[0], space.category_label||"通用")}</div>
+        <div class="meta">资料 ${space.items} 份 · 笔记 ${space.notes} 篇
+          ${space.domain?" · "+esc(space.domain):""}</div>
+      </div>`).join("") : state.ONBOARDING_ACTIVE
+      ? `<div class="empty">还没有空间；先按上方三步引导创建一个。</div>`
+      : `<div class="empty">还没有空间。
+        <div class="empty-actions"><button class="btn primary small" data-empty="space">新建空间</button>
+        <button class="btn small" data-empty="demo">加载演示数据</button></div></div>`;
+  }
+  const eventBox = $("#today-events");
+  if(eventBox){
+    const events = (af.events||[]).slice(0,4);
+    eventBox.innerHTML = events.length ? events.map(event=>`
+      <div class="item"><div class="title">${esc(event.title)}</div>
+        <div class="meta">${esc(event.target||"")} · ${esc(event.detected_at||"")}
+          ${event.due?" · 截止 "+esc(event.due):""} · ${badge("slate",event.status)}</div>
+        ${event.url?`<div class="meta"><a href="${esc(event.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
+      </div>`).join("")
+      : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
+  }
+  renderWidgets(ov);
+  bindEmptyActions($("#tab-today"));
+}
 
 
 state.loaders.loadToday = loadToday;
@@ -376,6 +440,8 @@ state.loaders.renderTodayDdls = renderTodayDdls;
 state.loaders.renderSprintCard = renderSprintCard;
 state.loaders.renderExamCard = renderExamCard;
 state.loaders.renderHealthBrief = renderHealthBrief;
+state.loaders.syncStudySummaryCard = syncStudySummaryCard;
+state.loaders.renderTodayExtras = renderTodayExtras;
 
 export {
   renderOverviewKpis, renderTodayDdls, loadFirstPassGuide,

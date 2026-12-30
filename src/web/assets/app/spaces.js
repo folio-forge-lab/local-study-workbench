@@ -147,7 +147,7 @@ function renderSpace(space){
         ${artifacts?badge(artifacts.cheatsheet_pdf.exists?"green":"slate", artifacts.cheatsheet_pdf.exists?"速查表就绪":"速查表待生成"):""}
       </div>
       <div class="actions">
-        <button class="btn primary" data-open-studio="1">Note Studio</button>
+        <button class="btn small" data-open-studio="1">Note Studio</button>
         <button class="btn small" data-upload-space="${esc(space.slug)}">上传资料</button>
         <button class="btn small" data-bind-space="${esc(space.slug)}">绑定文件夹</button>
         ${artifacts?`<button class="btn small" data-build-sheet="${esc(space.slug)}">生成速查表</button>

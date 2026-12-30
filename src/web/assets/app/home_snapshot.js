@@ -428,7 +428,8 @@ function applyTodayBundle(bundle){
     timetable: state.TIMETABLE,
     today: {ok: true, overview: state.LAST_OVERVIEW, affairs: state.LAST_AFFAIRS, timetable: state.TIMETABLE}
   });
-  try{ if(state.LAST_OVERVIEW){ renderOnboarding(state.LAST_OVERVIEW); state.loaders.renderSprintCard(state.LAST_OVERVIEW); state.loaders.renderExamCard(state.LAST_OVERVIEW); } }catch(err){}
+  try{ if(state.LAST_OVERVIEW){ renderOnboarding(state.LAST_OVERVIEW); state.loaders.renderSprintCard(state.LAST_OVERVIEW); state.loaders.renderExamCard(state.LAST_OVERVIEW); if(typeof state.loaders.syncStudySummaryCard === "function") state.loaders.syncStudySummaryCard(state.LAST_OVERVIEW); } }catch(err){}
+  try{ if(typeof state.loaders.renderTodayExtras === "function") state.loaders.renderTodayExtras(state.LAST_OVERVIEW, state.LAST_AFFAIRS); }catch(err){}
   try{ if(state.LAST_AFFAIRS) state.loaders.renderTodayDdls(state.LAST_AFFAIRS); }catch(err){}
   try{ if(state.TIMETABLE){ state.loaders.renderTodayTimetable(); state.loaders.renderTimetableBody(); } }catch(err){}
   try{ state.loaders.renderOverviewKpis(); }catch(err){}

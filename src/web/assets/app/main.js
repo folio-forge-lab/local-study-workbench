@@ -10,7 +10,7 @@ import {
   readAffairsView, applyInfoFeedSummary, hydrateHomeFromCache, writeHomeSnapshot,
   loadDaemonHeartbeats, loadWeaknessSummary, refreshTodayCore, refreshHomeFastData, loadHealth,
   loadUiPrefs, getUiPref, saveUiPref, applyAffairsChrome, setAffairsView, maybeShowSetupWizard,
-  loadScript, pluginAssetVer,
+  loadScript, pluginAssetVer, hydrateBaseTabIcons, syncShellToolSlots, applyTheme, toggleTheme,
 } from "./core.js";
 import {
   renderMath, mdToHtml, mdInline, renderRichMd,
@@ -53,7 +53,7 @@ window.FolioForge = {
     switchTab("affairs");
     if(state.LAST_AFFAIRS) renderAffairsList(state.LAST_AFFAIRS);
   },
-  openPairingModal, copyPlainText,
+  openPairingModal, copyPlainText, applyTheme, toggleTheme,
   askAssistant,
   withSemester: semesterized, readOnly: READ_ONLY,
   affairsView: ()=>state.AFFAIRS_VIEW,
@@ -88,12 +88,12 @@ function closeMobilePanels(){
 }
 function mobileMenuItems(){
   const base = [
-    {id:"today", label:"今日概览", icon:"⌂"},
-    {id:"spaces", label:"空间与资料", icon:"▤"},
-    {id:"affairs", label:"事务与监控", icon:"☑"},
+    {id:"today", label:"今日概览", icon:"today"},
+    {id:"spaces", label:"空间与资料", icon:"spaces"},
+    {id:"affairs", label:"事务与监控", icon:"affairs"},
   ];
   const plugins = (state.PLUGIN_META.nav_tabs || []).map(tab=>({
-    id:tab.id, label:tab.label || tab.id, icon:tab.icon || "•",
+    id:tab.id, label:tab.label || tab.id, icon:tab.id,
     badge: Math.max(0, Math.floor(Number(tab.badge || 0))),
   }));
   const seen = new Set();
@@ -109,27 +109,30 @@ function openMobileMenu(){
   closeAffairsAside();
   const active = (document.querySelector("#tabs .tab.active") || {}).dataset || {};
   const activeId = active.tab || "today";
+  const ico = state.loaders.svgIcon || ((name)=>esc(name));
   const nav = mobileMenuItems().map(item=>`
     <button type="button" class="mobile-sheet-item ${item.id===activeId?"active":""}"
-      data-mobile-tab="${esc(item.id)}"><i>${esc(item.icon)}</i><span>${esc(item.label)}${Number(item.badge||0)>0?`<span class="tab-unread">${Number(item.badge)>99?"99+":Number(item.badge)}</span>`:""}</span></button>`).join("");
+      data-mobile-tab="${esc(item.id)}"><i>${ico(item.icon)}</i><span>${esc(item.label)}${Number(item.badge||0)>0?`<span class="tab-unread">${Number(item.badge)>99?"99+":Number(item.badge)}</span>`:""}</span></button>`).join("");
+  const isDark = ((document.documentElement && document.documentElement.dataset.theme) || "light") === "dark";
   body.innerHTML = `
     <div class="mobile-sheet-section">页面</div>
     <div class="mobile-sheet-grid">${nav}</div>
     <div class="mobile-sheet-section">工具</div>
     <div class="mobile-sheet-grid">
-      <button type="button" class="mobile-sheet-item" data-mobile-action="search"><i>⌕</i><span>搜索</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="plugins"><i>◎</i><span>插件中心</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="affairs-panel"><i>▤</i><span>监控 / 课表</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="calendar-subscribe"><i>▦</i><span>日历订阅</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="settings"><i>⚙</i><span>设置</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="desktop"><i>▣</i><span>电脑布局</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="search"><i>${ico("search")}</i><span>搜索</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="plugins"><i>${ico("plugins")}</i><span>插件中心</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="affairs-panel"><i>${ico("spaces")}</i><span>监控 / 课表</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="calendar-subscribe"><i>${ico("calendar")}</i><span>日历订阅</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="settings"><i>${ico("settings")}</i><span>设置</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="theme"><i>${ico(isDark ? "sun" : "moon")}</i><span>${isDark ? "浅色模式" : "深色模式"}</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="desktop"><i>${ico("desktop")}</i><span>电脑布局</span></button>
     </div>
     <div class="mobile-sheet-section">快捷操作</div>
     <div class="mobile-sheet-grid">
-      <button type="button" class="mobile-sheet-item" data-mobile-action="smart-parse"><i>✎</i><span>智能解析待办</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="watch-run"><i>◎</i><span>预览监控</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="notify-preview"><i>✉</i><span>预览通知</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="brief-build"><i>☀</i><span>生成简报</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="smart-parse"><i>${ico("smart_parse")}</i><span>智能解析待办</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="watch-run"><i>${ico("watch")}</i><span>预览监控</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="notify-preview"><i>${ico("notify")}</i><span>预览通知</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="brief-build"><i>${ico("brief")}</i><span>生成简报</span></button>
     </div>`;
   body.querySelectorAll("[data-mobile-tab]").forEach(btn=>{
     btn.onclick = ()=>{
@@ -156,7 +159,7 @@ function openMobileMenu(){
       }
       const targets = {
         "search":"#global-search", "plugins":"#plugin-center",
-        "settings":"#settings-toggle", "calendar-subscribe":"#calendar-subscribe",
+        "settings":"#settings-toggle", "theme":"#theme-toggle", "calendar-subscribe":"#calendar-subscribe",
         "smart-parse":"#smart-parse-menu", "watch-run":"#watch-run",
         "notify-preview":"#notify-preview", "brief-build":"#brief-build",
       };
@@ -783,6 +786,11 @@ state.loaders.showSwUpdateBanner = showSwUpdateBanner;
 /* 同步首帧水合：脚本解析到此立即用本地快照渲染，不等待网络请求、插件注册或 BridgeRouter 探测。 */
 hydrateHomeFromCache();
 document.addEventListener("DOMContentLoaded", async ()=>{
+  hydrateBaseTabIcons();
+  syncShellToolSlots();
+  applyTheme((document.documentElement && document.documentElement.dataset.theme) || "light");
+  const themeBtn = $("#theme-toggle");
+  if(themeBtn) themeBtn.onclick = ()=>toggleTheme();
   bindModalDom();
   bindSemestersNavDom();
   bindHealthMonitorDom();
