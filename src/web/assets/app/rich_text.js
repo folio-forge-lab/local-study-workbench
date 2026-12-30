@@ -4,11 +4,15 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 function isLikelyMathExpr(inner, after){
-  const body = String(inner == null ? "" : inner);
-  if(!body || body.includes("\n")) return false;
-  if(/^\s|\s$/.test(body)) return false;
+  const raw = String(inner == null ? "" : inner);
+  const body = raw.trim();
+  if(!body || raw.includes("\n")) return false;
   if(after && /^\d/.test(after)) return false;
   if(/[\u4e00-\u9fff]/.test(body) && !body.includes("\\")) return false;
+  if(raw !== body){
+    if(!/\\[A-Za-z]+/.test(body) && !/[\^_=+\-*/<>]/.test(body)) return false;
+    return true;
+  }
   if(/^\d/.test(body) && !/[\\^_{}=+\-*/()<>]/.test(body)) return false;
   return true;
 }
@@ -112,7 +116,7 @@ function sanitizeMathText(text){
             if(ch === "{") depth++;
             else if(ch === "}") depth--;
           }
-          out += depth === 0 ? line.slice(i, closeIdx + 1) : `\\$${inner}\\$`;
+          out += depth === 0 ? "$" + inner.trim() + "$" : `\\$${inner}\\$`;
           i = closeIdx + 1;
           continue;
         }
@@ -175,9 +179,9 @@ function promoteDisplayStyle(md){
           if(isLikelyMathExpr(inner, after)){
             if(!/\\displaystyle/.test(inner) &&
                /\\(frac|dfrac|lim|sum|int|prod|oint)\b/.test(inner)){
-              out += "$\\displaystyle " + inner + "$";
+              out += "$\\displaystyle " + inner.trim() + "$";
             }else{
-              out += line.slice(i, closeIdx + 1);
+              out += "$" + inner.trim() + "$";
             }
             i = closeIdx + 1;
             continue;
@@ -269,7 +273,7 @@ function mdInline(text){
       const inner = work.slice(i + 1, closeIdx);
       const after = work.slice(closeIdx + 1);
       if(isLikelyMathExpr(inner, after)){
-        dollarOut += stash(esc("$" + inner + "$"));
+        dollarOut += stash(esc("$" + inner.trim() + "$"));
         i = closeIdx + 1;
         continue;
       }

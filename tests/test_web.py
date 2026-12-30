@@ -955,6 +955,66 @@ process.stdout.write(JSON.stringify({
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;alert(9)&lt;/script&gt;", html)
 
+    def test_rich_text_padded_inline_math_trims_and_keeps_currency(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        rich_path = ROOT / "src" / "web" / "assets" / "app" / "rich_text.js"
+        harness = r"""
+import { pathToFileURL } from 'url';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const formulas = {
+  vec: '$ \\vec a $',
+  bold: '$ \\mathbf a $',
+  pair: '$ \\vec a,\\vec b $',
+  sum: '$ \\vec a+\\vec b $',
+};
+const mdInline = {};
+for (const [key, src] of Object.entries(formulas)) {
+  mdInline[key] = mod.mdInline(src);
+}
+const hostEl = { innerHTML: '' };
+mod.renderRichMd(hostEl, '向量 $ \\vec a $ 与 $ \\mathbf a $；价格 $10 至 $20，$ 5 至 $ 10', {});
+process.stdout.write(JSON.stringify({
+  mdInline,
+  sanitize: mod.sanitizeMathText('$ \\vec a $ 与 $ \\frac{a}{b} $'),
+  promote: mod.promoteDisplayStyle('$ \\frac{a}{b} $ 和 $ \\vec a $'),
+  html: mod.mdToHtml('行 $ \\vec a $ 与 $ \\mathbf a $ 结束'),
+  currency1: mod.mdInline('$10 至 $20'),
+  currency2: mod.mdInline('$ 5 至 $ 10'),
+  currency3: mod.mdInline('$ 50 和 $ 60'),
+  rich: hostEl.innerHTML,
+}));
+"""
+        cp = subprocess.run(
+            [node, "--input-type=module", "-e", harness, str(rich_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        self.assertEqual(data["mdInline"]["vec"], "$\\vec a$")
+        self.assertEqual(data["mdInline"]["bold"], "$\\mathbf a$")
+        self.assertEqual(data["mdInline"]["pair"], "$\\vec a,\\vec b$")
+        self.assertEqual(data["mdInline"]["sum"], "$\\vec a+\\vec b$")
+        for rendered in data["mdInline"].values():
+            self.assertNotIn("nt-currency", rendered)
+        self.assertEqual(data["sanitize"], "$\\vec a$ 与 $\\frac{a}{b}$")
+        self.assertEqual(data["promote"],
+                         "$\\displaystyle \\frac{a}{b}$ 和 $\\vec a$")
+        self.assertIn("$\\vec a$", data["html"])
+        self.assertIn("$\\mathbf a$", data["html"])
+        self.assertNotIn("nt-currency", data["html"])
+        currency = '<span class="nt-currency">$</span>'
+        self.assertEqual(data["currency1"],
+                         f"{currency}10 至 {currency}20")
+        self.assertEqual(data["currency2"],
+                         f"{currency} 5 至 {currency} 10")
+        self.assertEqual(data["currency3"],
+                         f"{currency} 50 和 {currency} 60")
+        self.assertIn("$\\vec a$", data["rich"])
+        self.assertIn("$\\mathbf a$", data["rich"])
+        self.assertIn(f"{currency}10 至 {currency}20", data["rich"])
+        self.assertIn(f"{currency} 5 至 {currency} 10", data["rich"])
+
     def test_assets_version_includes_plugin_shared_subdir(self) -> None:
         from src.web.assets_version import compute_asset_version
         shared_dir = self.wb / "plugins_probe" / "study_pack" / "web" / "shared"
