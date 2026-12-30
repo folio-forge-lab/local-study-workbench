@@ -548,7 +548,7 @@
     style.textContent = `
       .sp-lib-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
       .sp-lib-toolbar input[type="search"]{flex:1 1 180px;min-width:140px;min-height:32px;border:1px solid var(--line);border-radius:8px;padding:4px 8px}
-      .sp-lib-details{border:1px solid var(--line);border-radius:12px;margin-top:10px;background:#fff}
+      .sp-lib-details{border:1px solid var(--line);border-radius:12px;margin-top:10px;background:var(--card)}
       .sp-lib-details>summary{cursor:pointer;padding:10px 12px;font-weight:600}
       .sp-lib-inner{padding:0 12px 12px}
       .panel.sp-written-focus #sp-recall-card{display:none !important}
@@ -558,9 +558,9 @@
       .sp-source-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
       .sp-weak-entry{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
       .sprint-card .sprint-body.mem-body{display:none;max-height:none}
-      .sprint-card.sp-card-focus{outline:2px solid var(--blue,#2563eb);outline-offset:2px;background:#f8fbff}
-      .sp-kbd-popover{margin:6px 0 10px;padding:8px 12px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;font-size:12px;line-height:1.65;color:#1e3a8a;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
-      .sp-kbd-popover kbd{display:inline-block;padding:1px 5px;border:1px solid #93c5fd;border-radius:4px;background:#fff;font-family:var(--mono,monospace);font-size:11px;color:#1d4ed8}
+      .sprint-card.sp-card-focus{outline:2px solid var(--blue);outline-offset:2px;background:var(--blue-soft)}
+      .sp-kbd-popover{margin:6px 0 10px;padding:8px 12px;border:1px solid var(--blue-line);border-radius:10px;background:var(--blue-soft);font-size:12px;line-height:1.65;color:var(--text);display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+      .sp-kbd-popover kbd{display:inline-block;padding:1px 5px;border:1px solid var(--blue-line);border-radius:4px;background:var(--card);font-family:var(--mono,monospace);font-size:11px;color:var(--blue)}
       .sprint-card .sprint-body.mem-body.open{display:block}
       .sprint-card .sprint-body.mem-body:not(.open)::after{content:none}
       @media (max-width:640px){

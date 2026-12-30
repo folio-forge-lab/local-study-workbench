@@ -8,12 +8,10 @@ function isLikelyMathExpr(inner, after){
   const body = raw.trim();
   if(!body || raw.includes("\n")) return false;
   if(after && /^\d/.test(after)) return false;
-  if(/[\u4e00-\u9fff]/.test(body) && !body.includes("\\")) return false;
-  if(raw !== body){
-    if(!/\\[A-Za-z]+/.test(body) && !/[\^_=+\-*/<>]/.test(body)) return false;
-    return true;
-  }
-  if(/^\d/.test(body) && !/[\\^_{}=+\-*/()<>]/.test(body)) return false;
+  if(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/.test(body) && !body.includes("\\")) return false;
+  if(/^\d/.test(body) && /[+\-*/=<>]$/.test(body) && !/\^[+-]$/.test(body)) return false;
+  if(/^\d+(?:[.,]\d+)?$/.test(body) && after && /^\s*\d/.test(after)) return false;
+  if(/^\d/.test(body) && /(?:^|\s)(?:and|or|to|usd|cny|rmb|dollars?|yuan)(?=\s|$)/i.test(body)) return false;
   return true;
 }
 
@@ -326,8 +324,77 @@ function mdToHtml(src){
   const lines = String(src || "").replace(/\r\n?/g,"\n").split("\n");
   const out = []; let i = 0;
   const isSep = s => /^\s*\|?\s*:?-{2,}/.test(s) && s.includes("|");
-  const cells = s => s.split("|").map(x=>x.trim())
-    .filter((x,idx,arr)=>!(idx===0&&x==="")&&!(idx===arr.length-1&&x===""));
+  const cells = s => {
+    const out = []; let cur = "";
+    let code = false, dd = false, d = false, paren = false, bracket = false;
+    for(let k = 0; k < s.length; k++){
+      const ch = s[k];
+      if(ch === "\\" && k + 1 < s.length){
+        const nx = s[k + 1];
+        if(nx === "(") paren = true;
+        else if(nx === ")") paren = false;
+        else if(nx === "[") bracket = true;
+        else if(nx === "]") bracket = false;
+        cur += ch + nx; k += 1; continue;
+      }
+      if(ch === "`"){ code = !code; cur += ch; continue; }
+      if(!code && ch === "$"){
+        if(s[k + 1] === "$" && !d){ dd = !dd; cur += "$$"; k += 1; continue; }
+        if(!dd) d = !d;
+        cur += ch; continue;
+      }
+      if(!code && ch === "|" && !d && !dd && !paren && !bracket){
+        out.push(cur); cur = ""; continue;
+      }
+      cur += ch;
+    }
+    out.push(cur);
+    return out.map(x=>x.trim())
+      .filter((x,idx,arr)=>!(idx===0&&x==="")&&!(idx===arr.length-1&&x===""));
+  };
+  const quoteHtml = arr => {
+    const parts = []; const text = [];
+    const flushText = ()=>{
+      if(text.length){ parts.push(text.map(mdInline).join("<br>")); text.length = 0; }
+    };
+    let j = 0;
+    while(j < arr.length){
+      const row = arr[j];
+      if(/^\s*\$\$/.test(row)){
+        flushText();
+        const first = row.replace(/^\s*\$\$/, "");
+        if(first.includes("$$")){
+          parts.push(`<div class="math-block">$$\n${esc(first.split("$$")[0])}\n$$</div>`);
+          j += 1; continue;
+        }
+        const dbuf = [first]; j += 1;
+        while(j < arr.length){
+          if(arr[j].includes("$$")){ dbuf.push(arr[j].split("$$")[0]); j += 1; break; }
+          dbuf.push(arr[j]); j += 1;
+        }
+        parts.push(`<div class="math-block">$$\n${esc(dbuf.join("\n"))}\n$$</div>`);
+        continue;
+      }
+      if(/^\s*\\\[/.test(row)){
+        flushText();
+        const first = row.replace(/^\s*\\\[/, "");
+        if(first.includes("\\]")){
+          parts.push(`<div class="math-block">$$\n${esc(first.split("\\]")[0])}\n$$</div>`);
+          j += 1; continue;
+        }
+        const dbuf = [first]; j += 1;
+        while(j < arr.length){
+          if(arr[j].includes("\\]")){ dbuf.push(arr[j].split("\\]")[0]); j += 1; break; }
+          dbuf.push(arr[j]); j += 1;
+        }
+        parts.push(`<div class="math-block">$$\n${esc(dbuf.join("\n"))}\n$$</div>`);
+        continue;
+      }
+      text.push(row); j += 1;
+    }
+    flushText();
+    return parts.join("");
+  };
   const rawTag = line => /^\s*<\/?(details|summary)\b/.test(line);
   const unescapeTags = html => html
     .replace(/&lt;(\/?)(details|summary)&gt;/g, "<$1$2>");
@@ -384,7 +451,7 @@ function mdToHtml(src){
       const buf=[];
       while(i<lines.length && /^\s*>\s?/.test(lines[i])){
         buf.push(lines[i].replace(/^\s*>\s?/,"")); i++; }
-      out.push(`<blockquote>${buf.map(mdInline).join("<br>")}</blockquote>`); continue;
+      out.push(`<blockquote>${quoteHtml(buf)}</blockquote>`); continue;
     }
     if(line.includes("|") && i+1<lines.length && isSep(lines[i+1])){
       const head = cells(line); i += 2; const rows=[];

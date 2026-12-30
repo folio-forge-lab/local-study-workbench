@@ -251,3 +251,4 @@ main{padding:22px 28px 64px;max-width:1180px;margin:0 auto}
 .heat-cell.red{background:var(--red)}.heat-cell.amber{background:#d97706}
 .heat-cell.green{background:var(--green)}.heat-cell.unrated{background:var(--soft-2);color:var(--muted)}
 .heat-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.katex-error{color:var(--red)!important}

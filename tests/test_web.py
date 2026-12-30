@@ -1015,6 +1015,101 @@ process.stdout.write(JSON.stringify({
         self.assertIn(f"{currency}10 至 {currency}20", data["rich"])
         self.assertIn(f"{currency} 5 至 {currency} 10", data["rich"])
 
+    def test_rich_text_numeric_math_blockquote_table_and_currency_guards(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用")
+        rich_path = ROOT / "src" / "web" / "assets" / "app" / "rich_text.js"
+        harness = r"""
+import { pathToFileURL } from 'url';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const formulas = {
+  zero: '$0$',
+  one: '$1$',
+  decimal: '$3.14$',
+  padZero: '$ 0 $',
+  padDecimal: '$ 3.14 $',
+  digitVar: '$2x$',
+  tuple: '$2,1,3$',
+  range: '$1..x$',
+  padVar: '$ x $',
+  padTuple: '$ (x,x) $',
+  padComma: '$ x,x $',
+  prime: "$ x' $",
+  arrow: '$4x_1x_2\\to x_{12}=x_{21}=2$',
+  zeroPlus: '$0^+$',
+};
+const inline = {};
+for (const [key, src] of Object.entries(formulas)) inline[key] = mod.mdInline(src);
+const currencies = {
+  zhRange: '$10 至 $20',
+  dashRange: '$10-$20',
+  spacedZh: '$ 50 和 $ 60',
+  spacedRange: '$ 5 至 $ 10',
+  dashSpaced: '$10 - $20',
+  spaceAmounts: '$ 50 $ 60',
+  enAnd: '$10 and $20',
+  enTo: '$10 to $20',
+};
+const cur = {};
+for (const [key, src] of Object.entries(currencies)) cur[key] = mod.mdInline(src);
+process.stdout.write(JSON.stringify({
+  inline,
+  cur,
+  sanitize: mod.sanitizeMathText('$0$、$1$、$3.14$ 与 $ 0 $'),
+  promote: mod.promoteDisplayStyle('$0$ 和 $\\frac{a}{b}$'),
+  blockquote: mod.mdToHtml('> $$\n> \\frac{a}{b}\n> $$'),
+  table: mod.mdToHtml('| A | B |\n| --- | --- |\n| $|x|$ | $\\frac{a}{b}$ |'),
+}));
+"""
+        cp = subprocess.run(
+            [node, "--input-type=module", "-e", harness, str(rich_path)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        self.assertEqual(data["inline"]["zero"], "$0$")
+        self.assertEqual(data["inline"]["one"], "$1$")
+        self.assertEqual(data["inline"]["decimal"], "$3.14$")
+        self.assertEqual(data["inline"]["padZero"], "$0$")
+        self.assertEqual(data["inline"]["padDecimal"], "$3.14$")
+        self.assertEqual(data["inline"]["digitVar"], "$2x$")
+        self.assertEqual(data["inline"]["tuple"], "$2,1,3$")
+        self.assertEqual(data["inline"]["range"], "$1..x$")
+        self.assertEqual(data["inline"]["padVar"], "$x$")
+        self.assertEqual(data["inline"]["padTuple"], "$(x,x)$")
+        self.assertEqual(data["inline"]["padComma"], "$x,x$")
+        self.assertEqual(data["inline"]["prime"], "$x&#39;$")
+        self.assertEqual(data["inline"]["arrow"],
+                         "$4x_1x_2\\to x_{12}=x_{21}=2$")
+        self.assertEqual(data["inline"]["zeroPlus"], "$0^+$")
+        for rendered in data["inline"].values():
+            self.assertNotIn("nt-currency", rendered)
+        self.assertEqual(data["sanitize"], "$0$、$1$、$3.14$ 与 $0$")
+        self.assertEqual(data["promote"],
+                         "$0$ 和 $\\displaystyle \\frac{a}{b}$")
+        self.assertIn("<blockquote>", data["blockquote"])
+        self.assertIn('<div class="math-block">$$', data["blockquote"])
+        self.assertIn("\\frac{a}{b}", data["blockquote"])
+        self.assertNotIn("&gt;", data["blockquote"])
+        self.assertIn("<td>$|x|$</td><td>$\\frac{a}{b}$</td>", data["table"])
+        currency = '<span class="nt-currency">$</span>'
+        self.assertEqual(data["cur"]["zhRange"],
+                         f"{currency}10 至 {currency}20")
+        self.assertEqual(data["cur"]["dashRange"],
+                         f"{currency}10-{currency}20")
+        self.assertEqual(data["cur"]["spacedZh"],
+                         f"{currency} 50 和 {currency} 60")
+        self.assertEqual(data["cur"]["spacedRange"],
+                         f"{currency} 5 至 {currency} 10")
+        self.assertEqual(data["cur"]["dashSpaced"],
+                         f"{currency}10 - {currency}20")
+        self.assertEqual(data["cur"]["spaceAmounts"],
+                         f"{currency} 50 {currency} 60")
+        self.assertEqual(data["cur"]["enAnd"],
+                         f"{currency}10 and {currency}20")
+        self.assertEqual(data["cur"]["enTo"],
+                         f"{currency}10 to {currency}20")
+
     def test_assets_version_includes_plugin_shared_subdir(self) -> None:
         from src.web.assets_version import compute_asset_version
         shared_dir = self.wb / "plugins_probe" / "study_pack" / "web" / "shared"
