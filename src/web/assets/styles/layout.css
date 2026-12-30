@@ -570,7 +570,15 @@
 .pill-counts i{font-style:normal;font-size:11px;line-height:1.7;padding:0 6px;
   border-radius:var(--radius-pill);background:var(--red-bg);color:var(--red);font-variant-numeric:tabular-nums}
 .pill-counts i.p-amber{background:var(--amber-bg);color:var(--amber)}
-.pill.active .pill-counts i{background:rgba(255,255,255,.22);color:#fff}
+.pill-counts i.p-green{background:var(--green-bg);color:var(--green)}
+.pill.active .pill-counts i{background:rgba(255,255,255,.16);color:#ffffff}
+.pill.active .pill-counts i.p-red{background:rgba(251,113,133,.24);color:#fecdd3}
+.pill.active .pill-counts i.p-amber{background:rgba(251,191,36,.22);color:#fde68a}
+.pill.active .pill-counts i.p-green{background:rgba(52,211,153,.22);color:#a7f3d0}
+html[data-theme="dark"] .pill.active .pill-counts i{background:rgba(15,23,42,.08);color:#0e0e10}
+html[data-theme="dark"] .pill.active .pill-counts i.p-red{background:#ffe4e6;color:#be123c}
+html[data-theme="dark"] .pill.active .pill-counts i.p-amber{background:#fef3c7;color:#b45309}
+html[data-theme="dark"] .pill.active .pill-counts i.p-green{background:#d1fae5;color:#047857}
 .distbar{display:flex;height:6px;border-radius:999px;overflow:hidden;background:var(--soft);margin:7px 0 4px}
 .distbar i{display:block;height:100%;min-width:0}
 .distbar i.red{background:#e11d48}.distbar i.amber{background:#f59e0b}
