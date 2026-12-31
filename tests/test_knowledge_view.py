@@ -536,7 +536,7 @@ class KpRoutesAndFrontendTests(KnowledgeViewBase):
             routes.get_drill_kp_digest(self.workspace, None, {"course": [""]})
         manifest = load_json(ROOT / "registry" / "bundles" / "study_pack"
                              / "plugin.json")
-        self.assertEqual(manifest["version"], "2.2.0")
+        self.assertEqual(manifest["version"], "2.3.0")
         routes_map = {h["path"]: h for h in manifest["api_handlers"]}
         self.assertEqual(routes_map["/api/drill/kp_digest"]["handler"],
                          "get_drill_kp_digest")

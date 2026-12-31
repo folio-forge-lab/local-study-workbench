@@ -274,7 +274,7 @@ class CompendiumPageWiringTests(unittest.TestCase):
         for path in ("/api/compendiums", "/api/compendiums/bind",
                      "/api/compendiums/build", "/api/compendiums/delete"):
             self.assertIn(path, routes)
-        self.assertEqual(manifest["version"], "2.2.0")
+        self.assertEqual(manifest["version"], "2.3.0")
 
 
 @unittest.skipUnless(NODE, "node 未安装，跳过 JS 语法用例")

@@ -413,6 +413,12 @@ class SlashNlMixin:
                 return self._course_set_archived(args, True)
             if action == "course_restore":
                 return self._course_set_archived(args, False)
+            if action in ("course_complete", "exam_archive"):
+                return self._course_soft_archive(args, "complete")
+            if action in ("course_reactivate", "exam_reactivate"):
+                return self._course_soft_archive(args, "reactivate")
+            if action == "course_evergreen":
+                return self._course_soft_archive(args, "evergreen")
             if action == "memory_list":
                 return self._memory_list()
             if action == "memory_add":

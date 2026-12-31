@@ -1616,6 +1616,21 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `exam_list` + `ddl_list(status="pending")`，禁止只凭前 15 条已完成作业下结论；
   `in_todo=true` 不得重复 `ddl_add`。`_ddl_add` 对考试事件按“归一课程名 + 考试日期”
   幂等：已有 pending/completed 考试条目时返回 `skipped=true` 且不写盘。
+- **考完软归档（Soft Archive）**：`CourseBinding` 新增可选 `archive_status`（`active|completed|archived`，
+  缺省空串按 `active` 兼容）、`review_active`（显式重新激活复习，覆盖自动过期兜底）、`evergreen`
+  （常青参考，归档视图置顶）、`archived_at` / `archived_by`；`DdlItem` 新增可选 `review_active`、
+  `evergreen`、`archived_at`、`archived_by`、`archive_mode`。`src/common/course_archive.py` 统一判定：
+  考试结束时间（`due`，无则退化到 `start_at` / 考试日期 23:59）已过去超过 2 小时 → 自动视为已考完
+  （读时判定，不改写生产数据）；`review_active=True` 优先级最高；`completed`/`archived` 归档语义与
+  `ddl_delete` 的 `deleted` 严格区分。`exam_list` / `ddl_list` 与网关动作新增 `include_archived`
+  （默认 false，不返回已归档/已过期/已考完考试）；`ddl_update` 支持 `status=archived|completed`、
+  `review_active|force_active=true`、`evergreen=true`，`undo_last` 回滚时同步恢复课程绑定镜像；
+  `search_knowledge` 默认仍检索已归档科目知识砖（支持 `course` / `archive_status` 过滤）；
+  新增 MCP 工具 `course_complete` / `course_reactivate` / `course_evergreen` 与 Web 动作
+  `course.complete` / `course.reactivate` / `course.evergreen`（写前在 `state/backups/` 生成时间戳备份）。
+  `GET /api/sprint|recall|board|exam|review_modes|workshop?include_archived=1` 可查看归档视图；
+  各复习视图默认只展示活跃备考科目，显式指定 `course` 时不受归档拦截；全部归档时返回空态。
+  应用壳缓存 `folioforge-shell-v22`，`study_pack` 2.3.0。
 - `calendar_sync`：构建 `schedule.ics` 时，若同课程已有**实际输出的 pending DDL
   考试事件**，则跳过该课程的全年 `exam-<slug>@folioforge.calendar_sync` 全天事件
   （每门课最多 1 条）；当该 DDL 考试条目完成后回退输出全天 `exam-*`，避免课程从日历消失。
@@ -2577,6 +2592,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2027-01-01 | 1.41 | 考完软归档（Soft Archive）：`CourseBinding` 新增 `archive_status`/`review_active`/`evergreen`/`archived_at`/`archived_by`，`DdlItem` 新增 `review_active`/`evergreen`/`archived_at`/`archived_by`/`archive_mode`（缺省向后兼容 active）；新增 `src/common/course_archive.py`（2 小时自动过期兜底、手动切换与 review_active 防覆盖、备份、evergreen 置顶）；`exam_list`/`ddl_list` 新增 `include_archived` 默认不返回已归档/已过期考试；`ddl_update` 支持归档/完成/重新激活/常青并保持 `undo_last` 回滚；`search_knowledge` 默认保留归档科目检索并支持 `course`/`archive_status` 过滤；新增 MCP 工具 `course_complete`/`course_reactivate`/`course_evergreen`；工作台复习看板/看板/考试页新增「已结课 / 归档」开关与一键切换按钮，归档科目可浏览笔记合订本/知识砖/错题；全部归档优雅空态；`study_pack` 2.3.0、应用壳 `folioforge-shell-v22` |
 | 2026-12-21 | 1.40 | 助手升级与 DDL `location`：`DdlItem`/planner/同步契约新增可选 `location`（空串默认、旧数据兼容；`sync_ddls`/`info_feed` 不覆盖已确认非空值）；`ddl_get(id)` 与 `ddl_list(id=)` 精确直查、课程归一化 helper、默认不返回 `dropped`；`resolve_exam_room(ddl_id)` 用本地私有学号确定性解析阈值/区间/其余考场规则；`exam_list`/`ddl_get` 统一返回 `id/course/kind/status/title/start_at/end_at/time_precision/location/notes/source_excerpt`；L1 轻量写（单条 `title/location/note`、`memory_note_add`）免确认 + undo 栈 + 完整 diff 回执，其余 L2 60 秒确认；`/api/chat` 接收 `ui_context`、会话持久化 `active_entities`/`tool_log`、有界工具循环、`assistant_memory.md`、脱敏 `assistant_tool_trace.jsonl`、`primary_model`/`fallback_models` 分层回退；事务与监控状态文案 `未完成` + 类型筛选（`task/event/exam` 纯考试）+ 列表/日历双视图筛选 + 行内地点与 `时间待定/结束待定` 精度提示；`calendar_sync` 1.2.7、`info_feed` 1.3.3、应用壳 `folioforge-shell-v17` |
 | 2026-12-21 | 1.39 | 考试清单归口与助手 DDL 分页：新增 `src/common/exams.py` 统一合并 `ddls.json` 考试事件（`kind=event`）/ `sprint_summary.json.exam` / `course_meta.json.exam`（NFKC/去空白归一课程名去重）；`/api/overview` 的 `exams[]` 补齐 `start_time/end_time/time_text/time_status/time_precision/time_source/time_source_label/place/place_source/form/in_todo/todo_ids/todo_status/review/links`，概览卡片取消 `.slice(0,3)` 硬截断并改为紧凑双行（课程/日期时段/地点形式/倒计时 + 复习摘要与 PDF/Recall/模考快捷入口）；`ddl_list` 新增 `status`（pending/done/all，默认 pending 按时间升序）、`kind`、`keyword`、`limit`（默认 20，上限 100）、`offset`，返回 `total/returned/offset/limit/next_offset/has_more` 并在文本中给出翻页提示；新增只读工具 `exam_list`（含 `in_todo/todo_ids/todo_status/missing_todo`）与 `AGENT_SYSTEM` 考试查询/禁止只看前 15 条已完成作业/幂等规则；`_ddl_add` 对同课程同日期考试事件返回 `skipped=true` 不重复写盘；`calendar_sync` 输出 `.ics` 时同课程已有实际输出的 pending DDL 考试事件则不再重复输出全天 `exam-*`（completed 时回退全天事件兜底）；`study_pack` 1.1.6、`calendar_sync` 1.2.6 |
 | 2026-12-21 | 1.38 | 三档考试范围闸门 `exam_scope`（`core` / `prereq` / `excluded`）+ 可选 `scope_verify`：`QuestionItem` 模型读写保留并对 `ExamView` 题目行透出 `exam_scope`；`exam_stats` 题目计数、`/api/exam` 题目索引与 `create_paper`/`select_questions` 默认仅抽 `core`（未标注旧题按 core 兼容），`excluded` 永远过滤；动作 `exam.paper` 与 CLI `python -m src.exam paper` 新增 `include_prereq` / `--include-prereq` 显式拉入 `prereq`；试卷 `filters.include_prereq` 与题行 `exam_scope` 落盘；考试页工具栏新增「含先导题」勾选；`study_pack` 1.1.5 |

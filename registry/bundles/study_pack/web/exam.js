@@ -16,6 +16,7 @@
   let BASKET_ANS_MODE = "appendix";
   let PAPER_GRADED = {};
   let BASKET_UNSUB = null;
+  let SHOW_ARCHIVED = false;
 
   function toastBasketBatch(res){
     if(!res) return;
@@ -52,7 +53,7 @@
       return Promise.resolve();
     }
     if(!window.__spSharedModulesPromise){
-      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.3.0") : "2.3.0";
       const loadJs = src => (F && typeof F.loadScript === "function"
         ? F.loadScript(src)
         : new Promise((resolve, reject)=>{
@@ -113,6 +114,10 @@
         <div class="card-hd">
           <div><h2>模拟考试</h2>
             <span class="sub">支持按章节随机抽题或自选组卷；导出学生原卷与教师解析卷，答错自动联动错题本</span></div>
+          <div class="actions" style="margin-left:auto">
+            <button type="button" class="btn ghost small" id="sp-exam-archive-toggle"
+              aria-pressed="false" title="默认只展示活跃备考科目；切换后可浏览已结课/归档科目的题库与错题">已结课 / 归档</button>
+          </div>
           <div class="seg" id="sp-exam-builder-switch" aria-label="组卷模式">
             <button type="button" data-builder-mode="random" class="active">随机抽题</button>
             <button type="button" data-builder-mode="custom">自选组卷</button>
@@ -193,6 +198,16 @@
       </div>`;
     panel.querySelector("#sp-exam-generate").onclick = ()=>generate(panel);
     panel.querySelector("#sp-custom-generate").onclick = ()=>generateCustom(panel);
+    const archiveToggle = panel.querySelector("#sp-exam-archive-toggle");
+    if(archiveToggle){
+      archiveToggle.onclick = async ()=>{
+        SHOW_ARCHIVED = !SHOW_ARCHIVED;
+        archiveToggle.classList.toggle("active", SHOW_ARCHIVED);
+        archiveToggle.setAttribute("aria-pressed", SHOW_ARCHIVED ? "true" : "false");
+        archiveToggle.textContent = SHOW_ARCHIVED ? "返回活跃备考" : "已结课 / 归档";
+        await load(panel);
+      };
+    }
     const basketExportBtn = panel.querySelector("#sp-basket-export");
     if(basketExportBtn) basketExportBtn.onclick = ()=>exportBasketReview(panel);
     panel.querySelectorAll("[data-basket-scope]").forEach(btn=>{
@@ -533,9 +548,15 @@
   async function load(panel){
     LAST_PANEL = panel;
     try{
-      EXAM = await F.api("/api/exam");
-      const options = (EXAM.courses || []).map(course=>
-        `<option value="${esc(course.slug)}">${esc(course.name)}</option>`).join("");
+      EXAM = await F.api("/api/exam" + (SHOW_ARCHIVED ? "?include_archived=1" : ""));
+      const options = (EXAM.courses || []).map(course=>{
+        const tags = [];
+        if(course.archived) tags.push(course.auto_archived ? "已考完·自动归档" : "已结课/归档");
+        if(course.evergreen) tags.push("常青");
+        if(course.review_active) tags.push("复习已激活");
+        const suffix = tags.length ? "（" + tags.join(" · ") + "）" : "";
+        return `<option value="${esc(course.slug)}">${esc(course.name)}${suffix}</option>`;
+      }).join("");
       panel.querySelector("#sp-exam-course").innerHTML = options;
       panel.querySelector("#sp-ingest-course").innerHTML = options;
       if(PENDING_COURSE){
@@ -550,7 +571,7 @@
       const paper = panel.querySelector("#sp-paper");
       if(!(paper.querySelector(".item") || paper.querySelector(".empty"))){
         const anyQuestions = (EXAM.courses || []).some(course=>Number(course.questions || 0) > 0);
-        paper.innerHTML = anyQuestions ? "" : `<div class="empty">这些空间还没有题目。导入题库或生成知识砖后再组卷。
+        paper.innerHTML = anyQuestions ? "" : `<div class="empty">当前没有活跃备考科目的题目；已结课/归档科目可点右上角「已结课 / 归档」查看历史题库与错题。若尚未导入资料，可先导入题库或生成知识砖后再组卷。
           <div class="empty-actions">${F.emptyButton("spaces", "去导入资料")}</div></div>`;
         F.bindEmptyActions(paper);
       }

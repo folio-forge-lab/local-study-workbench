@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..common import course_archive
 from ..common import exams as exam_catalog
 from ..common.atomic import atomic_write_json
 from ..common.locking import FileLock
@@ -35,6 +36,7 @@ MUTABLE_DDL_FIELDS = (
     "course", "title", "due", "start_at", "status", "kind", "place",
     "location", "link", "note", "source_label", "time_precision", "repeat",
     "completed_at", "completed_by", "priority", "semester",
+    "review_active", "evergreen", "archived_at", "archived_by", "archive_mode",
 )
 FIELD_LABELS = {
     "course": "课程", "title": "标题", "due": "结束时间", "start_at": "开始时间",
@@ -42,6 +44,8 @@ FIELD_LABELS = {
     "link": "链接", "note": "备注", "source_label": "来源", "time_precision": "时间精度",
     "repeat": "重复", "completed_at": "完成时间", "completed_by": "完成人",
     "priority": "优先级", "semester": "学期",
+    "review_active": "重新激活复习", "evergreen": "常青参考",
+    "archived_at": "归档时间", "archived_by": "归档人", "archive_mode": "归档方式",
 }
 
 
@@ -203,7 +207,15 @@ class WorkbenchPrimitives:
         args = args if isinstance(args, dict) else {}
         status_raw = str(args.get("status") or "").strip().lower()
         include_dropped = bool(args.get("include_dropped"))
+        include_archived = bool(args.get("include_archived"))
+        def _bool_flag(name):
+            value = args.get(name)
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on", "是")
+            return bool(value)
+        include_archived = _bool_flag("include_archived")
         items = self._all_ddls()
+        status = ""
         if status_raw:
             alias = {
                 "pending": "pending", "open": "pending", "todo": "pending",
@@ -223,8 +235,11 @@ class WorkbenchPrimitives:
                 items = [row for row in items
                          if str(row.get("status") or "").lower() == status]
         elif not include_dropped:
+            hidden_statuses = set(HIDDEN_STATUSES)
+            if include_archived:
+                hidden_statuses.discard("archived")
             items = [row for row in items
-                     if str(row.get("status") or "").lower() not in HIDDEN_STATUSES]
+                     if str(row.get("status") or "").lower() not in hidden_statuses]
         course = str(args.get("course") or "").strip()
         if course:
             key = exam_catalog.normalize_course_key(course)
@@ -250,6 +265,13 @@ class WorkbenchPrimitives:
                      if query in " ".join(str(row.get(k) or "") for k in (
                          "title", "course", "note", "summary", "location",
                          "place", "source_label", "link", "quote")).casefold()]
+        if not include_archived and status in ("", "pending"):
+            moment = self.router.now_provider()
+            states = course_archive.resolve_course_states(
+                self.router.workspace, now=moment)
+            items = [row for row in items
+                     if not course_archive.item_hidden_by_archive(
+                         row, moment, states, self.router.workspace)]
         items.sort(key=lambda row: (
             0 if str(row.get("status") or "") == "pending" else 1,
             str(row.get("start_at") or row.get("due") or "9999"),
@@ -264,18 +286,21 @@ class WorkbenchPrimitives:
             view = self._full_view(row)
             item = {key: view.get(key) for key in (
                 "id", "course", "kind", "status", "title", "start_at", "due",
-                "time_precision", "location", "place", "source_label")}
+                "time_precision", "location", "place", "source_label",
+                "review_active", "evergreen", "archived_at", "archived_by")}
             preview = str(view.get("source_excerpt") or "").strip()
             if preview:
                 item["source_preview"] = preview[:160] + ("…" if len(preview) > 160 else "")
             rows.append(item)
         self._trace("ddl_list", {
             "status": status_raw, "kind": kind, "course": course[:40],
-            "query": query[:60], "include_dropped": include_dropped},
+            "query": query[:60], "include_dropped": include_dropped,
+            "include_archived": include_archived},
             result_count=len(rows),
             matched_ids=[int(r.get("id") or 0) for r in rows[:50]])
         return _json_content({
             "ok": True, "total": total, "returned": len(rows),
+            "include_archived": include_archived,
             "has_more": total > len(rows), "items": rows})
 
     async def ddl_get(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -362,6 +387,8 @@ class WorkbenchPrimitives:
         if fields is None:
             fields = {key: value for key, value in args.items()
                       if key not in ("id", "ddl_id") and value is not None}
+        if "force_active" in fields and "review_active" not in fields:
+            fields["review_active"] = fields.get("force_active")
         fields = {key: value for key, value in fields.items()
                   if key in MUTABLE_DDL_FIELDS and value is not None}
         if target is None:
@@ -506,6 +533,13 @@ class WorkbenchPrimitives:
                     raise ValueError("快照为空，无法恢复")
                 item = update_ddl(self.root / "ddls.json", ddl_id, **restore)
                 updated = self._find_ddl(ddl_id) or item
+                try:
+                    course_archive.sync_course_after_ddl_undo(
+                        self.router.workspace, updated,
+                        changed=record.get("changed")
+                        if isinstance(record.get("changed"), list) else None)
+                except Exception:  # noqa: BLE001 - 课程镜像失败不影响 DDL 回滚
+                    pass
                 self.router._notify("ddl.updated", updated)
                 restored_status = str(before.get("status") or "pending")
                 diff_lines = ["状态：deleted → %s（恢复）" % restored_status]
@@ -523,6 +557,11 @@ class WorkbenchPrimitives:
                     raise ValueError("快照为空，无法回滚")
                 item = update_ddl(self.root / "ddls.json", ddl_id, **restore)
                 updated = self._find_ddl(ddl_id) or item
+                try:
+                    course_archive.sync_course_after_ddl_undo(
+                        self.router.workspace, updated, changed=changed)
+                except Exception:  # noqa: BLE001 - 课程镜像失败不影响 DDL 回滚
+                    pass
                 self.router._notify("ddl.updated", updated)
                 diff_lines = ["%s：%s → %s" % (
                     FIELD_LABELS.get(key, key), _fmt(after.get(key)),
@@ -553,40 +592,97 @@ class WorkbenchPrimitives:
             "diff": diff_lines, "changes": [
                 {"field": "undo", "before": action, "after": "reverted"}]})
 
+    async def course_complete(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._course_archive_action("course_complete", args,
+                                           write_tier="write")
+
+    async def course_reactivate(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._course_archive_action("course_reactivate", args,
+                                           write_tier="write")
+
+    async def course_evergreen(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._course_archive_action("course_evergreen", args,
+                                           write_tier="write")
+
+    def _course_archive_action(self, action: str, args: dict[str, Any], *,
+                               write_tier: str = "write") -> dict[str, Any]:
+        args = args if isinstance(args, dict) else {}
+        course = str(args.get("course") or args.get("slug") or "").strip()
+        if not course:
+            self._trace(action, {}, status="error", error="empty course",
+                        write_tier=write_tier)
+            return _json_content({"ok": False, "error": "course 不能为空"})
+        call_args = {"course": course}
+        if action == "course_evergreen" and isinstance(
+                args.get("evergreen"), bool):
+            call_args["evergreen"] = args["evergreen"]
+        ok, message, result, _error = self.router._execute(action, call_args)
+        if not ok:
+            self._trace(action, {"course": course[:60]}, status="error",
+                        error=message[:160], write_tier=write_tier)
+            return _json_content({"ok": False, "error": message})
+        result = result if isinstance(result, dict) else {}
+        self._trace(action, {"course": course[:60]}, result_count=1,
+                    write_tier=write_tier)
+        return _json_content({"ok": True, "message": message,
+                              "result": result})
+
     # ------------------------------------------------------------ 只读扩展 ----
     async def exam_list(self, args: dict[str, Any]) -> dict[str, Any]:
         args = args if isinstance(args, dict) else {}
+        include_archived = args.get("include_archived", False)
+        if isinstance(include_archived, str):
+            include_archived = include_archived.strip().lower() in (
+                "1", "true", "yes", "on", "是")
         call_args = {}
         if args.get("upcoming") is not None:
             call_args["upcoming"] = args.get("upcoming")
+        if include_archived:
+            call_args["include_archived"] = True
         ok, message, result, _error = self.router._execute("exam_list", call_args)
         if not ok:
-            self._trace("exam_list", {}, status="error", error=message[:160])
+            self._trace("exam_list", {"include_archived": bool(include_archived)},
+                        status="error", error=message[:160])
             return _json_content({"ok": False, "error": message})
         result = result if isinstance(result, dict) else {}
         exams = result.get("exams") or []
-        self._trace("exam_list", {"upcoming": args.get("upcoming")},
+        self._trace("exam_list", {"upcoming": args.get("upcoming"),
+                                  "include_archived": bool(include_archived)},
                     result_count=len(exams),
                     matched_ids=result.get("matched_ids") or [])
         return _json_content({
             "ok": True, "total": result.get("total", len(exams)),
             "in_todo_count": result.get("in_todo_count"),
             "missing_todo": result.get("missing_todo") or [],
+            "include_archived": bool(include_archived),
             "exams": exams})
 
     async def search_knowledge(self, args: dict[str, Any]) -> dict[str, Any]:
-        query = str((args or {}).get("query") or "").strip()
+        args = args if isinstance(args, dict) else {}
+        query = str(args.get("query") or "").strip()
         if not query:
             self._trace("search_knowledge", {}, status="error", error="empty query")
             return _json_content({"ok": False, "error": "query 不能为空"})
         try:
-            limit = max(1, min(int((args or {}).get("limit") or 20), 60))
+            limit = max(1, min(int(args.get("limit") or 20), 60))
         except (TypeError, ValueError):
             limit = 20
+        course = str(args.get("course") or "").strip()
+        archive_raw = str(args.get("archive_status")
+                          or args.get("archive") or "").strip().lower()
+        if archive_raw in ("", "all", "any", "全部", "不限"):
+            archive_status = ""
+        elif archive_raw in ("active", "活跃", "active_only"):
+            archive_status = "active"
+        elif archive_raw in ("archived", "completed", "归档", "已归档", "已考完"):
+            archive_status = "archived"
+        else:
+            archive_status = ""
         try:
             from ..web import data as web_data
             result = web_data.search_all(self.router.workspace, query,
-                                         limit=limit)
+                                         limit=limit, course=course,
+                                         archive_status=archive_status)
         except Exception as exc:  # noqa: BLE001
             self._trace("search_knowledge", {"query": query[:60]},
                         status="error", error=str(exc)[:160])
@@ -606,12 +702,16 @@ class WorkbenchPrimitives:
                 "source_type": section.get("source_type"),
                 "label": section.get("label"),
                 "count": len(items), "items": items})
-        self._trace("search_knowledge", {"query": query[:60], "limit": limit},
+        self._trace("search_knowledge", {"query": query[:60], "limit": limit,
+                                         "course": course[:40],
+                                         "archive_status": archive_status or "all"},
                     result_count=int(result.get("total") or 0))
         return _json_content({
             "ok": True, "query": query,
             "total": int(result.get("total") or 0),
             "counts": result.get("counts") or {},
+            "archive_status": archive_status or "all",
+            "course": course,
             "sections": sections})
 
     # -------------------------------------------------------------- 记忆 ----
@@ -682,20 +782,23 @@ class WorkbenchPrimitives:
                 "name": "ddl_list",
                 "description": (
                     "列出/检索工作台 DDL（待办、考试事件等）。默认过滤 "
-                    "dropped/cancelled/archived/deleted；status 可选 "
-                    "pending/completed/dropped/deleted/all；支持 kind/course/query 过滤。"
+                    "dropped/cancelled/archived/deleted，且默认不返回已归档/已过期考试"
+                    "（结束超 2 小时或手动标记完成/归档）；include_archived=true 可完整查历史。"
+                    "status 可选 pending/completed/dropped/deleted/archived/all；支持 kind/course/query 过滤。"
                     "需要看某条完整原文时请调用 ddl_get。"),
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "status": {"type": "string",
-                                   "description": "pending|completed|dropped|deleted|all；留空=全部未隐藏条目"},
+                                   "description": "pending|completed|dropped|deleted|archived|all；留空=全部未隐藏条目"},
                         "kind": {"type": "string",
                                  "description": "类型过滤：exam（考试）/event/task 等"},
                         "course": {"type": "string", "description": "课程名或 slug"},
                         "query": {"type": "string", "description": "关键词（标题/正文/地点等）"},
                         "include_dropped": {"type": "boolean",
-                                            "description": "是否包含 dropped/cancelled/archived/deleted，默认 false"},
+                                            "description": "是否包含 dropped/cancelled/deleted，默认 false"},
+                        "include_archived": {"type": "boolean",
+                                             "description": "是否包含已归档/已过期考试，默认 false"},
                         "limit": {"type": "integer", "description": "最多返回条数（默认 100，最大 200）"},
                     },
                 },
@@ -752,7 +855,9 @@ class WorkbenchPrimitives:
                 "description": (
                     "按编号修改 DDL 字段。fields 可含 title/due/start_at/status/"
                     "kind/course/location/place/note/link/time_precision/repeat 等。"
-                    "自动记录快照并返回 undo_id 与真实 旧值→新值 diff。"),
+                    "归档/完成：status=archived（软归档，与 deleted 区分）或 status=completed；"
+                    "重新激活复习：review_active=true（或 force_active=true，历史/过期科目不会被自动兜底再次隐藏）；"
+                    "常青标记：evergreen=true。自动记录快照并返回 undo_id 与真实 旧值→新值 diff。"),
                 "input_schema": {
                     "type": "object",
                     "properties": {
@@ -766,6 +871,12 @@ class WorkbenchPrimitives:
                                 "start_at": {"type": "string"},
                                 "status": {"type": "string",
                                            "description": "pending/completed/dropped/cancelled/archived/deleted"},
+                                "review_active": {"type": "boolean",
+                                                  "description": "重新激活复习（覆盖自动过期兜底）"},
+                                "force_active": {"type": "boolean",
+                                                 "description": "review_active 的别名"},
+                                "evergreen": {"type": "boolean",
+                                              "description": "常青参考标签"},
                                 "kind": {"type": "string"},
                                 "course": {"type": "string"},
                                 "location": {"type": "string"},
@@ -813,15 +924,63 @@ class WorkbenchPrimitives:
                 "write_tier": "undo",
             },
             {
+                "name": "course_complete",
+                "description": (
+                    "将课程标记为已考完/软归档：退出主动推送与默认活跃队列，"
+                    "历史笔记/知识砖/错题/题库完整保留（同时镜像到匹配的考试 DDL，"
+                    "与之对应的 ddl_delete 软删除 deleted 严格区分）。"),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "course": {"type": "string", "description": "课程 slug/显示名/前缀"},
+                    },
+                    "required": ["course"],
+                },
+                "handler": self.course_complete,
+                "write_tier": "write",
+            },
+            {
+                "name": "course_reactivate",
+                "description": (
+                    "重新激活某门已考完/已归档课程的复习：写入 review_active 显式标记，"
+                    "不会被“考试结束时间已过”的自动兜底再次隐藏。"),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "course": {"type": "string", "description": "课程 slug/显示名/前缀"},
+                    },
+                    "required": ["course"],
+                },
+                "handler": self.course_reactivate,
+                "write_tier": "write",
+            },
+            {
+                "name": "course_evergreen",
+                "description": "设置/切换课程的 evergreen（常青参考）标签，归档视图优先置顶展示。",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "course": {"type": "string", "description": "课程 slug/显示名/前缀"},
+                        "evergreen": {"type": "boolean", "description": "显式目标值；省略=切换"},
+                    },
+                    "required": ["course"],
+                },
+                "handler": self.course_evergreen,
+                "write_tier": "write",
+            },
+            {
                 "name": "exam_list",
                 "description": (
                     "只读考试清单：合并 course_meta 与 ddls 考试事件，返回每场考试的"
-                    "日期/时段/地点/来源/in_todo 等元数据（含完整 source_excerpt）。"),
+                    "日期/时段/地点/来源/in_todo 等元数据（含完整 source_excerpt）。"
+                    "默认不返回已归档/已过期考试；include_archived=true 可查完整历史。"),
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "upcoming": {"type": "boolean",
                                      "description": "仅返回今天及以后的考试"},
+                        "include_archived": {"type": "boolean",
+                                             "description": "是否包含已归档/已过期/已考完考试，默认 false"},
                     },
                 },
                 "handler": self.exam_list,
@@ -831,12 +990,16 @@ class WorkbenchPrimitives:
                 "name": "search_knowledge",
                 "description": (
                     "检索工作台知识库：讲次笔记、知识砖、资料、DDL、题库、资讯等，"
-                    "按来源分组返回标题与摘要。"),
+                    "按来源分组返回标题与摘要。默认对已归档科目保持全量检索；"
+                    "可用 course / archive_status（active|archived）进一步筛选。"),
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "检索关键词"},
                         "limit": {"type": "integer", "description": "返回上限（默认 20）"},
+                        "course": {"type": "string", "description": "按课程 slug/名称筛选（可选）"},
+                        "archive_status": {"type": "string",
+                                           "description": "课程归档状态筛选：active / archived；留空=全部（含归档）"},
                     },
                     "required": ["query"],
                 },

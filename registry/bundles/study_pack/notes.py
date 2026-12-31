@@ -397,7 +397,8 @@ def _lecture_rows(workspace: Workspace, binding,
 def notes_view(workspace: Workspace) -> dict[str, Any]:
     pins = load_pins(workspace)
     courses = []
-    for binding in workspace.courses:
+    for binding, info in views._ordered_bindings(workspace,
+                                                 include_archived=True):
         paths = workspace.paths(binding.course_slug)
         index_payload = _read_json(paths["bricks_index"], {})
         brick_counts: dict[str, int] = {}
@@ -442,6 +443,7 @@ def notes_view(workspace: Workspace) -> dict[str, Any]:
             "compendiums": compendiums.list_entries(
                 workspace, binding.course_slug),
             "artifact_pins": pins["artifacts"].get(binding.course_slug, {}),
+            **views._archive_fields(info),
         })
     courses.sort(key=lambda row: (not row["starred"], row["name"]))
     return {
@@ -595,7 +597,7 @@ def search_notes(workspace: Workspace, query: str, *,
     if not text:
         return {"ok": True, "q": text, "hits": [], "indexed": []}
     bindings = [workspace.binding(course)] if str(course or "").strip() \
-        else list(workspace.courses)
+        else views._all_bindings(workspace)
     hits: list[dict[str, Any]] = []
     indexed = []
     per_course = max(3, limit // max(1, len(bindings)))
@@ -643,6 +645,7 @@ def search_notes(workspace: Workspace, query: str, *,
                 "date": date,
                 "title": title,
                 "snippet": snippet,
+                "course_archived": bool(getattr(binding, "archived", False)),
             })
     hits.sort(key=lambda row: (row["date"] or "9999-99-99", row["stem"]))
     return {"ok": True, "q": text, "hits": hits[:max(1, limit)],

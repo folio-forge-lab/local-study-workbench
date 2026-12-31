@@ -27,6 +27,11 @@ def _query_value(query: dict[str, Any] | None, name: str) -> str:
     return str(values[0] if values else "")
 
 
+def _query_bool(query: dict[str, Any] | None, name: str) -> bool:
+    value = _query_value(query, name).strip().lower()
+    return value in ("1", "true", "yes", "on", "是")
+
+
 def _require_course(workspace: Workspace, args: dict[str, Any] | None):
     slug = str((args or {}).get("course") or "").strip()
     if not slug:
@@ -49,28 +54,33 @@ def get_sprint(workspace: Workspace, payload: dict[str, Any] | None = None,
     except ValueError:
         limit = None
     return views.sprint_view(workspace, course=course or None,
-                             offset=offset, limit=limit)
+                             offset=offset, limit=limit,
+                             include_archived=_query_bool(query, "include_archived"))
 
 
 def get_recall(workspace: Workspace, payload: dict[str, Any] | None = None,
                query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.recall_view(workspace)
+    return views.recall_view(
+        workspace, include_archived=_query_bool(query, "include_archived"))
 
 
 def get_board(workspace: Workspace, payload: dict[str, Any] | None = None,
               query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.board_view(workspace)
+    return views.board_view(
+        workspace, include_archived=_query_bool(query, "include_archived"))
 
 
 def get_exam(workspace: Workspace, payload: dict[str, Any] | None = None,
              query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.exam_view(workspace)
+    return views.exam_view(
+        workspace, include_archived=_query_bool(query, "include_archived"))
 
 
 def get_review_modes(workspace: Workspace,
                      payload: dict[str, Any] | None = None,
                      query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.review_modes_view(workspace)
+    return views.review_modes_view(
+        workspace, include_archived=_query_bool(query, "include_archived"))
 
 
 def get_coding_board(workspace: Workspace,
@@ -83,7 +93,8 @@ def get_coding_board(workspace: Workspace,
 
 def get_workshop(workspace: Workspace, payload: dict[str, Any] | None = None,
                  query: dict[str, Any] | None = None) -> dict[str, Any]:
-    return views.workshop_view(workspace)
+    return views.workshop_view(
+        workspace, include_archived=_query_bool(query, "include_archived"))
 
 
 def get_cheatsheet(workspace: Workspace,

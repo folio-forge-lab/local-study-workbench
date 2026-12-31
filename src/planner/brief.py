@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from ..bricks import daily_sprint
+from ..common import course_archive
 from ..common.atomic import atomic_write_text
 from ..common.subprocess_utils import silent_subprocess_kwargs
 from ..common.textio import decode_bytes, utf8_child_env
@@ -54,7 +55,11 @@ def _weather(workspace: Workspace,
 
 def _course_sprints(workspace: Workspace, now: datetime) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    states = course_archive.resolve_course_states(workspace, now=now)
     for binding in workspace.courses:
+        info = states.get(binding.course_slug) or {}
+        if info.get("archived"):
+            continue
         course_dir = workspace.course_dir(binding.course_slug)
         row: dict[str, Any] = {
             "slug": binding.course_slug,
@@ -99,8 +104,10 @@ def _render_markdown(date_text: str, weekday: str,
                      weather: Mapping[str, Any],
                      generated_at: str) -> str:
     lines = [f"# 晨间复习简报 · {date_text} {weekday}", ""]
-    lines += ["## 今日冲刺", "",
-              "| 课程 | 冲刺块 | 红 | 黄 | 绿 | 未评 |",
+    lines += ["## 今日冲刺", ""]
+    if not sprints:
+        lines += ["（当前没有活跃的备考科目；已考完科目可在工作台「已结课 / 归档」视图查看。）", ""]
+    lines += ["| 课程 | 冲刺块 | 红 | 黄 | 绿 | 未评 |",
               "| --- | --- | --- | --- | --- | --- |"]
     for row in sprints:
         counts = row["counts"]

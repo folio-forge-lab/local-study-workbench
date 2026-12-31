@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 from typing import Any
 
+from ...common import course_archive
 from ...common import exams as exam_catalog
 from ...common import review_modes as review_mode_rules
 from ...common import semesters as semester_registry
@@ -109,10 +110,11 @@ def _exam_review_summary(workspace: Workspace, slug: str, mode: str
     return review, links
 
 
-def exam_rows(workspace: Workspace, *, now: datetime | None = None
-              ) -> list[dict[str, Any]]:
+def exam_rows(workspace: Workspace, *, now: datetime | None = None,
+              include_archived: bool = False) -> list[dict[str, Any]]:
     """当前学期考试清单：ddls 考试事件 > sprint_summary > course_meta，按日期+时段升序。"""
-    rows = exam_catalog.collect_exam_catalog(workspace, now=now)
+    rows = exam_catalog.collect_exam_catalog(
+        workspace, now=now, include_archived=include_archived)
     for row in rows:
         review, links = _exam_review_summary(workspace, row["slug"],
                                              row["review_mode"])
@@ -182,6 +184,9 @@ def _overview_impl(workspace: Workspace, registry=None, *,
             "within_7d": len(buckets["within_7d"]),
         },
         "exams": exam_rows(workspace, now=now),
+        "archived_exams_count": sum(
+            1 for row in exam_rows(workspace, now=now, include_archived=True)
+            if row.get("archived")),
         "events": events,
         "notify": {
             "queued": sum(1 for item in queue if item.get("status") == "queued"),
@@ -312,6 +317,37 @@ def run_action(workspace: Workspace, action: str,
                           remove_next_id=args.get("next_id"))
         notify("ddl.updated", item)
         return {"ok": True, "item": item}
+    if action in ("course.complete", "course.archive",
+                  "exam.archive", "exam.complete"):
+        ref = args.get("course") or args.get("slug") or ""
+        result = course_archive.set_course_archive(
+            workspace, ref, "complete" if action.endswith(("complete",)) or
+            action == "course.complete" else "archive",
+            by="web")
+        notify("course.archived", {"id": result.get("course"),
+                                   "title": result.get("name"),
+                                   "course": result.get("course")})
+        return result
+    if action in ("course.reactivate", "exam.reactivate",
+                  "course.restore_review"):
+        ref = args.get("course") or args.get("slug") or ""
+        result = course_archive.set_course_archive(
+            workspace, ref, "reactivate", by="web")
+        notify("course.reactivated", {"id": result.get("course"),
+                                      "title": result.get("name"),
+                                      "course": result.get("course")})
+        return result
+    if action in ("course.evergreen", "exam.evergreen"):
+        ref = args.get("course") or args.get("slug") or ""
+        evergreen = args.get("evergreen")
+        result = course_archive.set_course_archive(
+            workspace, ref, "evergreen",
+            evergreen=bool(evergreen) if isinstance(evergreen, bool) else None,
+            by="web")
+        notify("course.updated", {"id": result.get("course"),
+                                  "title": result.get("name"),
+                                  "course": result.get("course")})
+        return result
     if action == "brief.build":
         return build_brief(workspace.root)
     if action == "watchers.run":

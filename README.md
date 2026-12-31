@@ -669,6 +669,20 @@ curl -s http://localhost:8766/api/bot/command \
   notes/source_excerpt`；`ui_context` 缺省 #id 时优先用 `selected_ddl_id` /
   `active_entities.last_ddl_id`，多候选先澄清；未拿到写工具成功/待确认回执前
   禁止声称已修改/已删除/已精简；脱敏结构化轨迹落盘 `state/assistant_tool_trace.jsonl`；
+- 考完软归档（Soft Archive，2027-01-01）：考试结束时间（DDL `due`，无则退化到
+  `start_at` / 考试日期 23:59）已过去超过 2 小时，或手动标记完成/归档的科目自动静默退出
+  主动推送与默认活跃队列（考试清单、冲刺/Recall/看板/错题/概览统计/晨间简报），历史笔记、
+  知识砖、错题、题库与历史 DDL 完整保留且绝不物理删除；手动归档写前在 `state/backups/`
+  备份带时间戳的 `courses.json` / `ddls.json`。`review_active=True`（或 `force_active`）
+  显式重新激活复习，不会被自动过期兜底再次隐藏；`evergreen=True` 常青参考在归档视图置顶。
+  `exam_list` / `ddl_list` 新增 `include_archived`（默认 false 不返回已归档/已过期考试，
+  `true` 可完整查历史）；`ddl_update` 支持 `status=archived|completed` 归档、
+  `review_active=true` 重新激活与 `evergreen=true` 常青（`deleted` 仍专属于 `ddl_delete`），
+  `undo_last` 同步回滚课程镜像；`search_knowledge` 默认仍检索已归档科目知识砖，支持
+  `course` / `archive_status` 过滤；新增 `course_complete` / `course_reactivate` /
+  `course_evergreen` MCP 工具与同名网关动作；工作台「复习 / 看板 / 考试」页新增
+  「已结课 / 归档」开关与「标记已考完 / 重新激活复习 / 常青」按钮，全部考完时优雅空态；
+  泛指“安排今天复习”只针对活跃科目，显式点名已归档科目（如 `/mock <课程>`）不受拦截。
 - 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
   可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
   读取 / 保存配置（回显时 API Key 打码）；

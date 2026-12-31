@@ -21,6 +21,7 @@ from ...bricks import (
 )
 from ...bricks.library import BricksError
 from ...bricks.mastery import normalize_rating
+from ...common import course_archive
 from ...common import exams as exam_catalog
 from ...common import semesters as semester_registry
 from ...common import timetable as timetable_mod
@@ -121,7 +122,8 @@ class DdlActionsMixin:
         lines: list[str] = []
         ordered = (("title", "标题"), ("location", "地点"), ("place", "地点"),
                    ("start_at", "开始时间"), ("due", "结束时间"),
-                   ("status", "状态"), ("course", "课程归属"), ("kind", "类型"),
+                   ("status", "状态"), ("review_active", "重新激活复习"),
+                   ("evergreen", "常青参考"), ("course", "课程归属"), ("kind", "类型"),
                    ("time_precision", "时间精度"), ("note", "备注"))
         handled_loc = False
         for field, label in ordered:
@@ -425,6 +427,16 @@ class DdlActionsMixin:
                            "（可选 pending/done/dropped/deleted/all）"), {
                 "code": "bad_argv"}, None
         status = status_alias[raw_status]
+        include_archived = args.get("include_archived", False)
+        if isinstance(include_archived, str):
+            include_archived = include_archived.strip().lower() in (
+                "1", "true", "yes", "on", "是")
+        include_archived = bool(include_archived)
+        # 默认列表隐藏 dropped/cancelled/archived/deleted；include_archived 时放行 archived，
+        # 但仍保持 dropped/cancelled/deleted 的既有隐藏语义。
+        hidden_by_default = set(DDL_HIDDEN_BY_DEFAULT)
+        if include_archived:
+            hidden_by_default.discard("archived")
         bucket = raw_bucket or ("pending" if status in ("", "pending") else "all")
         if status in ("completed", "all", "dropped", "deleted"):
             bucket = "all"
@@ -449,10 +461,10 @@ class DdlActionsMixin:
                      if str(item.get("status") or "").lower() == "deleted"]
         elif status != "all":
             # 默认列表不返回 dropped/cancelled/archived（仅 status=all/dropped
-            # 或指定 #id 才可见）。
+            # 或指定 #id 才可见）；include_archived 可显式放行 archived。
             items = [item for item in items
                      if str(item.get("status") or "").lower()
-                     not in DDL_HIDDEN_BY_DEFAULT]
+                     not in hidden_by_default]
 
         course = str(args.get("course") or "").strip()
         if course:
@@ -507,6 +519,12 @@ class DdlActionsMixin:
                     "location", "source_label", "link")).casefold()
 
             items = [item for item in items if needle in haystack(item)]
+
+        if not include_archived and status in ("", "pending"):
+            states = course_archive.resolve_course_states(self.workspace, now=now)
+            items = [item for item in items
+                     if not course_archive.item_hidden_by_archive(
+                         item, now, states, self.workspace)]
 
         def anchor(item: dict[str, Any]) -> str:
             return (str(item.get("start_at") or "").strip()
@@ -729,20 +747,56 @@ class DdlActionsMixin:
             "course", "title", "due", "start_at", "status", "kind", "place",
             "location", "link", "note", "source_label", "time_precision",
             "repeat", "due_confirmed", "confirmed_at",
-            "raw_time_phrase", "source_ref")
+            "raw_time_phrase", "source_ref",
+            "review_active", "force_active", "evergreen",
+            "archived_at", "archived_by", "archive_mode")
             if key in args and args[key] is not None}
         if "note" not in fields and "notes" in args and args["notes"] is not None:
             fields["note"] = args["notes"]
+        if "force_active" in fields and "review_active" not in fields:
+            fields["review_active"] = fields.pop("force_active")
+        else:
+            fields.pop("force_active", None)
         if not fields:
             return False, "没有可更新的字段。", {"code": "bad_argv"}, None
         before = self._ddl_snapshot(ddl_id)
+        before_status = str((before or {}).get("status") or "").lower()
+        review_flag = fields.get("review_active")
+        if isinstance(review_flag, str):
+            review_flag = review_flag.strip().lower() in ("1", "true", "yes", "on", "是")
+        fields["review_active"] = bool(review_flag) if "review_active" in fields else None
+        if fields.get("review_active") is None and "review_active" in fields:
+            fields.pop("review_active")
+        explicit_status = fields.get("status")
+        if fields.get("review_active") is True and explicit_status is None:
+            # 重新激活复习：归档/完成/过期条目回到 pending，并写入显式 review_active 标记。
+            if before_status in ("archived", "completed", "overdue"):
+                fields["status"] = "pending"
+        if str(explicit_status or "").strip().lower() == "pending" and \
+                before_status in ("archived", "completed") and \
+                "review_active" not in fields:
+            fields["review_active"] = True
+        for key in ("review_active", "evergreen", "due_confirmed"):
+            if key in fields and fields[key] is not None:
+                value = fields[key]
+                if isinstance(value, str):
+                    fields[key] = value.strip().lower() in (
+                        "1", "true", "yes", "on", "是")
+                else:
+                    fields[key] = bool(value)
         item = update_ddl(self.workspace.root / "ddls.json", ddl_id, **fields)
+        course_info = None
+        try:
+            course_info = course_archive.sync_course_after_ddl_update(
+                self.workspace, item, now=self.now_provider())
+        except Exception:  # noqa: BLE001 - 课程镜像失败不得回滚 DDL 写入
+            course_info = None
         self._notify("ddl.updated", item)
         diff = self._ddl_diff_lines(before, fields, item)
         window = self._ddl_window_phrase(item)
         suffix = (" · " + window) if window else ""
         diff_text = ("；" + "；".join(diff)) if diff else ""
-        return True, f"已更新 DDL #{item['id']}{suffix}{diff_text}", {
+        payload = {
             "item": self._ddl_view(item), "diff": diff,
             "before": before or {},
             "diff_summary": {
@@ -750,7 +804,16 @@ class DdlActionsMixin:
                 "after": {"id": item["id"], "title": item.get("title", ""),
                           "due": item.get("due", ""), "status": item.get("status", "")},
                 "diff": diff,
-            }}, None
+            }}
+        if course_info:
+            payload["course_archive"] = {
+                "course": course_info.get("slug"),
+                "state": course_info.get("state"),
+                "archived": bool(course_info.get("archived")),
+                "review_active": bool(course_info.get("review_active")),
+                "evergreen": bool(course_info.get("evergreen")),
+            }
+        return True, f"已更新 DDL #{item['id']}{suffix}{diff_text}", payload, None
 
     def _ddl_complete(self, args: dict[str, Any]
                       ) -> tuple[bool, str, dict[str, Any], None]:
@@ -758,6 +821,11 @@ class DdlActionsMixin:
         item = complete_ddl(
             self.workspace.root / "ddls.json", args.get("id"),
             by=str(args.get("by") or "gateway"), now=self.now_provider())
+        try:
+            course_archive.sync_course_after_ddl_update(
+                self.workspace, item, now=self.now_provider())
+        except Exception:  # noqa: BLE001 - 课程镜像失败不影响 DDL 完成回执
+            pass
         self._notify("ddl.completed", item)
         diff = self._ddl_diff_lines(before, {}, item)
         diff_text = ("；" + "；".join(diff)) if diff else ""

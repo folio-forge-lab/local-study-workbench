@@ -216,14 +216,16 @@ class AgentRoutingTests(unittest.TestCase):
         self.wb = copy_demo(self.tmp)
         self.workspace = Workspace.open(self.wb)
 
-    def _router(self, replies, **llm_extra):
+    def _router(self, replies, now=None, **llm_extra):
         config = {"enabled": True, "mode": "cli",
                   "cli": {"command": [sys.executable, "-c", "print('x')"]}}
         config.update(llm_extra)
         save_json(self.wb / "workspace.json", {
             **load_json(self.wb / "workspace.json"), "llm": config})
         llm = FakeLLM(replies)
-        return CommandRouter(Workspace.open(self.wb), llm=llm), llm
+        router = CommandRouter(Workspace.open(self.wb), llm=llm,
+                               now_provider=(lambda: now) if now else None)
+        return router, llm
 
     def test_chat_multi_turn_memory(self):
         router, llm = self._router([
@@ -428,7 +430,8 @@ class AgentRoutingTests(unittest.TestCase):
         self.assertIn("示例待办", summary_input)
 
     def test_ddl_list_kind_keyword_and_exam_list(self):
-        router, _llm = self._router([])
+        # 固定在期中考试之前，覆盖“未过期考试默认可见”的既有契约。
+        router, _llm = self._router([], now=datetime(2026, 10, 10, 9, 0))
         ok, message, result, error = router._execute("ddl_list", {"kind": "exam"})
         self.assertTrue(ok, error)
         self.assertEqual(result["total"], 1)
@@ -485,7 +488,7 @@ class AgentRoutingTests(unittest.TestCase):
         router, llm = self._router([
             {"mode": "tool", "tool": "exam_list", "args": {}},
             {"mode": "chat", "reply": "考试清单已核对：intro-cs 已在待办，calculus-1 未在待办。"},
-        ])
+        ], now=datetime(2026, 10, 10, 9, 0))
         response = router.handle({
             "text": "把我所有的考试都放在待办里面(重复的就不用了)",
             "session": "exam"})
@@ -504,7 +507,7 @@ class AgentRoutingTests(unittest.TestCase):
                       "due": "2026-10-20 11:00", "kind": "event",
                       "time_precision": "exact"},
              "summary": "新增考试待办"},
-        ])
+        ], now=datetime(2026, 10, 10, 9, 0))
         before = len(load_json(self.wb / "ddls.json"))
         proposed = router2.handle({"text": "把期中考试加待办", "session": "exam2"})
         self.assertIsNotNone(proposed["confirm"])

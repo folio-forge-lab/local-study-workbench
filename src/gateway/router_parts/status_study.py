@@ -20,6 +20,7 @@ from ...bricks import (
 )
 from ...bricks.library import BricksError
 from ...bricks.mastery import normalize_rating
+from ...common import course_archive
 from ...common import exams as exam_catalog
 from ...common import semesters as semester_registry
 from ...common import timetable as timetable_mod
@@ -178,10 +179,15 @@ class StatusStudyMixin:
 
     def _status_study(self) -> tuple[bool, str, dict[str, Any], None]:
         now = self.now_provider()
+        archive_states = course_archive.resolve_course_states(
+            self.workspace, now=now)
         courses = []
         totals = {"bricks": 0, "red": 0, "yellow": 0, "green": 0,
                   "unrated": 0}
         for binding in self.workspace.courses:
+            info = archive_states.get(binding.course_slug) or {}
+            if info.get("archived"):
+                continue
             stats = mastery_stats(self.workspace.course_dir(binding.course_slug))
             counts = stats.get("counts") or {}
             courses.append({
@@ -268,9 +274,14 @@ class StatusStudyMixin:
 
     def _today_study(self) -> tuple[bool, str, dict[str, Any], None]:
         now = self.now_provider()
+        archive_states = course_archive.resolve_course_states(
+            self.workspace, now=now)
         courses = []
         lines = ["今日冲刺"]
         for binding in self.workspace.courses:
+            info = archive_states.get(binding.course_slug) or {}
+            if info.get("archived"):
+                continue
             sprint = daily_sprint(
                 self.workspace.course_dir(binding.course_slug), limit=3,
                 now=now)
@@ -305,22 +316,45 @@ class StatusStudyMixin:
         }, None
 
     def _course_rows(self) -> list[tuple[Any, Path]]:
+        rows = list(self.workspace.courses)
+        seen = {binding.course_slug for binding in rows}
+        try:
+            for binding in self.workspace.courses_for(
+                    self.workspace.semester_id, include_archived=True):
+                if binding.course_slug not in seen:
+                    rows.append(binding)
+                    seen.add(binding.course_slug)
+        except Exception:  # noqa: BLE001 - 课程归档列表容错
+            pass
         return [(binding, self.workspace.course_dir(binding.course_slug))
-                for binding in self.workspace.courses]
+                for binding in rows]
 
     def _resolve_course(self, ref: Any):
-        rows = self.workspace.courses
+        rows = self._course_rows()
         if not rows:
             raise ValueError("工作区没有注册课程。")
         text = str(ref or "").strip().casefold()
         if not text:
-            if len(rows) == 1:
-                return rows[0]
+            active = [binding for binding, _dir in rows
+                      if not bool(getattr(binding, "archived", False))]
+            visible = active or [binding for binding, _dir in rows]
+            if len(visible) == 1:
+                return visible[0]
             raise ValueError("请指定课程：" + "、".join(
-                binding.course_slug for binding in rows))
-        for binding in rows:
+                binding.course_slug for binding in visible))
+        norm = exam_catalog.normalize_course_key(ref)
+        for binding, _course_dir in rows:
             if text in (binding.course_slug.casefold(),
                         binding.display_name.casefold()):
+                return binding
+            aliases = {
+                exam_catalog.normalize_course_key(binding.course_slug),
+                exam_catalog.normalize_course_key(binding.display_name),
+                exam_catalog.normalize_course_key(
+                    getattr(binding, "prefix", "")),
+            }
+            aliases.discard("")
+            if norm and norm in aliases:
                 return binding
         raise ValueError(f"未找到课程：{ref}")
 
@@ -466,12 +500,19 @@ class StatusStudyMixin:
 
     def _exam_list(self, args: dict[str, Any]
                   ) -> tuple[bool, str, dict[str, Any], None]:
-        rows = exam_catalog.collect_exam_catalog(self.workspace,
-                                                  now=self.now_provider())
+        include_archived = args.get("include_archived", False)
+        if isinstance(include_archived, str):
+            include_archived = include_archived.strip().lower() in (
+                "1", "true", "yes", "on", "是")
+        rows = exam_catalog.collect_exam_catalog(
+            self.workspace, now=self.now_provider(),
+            include_archived=bool(include_archived))
         upcoming = args.get("upcoming")
         if upcoming is True or str(upcoming).strip().lower() in ("1", "true", "yes"):
             rows = [row for row in rows if int(row.get("days_left") or 0) >= 0]
         lines = [f"考试清单（共 {len(rows)} 场，按日期+时段升序）："]
+        if include_archived:
+            lines.append("（含已归档/已过期/已考完科目）")
         for row in rows:
             if row.get("in_todo"):
                 ids = "、".join(f"#{item}" for item in row.get("todo_ids") or [])
@@ -484,9 +525,19 @@ class StatusStudyMixin:
             meta = " · ".join(part for part in (
                 row.get("location") or row.get("place"), row.get("form"))
                 if part) or "地点/形式待通知"
+            tags = []
+            if row.get("archived"):
+                tags.append("已归档")
+            if row.get("review_active"):
+                tags.append("已重新激活复习")
+            if row.get("evergreen"):
+                tags.append("常青参考")
+            tag_text = (" · " + "/".join(tags)) if tags else ""
             lines.append(
                 f"- {row['name']}｜{row['date']} {time_text}｜{meta}｜{todo}"
-                f"｜来源：{row.get('time_source_label') or '未知'}")
+                f"｜来源：{row.get('time_source_label') or '未知'}{tag_text}")
+        if not rows:
+            lines.append("（当前没有活跃的备考科目；已考完科目可在归档视图查看）")
         missing = [row["slug"] for row in rows if not row.get("in_todo")]
         summary = (f"汇总：已在待办 {len(rows) - len(missing)} 场，"
                    f"未在待办 {len(missing)} 场")
@@ -496,6 +547,7 @@ class StatusStudyMixin:
                               if int(row.get("id") or 0) > 0})
         return True, "\n".join(lines), {
             "total": len(rows),
+            "include_archived": bool(include_archived),
             "in_todo_count": len(rows) - len(missing),
             "missing_todo": missing,
             "matched_ids": matched_ids,
@@ -513,12 +565,17 @@ class StatusStudyMixin:
             semester=self.workspace.semester_id,
             include_archived=True)
         needle = ref.casefold()
+        norm = exam_catalog.normalize_course_key(ref)
         matches = []
         for binding in workspace.all_courses:
             keys = {str(binding.course_slug or "").casefold(),
-                    str(binding.display_name or "").casefold()}
+                    str(binding.display_name or "").casefold(),
+                    str(getattr(binding, "prefix", "") or "").casefold()}
             keys.discard("")
-            if needle in keys:
+            key_norms = {exam_catalog.normalize_course_key(key)
+                         for key in keys}
+            key_norms.discard("")
+            if needle in keys or (norm and norm in key_norms):
                 matches.append(binding)
         if len(matches) == 1:
             return workspace, matches[0]
@@ -526,6 +583,34 @@ class StatusStudyMixin:
             raise ValueError(f"未找到课程空间：{ref}")
         raise ValueError(
             f"「{ref}」匹配到多门课程，请使用 course_slug 指定。")
+
+    def _course_soft_archive(self, args: dict[str, Any], action: str
+                             ) -> tuple[bool, str, dict[str, Any], None]:
+        ref = str(args.get("course") or args.get("slug")
+                  or args.get("title") or "").strip()
+        if not ref:
+            return False, "请提供课程 slug 或名称。", {
+                "code": "bad_argv"}, None
+        result = course_archive.set_course_archive(
+            self.workspace, ref, action,
+            evergreen=args.get("evergreen")
+            if isinstance(args.get("evergreen"), bool) else None,
+            now=self.now_provider(), by="gateway")
+        self.workspace = Workspace.open(
+            self.workspace.root, semester=self.workspace.semester_id,
+            include_archived=self.workspace.include_archived)
+        name = result.get("name") or result.get("course")
+        if action in ("complete", "archive"):
+            message = ("已标记「%s」为已考完/归档：退出主动推送与默认活跃队列，"
+                       "历史笔记/知识砖/错题完整保留；可用 course_reactivate 重新激活复习。"
+                       % name)
+        elif action in ("reactivate", "restore"):
+            message = ("已重新激活「%s」的复习：已写入 review_active 显式标记，"
+                       "不会被考试结束时间自动兜底再次隐藏。" % name)
+        else:
+            message = ("已%s常青参考标签：%s"
+                       % ("设置" if result.get("evergreen") else "取消", name))
+        return True, message, result, None
 
     def _course_set_archived(self, args: dict[str, Any], archived: bool
                              ) -> tuple[bool, str, dict[str, Any], None]:

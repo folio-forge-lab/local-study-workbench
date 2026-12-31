@@ -35,6 +35,72 @@
   let focusCardIdx = -1;
   let kbdHelpOpen = false;
   let RECALL_KEYBOUND = false;
+  let SHOW_ARCHIVED = false;
+
+  function archiveQuery(){
+    return SHOW_ARCHIVED ? "?include_archived=1" : "";
+  }
+
+  function archiveBadge(course){
+    if(!course) return "";
+    if(course.archived){
+      if(course.review_active) return badge("blue", "复习已激活");
+      return badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档");
+    }
+    return "";
+  }
+
+  function archiveControls(course){
+    if(!course || !course.slug) return "";
+    const slug = esc(course.slug);
+    const parts = [];
+    if(course.evergreen) parts.push(badge("amber", "常青参考"));
+    if(course.archived){
+      parts.push(`<button class="btn small" data-archive-action="reactivate"
+        data-course="${slug}" title="写入 review_active 显式标记，不会被自动过期兜底再次隐藏">重新激活复习</button>`);
+    }else{
+      parts.push(`<button class="btn ghost small" data-archive-action="complete"
+        data-course="${slug}" title="退出主动推送与默认活跃队列，历史笔记/砖块/错题完整保留">标记已考完</button>`);
+    }
+    parts.push(`<button class="btn ghost small" data-archive-action="evergreen"
+      data-course="${slug}">${course.evergreen ? "取消常青" : "设为常青"}</button>`);
+    return parts.join("");
+  }
+
+  function bindArchiveControls(root, panel){
+    root.querySelectorAll("[data-archive-action]").forEach(btn=>{
+      btn.onclick = async (ev)=>{
+        if(ev && ev.stopPropagation) ev.stopPropagation();
+        const action = btn.dataset.archiveAction;
+        const slug = btn.dataset.course;
+        if(!slug) return;
+        try{
+          if(action === "complete"){
+            await F.action("course.complete", {course: slug});
+            F.toast("已标记为已考完：已退出主动推送与默认活跃队列");
+          }else if(action === "reactivate"){
+            await F.action("course.reactivate", {course: slug});
+            F.toast("已重新激活复习：" + slug);
+          }else{
+            await F.action("course.evergreen", {course: slug});
+            F.toast("已更新常青参考标签");
+          }
+          await load(panel);
+        }catch(err){
+          F.toast(err && err.message ? err.message : "操作失败");
+          await load(panel);
+        }
+      };
+    });
+  }
+
+  function syncArchiveToggle(panel){
+    const btn = panel && panel.querySelector("#sp-archive-toggle");
+    if(!btn) return;
+    btn.classList.toggle("active", SHOW_ARCHIVED);
+    btn.setAttribute("aria-pressed", SHOW_ARCHIVED ? "true" : "false");
+    btn.textContent = SHOW_ARCHIVED ? "返回活跃备考" : "已结课 / 归档";
+  }
 
   function isTypingTarget(target){
     if(!target) return false;
@@ -166,7 +232,7 @@
       return Promise.resolve();
     }
     if(!window.__spSharedModulesPromise){
-      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.3.0") : "2.3.0";
       const loadJs = src => (F && typeof F.loadScript === "function"
         ? F.loadScript(src)
         : new Promise((resolve, reject)=>{
@@ -382,6 +448,8 @@
       <div class="card">
         <div class="card-hd" id="sp-sprint-header"><h2>今日冲刺</h2><span class="badge blue">优先红 / 黄</span>
           <div class="actions" style="margin-left:auto">
+            <button class="btn ghost small" id="sp-archive-toggle" type="button"
+              aria-pressed="false" title="默认只展示当前活跃备考科目；切换后查看已结课/归档科目并重新激活复习">已结课 / 归档</button>
             <button class="btn small" id="sp-sprint-build">生成知识砖</button>
           </div></div>
         <div class="pill-row" id="sp-pills"><span class="hint">课程加载中…</span></div>
@@ -403,6 +471,21 @@
         await load(panel);
       }catch(err){ F.toast(err.message); }
     };
+    const archiveToggle = panel.querySelector("#sp-archive-toggle");
+    if(archiveToggle){
+      archiveToggle.onclick = async ()=>{
+        SHOW_ARCHIVED = !SHOW_ARCHIVED;
+        syncArchiveToggle(panel);
+        if(!SHOW_ARCHIVED && focusCourse){
+          const active = ((SPRINT.courses || []).some(c=>c.slug === focusCourse && !c.archived)) ||
+            ((MODES.independent || []).some(c=>c.slug === focusCourse && !c.archived));
+          if(!active) focusCourse = "";
+        }
+        focusCourse = SHOW_ARCHIVED ? focusCourse : "";
+        await load(panel);
+      };
+    }
+    syncArchiveToggle(panel);
   }
 
   function totalCounts(){
@@ -422,22 +505,24 @@
       .concat((SPRINT.courses || []).map(course=>({
         slug: course.slug, name: course.name, kind: "tracked",
         mode: course.review_mode || "written", counts: course.counts || {},
-        drill_stats: course.drill_stats || {}})))
+        drill_stats: course.drill_stats || {},
+        archived: Boolean(course.archived), evergreen: Boolean(course.evergreen)})))
       .concat((MODES.independent || []).map(card=>({
         slug: card.slug, name: card.name, kind: "independent",
-        mode: "independent"})));
+        mode: "independent", archived: Boolean(card.archived),
+        evergreen: Boolean(card.evergreen)})));
     box.innerHTML = rows.map(row=>{
       const active = focusCourse === row.slug;
       if(row.kind === "independent"){
         return `<button class="pill ${active ? "active" : ""}" data-pill="${esc(row.slug)}">
-          <span>${esc(row.name)}</span>
+          <span>${esc(row.name)}${row.archived ? " · 归档" : ""}${row.evergreen ? " · 常青" : ""}</span>
           <span class="pill-counts">考前</span>
         </button>`;
       }
       if(row.mode === "coding"){
         return `<button class="pill ${active ? "active" : ""}" data-pill="${esc(row.slug)}">
-          <span>${esc(row.name)}</span>
-          <span class="pill-counts">机试</span>
+          <span>${esc(row.name)}${row.archived ? " · 归档" : ""}</span>
+          <span class="pill-counts">${row.evergreen ? "常青" : "机试"}</span>
         </button>`;
       }
       const stats = row.drill_stats || {};
@@ -449,7 +534,7 @@
       const yellowLabel = stats.review_kps_total !== undefined ? `复 ${yellow}` : `${yellow}`;
       return `<button class="pill ${active ? "active" : ""}" data-pill="${esc(row.slug)}"
           title="本轮错题 / 待复盘知识点">
-        <span>${esc(row.name)}</span>
+        <span>${esc(row.name)}${row.archived ? " · 归档" : ""}${row.evergreen ? " · 常青" : ""}</span>
         <span class="pill-counts"><i class="p-red" title="本轮错题">${esc(redLabel)}</i><i class="p-amber" title="待复盘知识点">${esc(yellowLabel)}</i></span>
       </button>`;
     }).join("");
@@ -496,9 +581,10 @@
       if(mode === "coding"){
         return `<div class="sprint-card course-summary">
           <div class="scc-hd"><b>${esc(course.name)}</b>
-            ${badge("blue", "机试靶向")}
+            ${badge("blue", "机试靶向")} ${archiveBadge(course)}
             <span class="meta">机试看板为主视角 · 知识砖 ${total} 块保留备查</span>
-            <button class="btn small primary" data-focus="${esc(course.slug)}">${actionLabel}</button></div>
+            <div class="actions" style="margin-left:auto">${archiveControls(course)}
+            <button class="btn small primary" data-focus="${esc(course.slug)}">${actionLabel}</button></div></div>
           ${course.warning ? `<div class="meta">${esc(course.warning)}</div>` : ""}
         </div>`;
       }
@@ -507,9 +593,11 @@
       return `<div class="sprint-card course-summary">
         <div class="scc-hd"><b>${esc(course.name)}</b>
           ${mode === "memorization" ? badge("amber", "抽背翻卡") : badge("slate", "笔试主线")}
+          ${archiveBadge(course)}
           <span class="meta">知识砖 ${total} 块 · 已掌握 ${counts.green || 0}
             · 薄弱/待复盘 ${(Number(counts.red || 0) + Number(counts.yellow || 0))} · ${modeNote}</span>
-          <button class="btn small primary" data-focus="${esc(course.slug)}">${actionLabel}</button></div>
+          <div class="actions" style="margin-left:auto">${archiveControls(course)}
+          <button class="btn small primary" data-focus="${esc(course.slug)}">${actionLabel}</button></div></div>
         ${distbar(counts)}
         ${course.warning ? `<div class="meta">${esc(course.warning)}</div>` : ""}
       </div>`;
@@ -522,10 +610,11 @@
       const checklist = independent.checklist || [];
       const done = checklist.filter(item=>item && item.done).length;
       return `<div class="sprint-card course-summary">
-        <div class="scc-hd"><b>${esc(card.name)}</b> ${badge("blue", "独立备考")}
+        <div class="scc-hd"><b>${esc(card.name)}</b> ${badge("blue", "独立备考")} ${archiveBadge(card)}
           <span class="meta">${esc(examDateText(card) || "未设置考试日期")} ·
             ${esc(examCountdownText(card))} · 清单 ${done}/${checklist.length}</span>
-          <button class="btn small primary" data-focus="${esc(card.slug)}">查看考前卡片</button></div>
+          <div class="actions" style="margin-left:auto">${archiveControls(card)}
+          <button class="btn small primary" data-focus="${esc(card.slug)}">查看考前卡片</button></div></div>
         <div class="meta">不展示知识砖掌握度；合订本与全文检索继续保留。</div>
       </div>`;
     }).join("");
@@ -535,9 +624,9 @@
     if(!(cards || []).length) return "";
     return `<div class="sec-title" style="margin-top:10px">免考空间（${cards.length}）</div>` +
       cards.map(card=>`<div class="sprint-card course-summary">
-        <div class="scc-hd"><b>${esc(card.name)}</b> ${badge("slate", "免考空间")}
+        <div class="scc-hd"><b>${esc(card.name)}</b> ${badge("slate", "免考空间")} ${archiveBadge(card)}
           <span class="meta">不计入复习队列与总进度；用右侧下拉切回其他模式即恢复。</span>
-          ${modeSelect(card.slug, "none")}</div>
+          <div class="actions" style="margin-left:auto">${archiveControls(card)}${modeSelect(card.slug, "none")}</div></div>
       </div>`).join("");
   }
 
@@ -1300,7 +1389,7 @@
       .filter(row=>row.review_mode === "none");
     if(!focusCourse){
       if(!courses.length && !independent.length && !exempt.length){
-        box.innerHTML = `<div class="empty">还没有知识砖。先到「空间与资料」导入讲义，或打开 Note Studio 生成笔记。
+        box.innerHTML = `<div class="empty">当前没有活跃备考科目；已考完/归档科目可点右上角「已结课 / 归档」查看并重新激活复习。若尚未导入资料，可先到「空间与资料」导入讲义或打开 Note Studio 生成笔记。
           <div class="empty-actions">${F.emptyButton("spaces", "去导入资料", true)}</div></div>`;
         F.bindEmptyActions(box);
         return;
@@ -1311,6 +1400,7 @@
         btn.onclick = ()=>focusOn(panel, btn.dataset.focus);
       });
       bindFocusCommon(box, panel);
+      bindArchiveControls(box, panel);
       return;
     }
     const mode = modeOf(focusCourse);
@@ -1423,6 +1513,7 @@
   }
 
   function renderAll(panel){
+    syncArchiveToggle(panel);
     renderPills(panel);
     renderSprint(panel);
     renderRecall(panel);
@@ -1483,16 +1574,18 @@
 
   async function load(panel){
     try{
+      const suffix = archiveQuery();
       const [sprint, recall, modes] = await Promise.all([
-        F.api("/api/sprint"), F.api("/api/recall"),
-        F.api("/api/review_modes").catch(()=>({
+        F.api("/api/sprint" + suffix), F.api("/api/recall" + suffix),
+        F.api("/api/review_modes" + suffix).catch(()=>({
           modes: DEFAULT_MODES, labels: {}, courses: [], independent: []}))]);
       SPRINT = sprint || {courses: []};
       RECALL = recall || {due: [], upcoming: []};
       MODES = modes || {modes: DEFAULT_MODES, labels: {},
         courses: [], independent: []};
       if(focusCourse && !(SPRINT.courses || []).some(item=>item.slug === focusCourse)
-          && !(MODES.independent || []).some(item=>item.slug === focusCourse)){
+          && !(MODES.independent || []).some(item=>item.slug === focusCourse)
+          && !(MODES.courses || []).some(item=>item.slug === focusCourse)){
         focusCourse = "";
       }
       renderAll(panel);
@@ -1577,9 +1670,9 @@
   const KP_READER_VERSION = (function(){
     try{
       const src = document.currentScript && document.currentScript.src;
-      if(!src) return "2.2.0";
-      return new URL(src, location.href).searchParams.get("v") || "2.2.0";
-    }catch(e){ return "2.2.0"; }
+      if(!src) return "2.3.0";
+      return new URL(src, location.href).searchParams.get("v") || "2.3.0";
+    }catch(e){ return "2.3.0"; }
   })();
   let KP_READER_LOADING = null;
   function makeKpBridge(){

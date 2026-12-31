@@ -14,6 +14,49 @@
   let heatCollapsed = false;
   let page = 1;
   let BASKET_SUB_DONE = false;
+  let SHOW_ARCHIVED = false;
+
+  function archiveBadge(course){
+    if(!course) return "";
+    if(course.archived) return badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档");
+    return "";
+  }
+
+  function archiveControls(course){
+    if(!course || !course.slug) return "";
+    const slug = esc(course.slug);
+    const parts = [];
+    if(course.evergreen) parts.push(badge("amber", "常青参考"));
+    if(course.archived){
+      parts.push(`<button class="btn small" data-archive-action="reactivate" data-course="${slug}">重新激活复习</button>`);
+    }else{
+      parts.push(`<button class="btn ghost small" data-archive-action="complete" data-course="${slug}">标记已考完</button>`);
+    }
+    parts.push(`<button class="btn ghost small" data-archive-action="evergreen" data-course="${slug}">${course.evergreen ? "取消常青" : "设为常青"}</button>`);
+    return parts.join("");
+  }
+
+  function bindArchiveControls(root, panel){
+    root.querySelectorAll("[data-archive-action]").forEach(btn=>{
+      btn.onclick = async (ev)=>{
+        if(ev && ev.stopPropagation) ev.stopPropagation();
+        const action = btn.dataset.archiveAction;
+        const slug = btn.dataset.course;
+        if(!slug) return;
+        try{
+          if(action === "complete") await F.action("course.complete", {course: slug});
+          else if(action === "reactivate") await F.action("course.reactivate", {course: slug});
+          else await F.action("course.evergreen", {course: slug});
+          F.toast(action === "complete" ? "已标记为已考完"
+            : action === "reactivate" ? "已重新激活复习" : "已更新常青参考标签");
+          await load(panel);
+        }catch(err){
+          F.toast(err && err.message ? err.message : "操作失败");
+          await load(panel);
+        }
+      };
+    });
+  }
 
   function ensureSharedBasket(cb){
     if(window.FolioForgeExamBasket && window.FolioForgeItemCard){
@@ -22,7 +65,7 @@
       return Promise.resolve();
     }
     if(!window.__spSharedModulesPromise){
-      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.3.0") : "2.3.0";
       const loadJs = src => (F && typeof F.loadScript === "function"
         ? F.loadScript(src)
         : new Promise((resolve, reject)=>{
@@ -80,6 +123,8 @@
           <div class="actions" style="margin-left:auto">
             <select id="sp-heat-course"><option value="">全部课程</option></select>
             <button class="btn ghost small" id="sp-heat-fold">收起明细</button>
+            <button class="btn ghost small" id="sp-board-archive-toggle" type="button"
+              aria-pressed="false" title="默认只展示活跃备考科目；切换后查看已结课/归档知识砖">已结课 / 归档</button>
             <button class="btn small" id="sp-board-rebuild">生成知识砖</button>
           </div></div>
         <div id="sp-heatmap"><div class="empty">加载中…</div></div>
@@ -142,6 +187,17 @@
         await load(panel);
       }catch(err){ F.toast(err.message); }
     };
+    const archiveToggle = panel.querySelector("#sp-board-archive-toggle");
+    if(archiveToggle){
+      archiveToggle.onclick = async ()=>{
+        SHOW_ARCHIVED = !SHOW_ARCHIVED;
+        archiveToggle.classList.toggle("active", SHOW_ARCHIVED);
+        archiveToggle.setAttribute("aria-pressed", SHOW_ARCHIVED ? "true" : "false");
+        archiveToggle.textContent = SHOW_ARCHIVED ? "返回活跃备考" : "已结课 / 归档";
+        heatCourse = "";
+        await load(panel);
+      };
+    }
   }
 
   function zeroCounts(){
@@ -195,7 +251,7 @@
     const select = panel.querySelector("#sp-heat-course");
     const fold = panel.querySelector("#sp-heat-fold");
     if(!(BOARD.courses || []).length){
-      box.innerHTML = `<div class="empty">还没有空间。先到「空间与资料」新建空间或加载演示数据。
+      box.innerHTML = `<div class="empty">当前没有活跃备考科目；已考完/归档科目可点右上角「已结课 / 归档」查看。也可先到「空间与资料」新建空间或加载演示数据。
         <div class="empty-actions">${F.emptyButton("spaces", "去空间")}</div></div>`;
       F.bindEmptyActions(box);
       return;
@@ -208,8 +264,14 @@
       return;
     }
     const courses = aggregate();
-    const names = Object.values(courses).sort((a,b)=>
-      String(a.name).localeCompare(String(b.name)));
+    const metaBySlug = {};
+    (BOARD.courses || []).forEach(course=>{ metaBySlug[course.slug] = course; });
+    const names = Object.values(courses).sort((a,b)=>{
+      const ma = metaBySlug[a.slug] || {}, mb = metaBySlug[b.slug] || {};
+      return (Number(Boolean(mb.evergreen)) - Number(Boolean(ma.evergreen)))
+        || (Number(Boolean(ma.archived)) - Number(Boolean(mb.archived)))
+        || String(a.name).localeCompare(String(b.name));
+    });
     if(!names.some(row=>row.slug === heatCourse)) heatCourse = "";
     select.innerHTML = `<option value="">全部课程</option>` +
       names.map(row=>`<option value="${esc(row.slug)}"
@@ -333,9 +395,11 @@
         .reduce((sum,key)=>sum + counts[key], 0);
       return `<div class="sprint-card course-summary">
         <div class="scc-hd"><b>${esc(course.name)}</b>
+          ${archiveBadge(course)}
           <span class="meta">${total} 块 · ${entry.lectures.length} 讲 ·
             红 ${counts.red} / 黄 ${counts.yellow} / 绿 ${counts.green} / 未评 ${counts.unrated}</span>
-          <button class="btn small" data-board-focus="${esc(course.slug)}">查看砖块</button></div>
+          <div class="actions" style="margin-left:auto">${archiveControls(course)}
+          <button class="btn small" data-board-focus="${esc(course.slug)}">查看砖块</button></div></div>
         <div class="distbar">${["red", "yellow", "green", "unrated"].map((key, index)=>{
           const cls = ["red", "amber", "green", "gray"][index];
           const width = total ? (counts[key] / total * 100).toFixed(2) : 0;
@@ -346,6 +410,7 @@
     box.querySelectorAll("[data-board-focus]").forEach(btn=>{
       btn.onclick = ()=>setCourse(panel, btn.dataset.boardFocus);
     });
+    bindArchiveControls(box, panel);
   }
 
   function renderList(panel){
@@ -354,7 +419,7 @@
     const box = panel.querySelector("#sp-board-list");
     const sub = panel.querySelector("#sp-board-sub");
     if(!(BOARD.courses || []).length){
-      box.innerHTML = `<div class="empty">还没有空间。先到「空间与资料」新建空间或加载演示数据。</div>`;
+      box.innerHTML = `<div class="empty">当前没有活跃备考科目；已考完/归档科目可点右上角「已结课 / 归档」查看。</div>`;
       return;
     }
     const filtering = Boolean(filter.q || filter.kind || filter.status || filter.lecture);
@@ -463,7 +528,7 @@
 
   async function load(panel){
     try{
-      BOARD = await F.api("/api/board");
+      BOARD = await F.api("/api/board" + (SHOW_ARCHIVED ? "?include_archived=1" : ""));
       if(heatCourse && !(BOARD.courses || []).some(item=>item.slug === heatCourse)){
         heatCourse = "";
       }

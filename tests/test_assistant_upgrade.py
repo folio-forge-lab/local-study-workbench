@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -80,7 +80,7 @@ class BaseFixture(unittest.TestCase):
         self.dropped_id = noise["id"]
         save_json(self.wb / "ddls.json", items)
 
-    def _router(self, replies, **llm_extra):
+    def _router(self, replies, now=None, **llm_extra):
         config = {"enabled": True, "mode": "cli",
                   "cli": {"command": [sys.executable, "-c", "print('x')"]}}
         config.update(llm_extra)
@@ -88,7 +88,9 @@ class BaseFixture(unittest.TestCase):
         payload["llm"] = config
         save_json(self.wb / "workspace.json", payload)
         llm = FakeLLM(replies)
-        return CommandRouter(Workspace.open(self.wb), llm=llm), llm
+        router = CommandRouter(Workspace.open(self.wb), llm=llm,
+                               now_provider=(lambda: now) if now else None)
+        return router, llm
 
     def _item(self, ddl_id):
         rows = load_json(self.wb / "ddls.json")
@@ -97,7 +99,8 @@ class BaseFixture(unittest.TestCase):
 
 class DdlLookupTests(BaseFixture):
     def test_exact_id_lookup_and_course_normalization(self):
-        router, _llm = self._router([])
+        # 固定在考试结束前，验证未过期考试在默认列表中可见。
+        router, _llm = self._router([], now=datetime(2026, 12, 31, 9, 0))
         ok, _msg, result, _err = router._execute("ddl_get",
                                                  {"id": self.exam_id})
         self.assertTrue(ok)
@@ -137,7 +140,7 @@ class DdlLookupTests(BaseFixture):
         self.assertEqual(len(router.llm.calls), 0)
 
     def test_exam_list_returns_location_and_excerpt_fields(self):
-        router, _llm = self._router([])
+        router, _llm = self._router([], now=datetime(2026, 12, 31, 9, 0))
         ok, _msg, result, _err = router._execute(
             "ddl_list", {"kind": "exam", "status": "pending"})
         self.assertTrue(ok)

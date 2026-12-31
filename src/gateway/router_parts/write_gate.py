@@ -324,6 +324,23 @@ class WriteGateMixin:
                             % (name, binding.course_slug))
                 return ("恢复课程空间「%s」(%s)：恢复到活跃列表与统计"
                         % (name, binding.course_slug))
+            if action in ("course_complete", "exam_archive"):
+                _workspace, binding = self._find_course_any(args)
+                name = binding.display_name or binding.course_slug
+                return ("标记「%s」(%s) 已考完/归档：退出主动推送与默认活跃队列"
+                        "（保留全部历史数据，可 course_reactivate 重新激活复习）"
+                        % (name, binding.course_slug))
+            if action in ("course_reactivate", "exam_reactivate"):
+                _workspace, binding = self._find_course_any(args)
+                name = binding.display_name or binding.course_slug
+                return ("重新激活「%s」(%s) 的复习（写入 review_active 标记，"
+                        "不会被自动过期兜底再次隐藏）"
+                        % (name, binding.course_slug))
+            if action == "course_evergreen":
+                _workspace, binding = self._find_course_any(args)
+                name = binding.display_name or binding.course_slug
+                return "切换「%s」(%s) 的常青参考标签" % (
+                    name, binding.course_slug)
             if action == "memory_add":
                 text = " ".join(str(args.get("text") or "").split()).strip()
                 return ("新增长期记忆：「%s」" % text[:120]) if text else ""
@@ -518,6 +535,12 @@ class WriteGateMixin:
             return "归档课程空间 %s" % (args.get("course") or "")
         if action == "course_restore":
             return "恢复课程空间 %s" % (args.get("course") or "")
+        if action in ("course_complete", "exam_archive"):
+            return "标记已考完 %s" % (args.get("course") or "")
+        if action in ("course_reactivate", "exam_reactivate"):
+            return "重新激活复习 %s" % (args.get("course") or "")
+        if action == "course_evergreen":
+            return "设置常青参考 %s" % (args.get("course") or "")
         if action == "memory_add":
             return "新增长期记忆：%s" % str(args.get("text", ""))[:40]
         if action == "memory_delete":

@@ -266,7 +266,9 @@ class BriefTests(unittest.TestCase):
         self.assertIn("已逾期", markdown)
         self.assertIn("Problem Set 2 released (Demo)", markdown)
         self.assertIn("晴 20C 演示", markdown)
-        self.assertGreaterEqual(result["counts"]["overdue"], 2)
+        # 已过期考试默认退出早报提醒分桶（考完软归档），仅剩普通逾期待办。
+        self.assertGreaterEqual(result["counts"]["overdue"], 1)
+        self.assertNotIn("期中测验（演示）", markdown)
 
         plain = Path(result["paths"]["text"]).read_text(encoding="utf-8")
         self.assertNotIn("# ", plain)

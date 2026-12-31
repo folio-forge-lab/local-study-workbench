@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import course_archive
 from . import review_modes
 
 EXAM_TEXT_MARKERS = ("考试", "期末", "期中", "补考", "缓考", "机试", "机考", "笔试", "考核")
@@ -66,16 +67,19 @@ def is_exam_ddl(item: Any) -> bool:
     return "exam" in text.casefold()
 
 
-def load_exam_ddls(workspace: Any) -> list[dict[str, Any]]:
+def load_exam_ddls(workspace: Any, *, include_archived: bool = False
+                   ) -> list[dict[str, Any]]:
     raw = _read_json(Path(workspace.root) / "ddls.json", [])
     if not isinstance(raw, list):
         return []
+    hidden = {"dropped", "cancelled", "canceled", "deleted"}
+    if not include_archived:
+        hidden = hidden | {"archived"}
     rows: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict) or not is_exam_ddl(item):
             continue
-        if str(item.get("status") or "pending").strip().lower() in (
-                "dropped", "cancelled", "archived", "deleted"):
+        if str(item.get("status") or "pending").strip().lower() in hidden:
             continue
         rows.append(item)
     return rows
@@ -204,12 +208,24 @@ def _sprint_exam(workspace: Any, slug: str) -> dict[str, Any]:
     return exam if isinstance(exam, dict) else {}
 
 
-def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
+def collect_exam_catalog(workspace: Any, *, now: datetime | None = None,
+                         include_archived: bool = False
                          ) -> list[dict[str, Any]]:
-    """返回按日期+时段升序的考试清单（每门课一行，含时间/地点/来源/待办标记）。"""
+    """返回按日期+时段升序的考试清单（每门课一行，含时间/地点/来源/待办标记）。
+
+    默认只返回当前活跃备考科目；考完/归档/自动过期科目需 ``include_archived=True``。
+    """
     now = now or datetime.now()
-    resolved = review_modes.resolve_all(workspace)
-    bindings = list(workspace.courses)
+    resolved = course_archive.resolve_modes_all(workspace)
+    archive_states = course_archive.resolve_course_states(workspace, now=now)
+    if include_archived:
+        try:
+            bindings = list(workspace.courses_for(
+                workspace.semester_id, include_archived=True))
+        except Exception:  # noqa: BLE001
+            bindings = list(workspace.all_courses or workspace.courses)
+    else:
+        bindings = list(workspace.courses)
     metas: dict[str, dict[str, Any]] = {}
     keys_by_slug: dict[str, set[str]] = {}
     for binding in bindings:
@@ -218,7 +234,7 @@ def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
         keys_by_slug[binding.course_slug] = course_keys(binding, metas[binding.course_slug])
 
     events_by_slug: dict[str, list[dict[str, Any]]] = {}
-    for item in load_exam_ddls(workspace):
+    for item in load_exam_ddls(workspace, include_archived=include_archived):
         key = normalize_course_key(item.get("course"))
         matched = None
         if key:
@@ -232,6 +248,9 @@ def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
     rows: list[dict[str, Any]] = []
     for binding in bindings:
         slug = binding.course_slug
+        archive_info = archive_states.get(slug) or {}
+        if archive_info.get("archived") and not include_archived:
+            continue
         meta = metas.get(slug) or {}
         info = resolved.get(slug) or {}
         mode = str(info.get("review_mode") or review_modes.NO_EXAM_REVIEW_MODE)
@@ -353,6 +372,13 @@ def collect_exam_catalog(workspace: Any, *, now: datetime | None = None
             "in_todo": bool(events),
             "todo_ids": todo_ids,
             "todo_status": todo_status,
+            "archived": bool(archive_info.get("archived")),
+            "archive_state": str(archive_info.get("state") or "active"),
+            "archive_reason": str(archive_info.get("archive_reason") or ""),
+            "auto_archived": bool(archive_info.get("auto_archived")),
+            "review_active": bool(archive_info.get("review_active")),
+            "evergreen": bool(archive_info.get("evergreen")),
+            "exam_end_at": str(archive_info.get("exam_end_at") or ""),
         })
     rows.sort(key=lambda row: (
         row["date"],

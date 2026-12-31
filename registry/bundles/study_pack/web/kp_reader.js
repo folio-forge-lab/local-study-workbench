@@ -398,7 +398,7 @@
       return Promise.resolve();
     }
     if(!window.__spSharedModulesPromise){
-      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.2.0") : "2.2.0";
+      const ver = F && typeof F.pluginAssetVer === "function" ? F.pluginAssetVer("2.3.0") : "2.3.0";
       const loadJs = src => (F && typeof F.loadScript === "function"
         ? F.loadScript(src)
         : new Promise((resolve, reject)=>{

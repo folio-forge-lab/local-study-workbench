@@ -233,6 +233,14 @@ class CourseBinding:
     category: str = ""
     # 软归档：默认 False；归档后从活跃课程/统计隐藏，磁盘资料与历史完整保留。
     archived: bool = False
+    # 考完软归档状态：active / completed / archived（缺省空串按 active 兼容）。
+    archive_status: str = ""
+    # 手动重新激活复习：显式覆盖“考试结束时间已过”的自动兜底，不会被再次隐藏。
+    review_active: bool = False
+    # 常青参考标签（高数/线代等高频回看基础课）：归档视图优先置顶。
+    evergreen: bool = False
+    archived_at: str = ""
+    archived_by: str = ""
     # 复习视图模式：written / memorization / coding / independent / none；
     # 空串表示按数据兜底（有考试 -> written，无考试 -> none）。
     review_mode: str = ""
@@ -252,6 +260,11 @@ class CourseBinding:
             semester=_text(src.get("semester")).strip(),
             category=_text(src.get("category") or src.get("space_type")).strip(),
             archived=_bool(src.get("archived"), False),
+            archive_status=_text(src.get("archive_status")).strip().lower(),
+            review_active=_bool(src.get("review_active") or src.get("force_active"), False),
+            evergreen=_bool(src.get("evergreen"), False),
+            archived_at=_text(src.get("archived_at")),
+            archived_by=_text(src.get("archived_by")),
             review_mode=_text(src.get("review_mode")).strip().lower(),
             sources=[UpstreamSource.from_dict(item) for item in _list(src.get("sources"))
                      if isinstance(item, Mapping)],
@@ -289,6 +302,11 @@ class CourseBinding:
             "semester": self.semester,
             "category": self.category,
             "archived": self.archived,
+            "archive_status": self.archive_status,
+            "review_active": self.review_active,
+            "evergreen": self.evergreen,
+            "archived_at": self.archived_at,
+            "archived_by": self.archived_by,
             "review_mode": self.review_mode,
             "sources": [source.to_dict() for source in self.sources],
             "textbook": dict(self.textbook),
@@ -689,6 +707,12 @@ class DdlItem:
     # 可选起始时间（与 due 组成起止区间）；空串表示仅设截止时间。
     start_at: str = ""
     status: str = "pending"
+    # 考完软归档辅助字段：completed/archived 为归档语义，deleted 仅用于 ddl_delete。
+    review_active: bool = False
+    evergreen: bool = False
+    archived_at: str = ""
+    archived_by: str = ""
+    archive_mode: str = ""
     completed_at: str = ""
     completed_by: str = ""
     time_precision: str = ""
@@ -732,6 +756,11 @@ class DdlItem:
             due=_text(src.get("due")),
             start_at=_text(src.get("start_at")).strip(),
             status=_text(src.get("status"), "pending") or "pending",
+            review_active=_bool(src.get("review_active") or src.get("force_active"), False),
+            evergreen=_bool(src.get("evergreen"), False),
+            archived_at=_text(src.get("archived_at")),
+            archived_by=_text(src.get("archived_by")),
+            archive_mode=_text(src.get("archive_mode")).strip().lower(),
             completed_at=_text(src.get("completed_at")),
             completed_by=_text(src.get("completed_by")),
             time_precision=_text(src.get("time_precision")),
@@ -799,6 +828,11 @@ class DdlItem:
             "due": self.due,
             "start_at": self.start_at,
             "status": self.status,
+            "review_active": self.review_active,
+            "evergreen": self.evergreen,
+            "archived_at": self.archived_at,
+            "archived_by": self.archived_by,
+            "archive_mode": self.archive_mode,
             "completed_at": self.completed_at,
             "completed_by": self.completed_by,
             "time_precision": self.time_precision,

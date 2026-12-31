@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..common.atomic import atomic_write_json
+from ..common import course_archive
 from ..common.locking import FileLock
 from ..contracts.models import ContractError, DdlItem, load_ddls, span_moment
 from ..watchers.dates import parse_due as parse_due_text
@@ -187,7 +188,9 @@ def update_ddl(path: str | Path, ddl_id: Any,
                "location", "link", "note", "source_label", "time_precision",
                "completed_at", "completed_by", "repeat", "semester",
                "priority", "due_confirmed", "confirmed_at",
-               "raw_time_phrase", "source_ref"}
+               "raw_time_phrase", "source_ref",
+               "review_active", "evergreen", "archived_at", "archived_by",
+               "archive_mode"}
     unknown = set(fields) - allowed
     if unknown:
         raise PlannerError(f"不支持更新的字段：{sorted(unknown)}")
@@ -200,6 +203,9 @@ def update_ddl(path: str | Path, ddl_id: Any,
         raise PlannerError("DDL 标题不能为空。")
     if "repeat" in fields and fields["repeat"] is not None:
         fields["repeat"] = _normalize_repeat(fields["repeat"])
+    if "status" in fields and fields["status"] is not None:
+        fields["status"] = str(fields["status"]).strip().lower()
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     with _lock(path):
         items = load_items(path)
         item = next((entry for entry in items if entry.id == target_id), None)
@@ -210,8 +216,12 @@ def update_ddl(path: str | Path, ddl_id: Any,
                 continue
             if key == "source_ref":
                 setattr(item, key, dict(value) if isinstance(value, dict) else None)
-            elif key == "due_confirmed":
-                setattr(item, key, bool(value))
+            elif key in ("due_confirmed", "review_active", "evergreen"):
+                if isinstance(value, str):
+                    setattr(item, key, value.strip().lower() in (
+                        "1", "true", "yes", "on", "是"))
+                else:
+                    setattr(item, key, bool(value))
             else:
                 setattr(item, key, str(value).strip() if isinstance(value, str)
                         else value)
@@ -221,8 +231,24 @@ def update_ddl(path: str | Path, ddl_id: Any,
         if str(item.status or "") == "pending":
             item.completed_at = ""
             item.completed_by = ""
+            if fields.get("review_active") is True or "status" in fields:
+                item.archived_at = ""
+                item.archived_by = ""
+                item.archive_mode = ""
         if item.status == "completed" and not item.completed_at:
             item.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        if item.status == "completed" and not item.completed_by and \
+                "completed_by" not in fields:
+            item.completed_by = "manual"
+        if item.status == "archived":
+            if not item.archived_at:
+                item.archived_at = stamp
+            if not item.archived_by:
+                item.archived_by = "manual"
+            if not item.archive_mode:
+                item.archive_mode = "manual"
+            if "review_active" not in fields:
+                item.review_active = False
         item.validate()
         save_items(path, items)
     return item.to_dict()
@@ -349,20 +375,25 @@ def bucketize(path: str | Path, now: datetime | None = None,
     now = now or datetime.now()
     buckets: dict[str, list[dict[str, Any]]] = {
         "overdue": [], "within_24h": [], "within_7d": [], "later": []}
+    states, ws = course_archive.states_for_ddls_path(path, now)
     for item in load_items(path):
         if item.status != "pending" or _is_notice_kind(item):
+            continue
+        data = item.to_dict()
+        if course_archive.reminder_hidden(data, now, states, ws):
+            # 归档/重新激活复习科目的 DDL 与考完超过 2 小时的考试退出主动提醒分桶。
             continue
         anchor = reminder_moment(item)
         if anchor is None:
             continue
         if anchor < now:
-            buckets["overdue"].append(item.to_dict())
+            buckets["overdue"].append(data)
         elif anchor <= now + timedelta(hours=24):
-            buckets["within_24h"].append(item.to_dict())
+            buckets["within_24h"].append(data)
         elif anchor <= now + timedelta(days=7):
-            buckets["within_7d"].append(item.to_dict())
+            buckets["within_7d"].append(data)
         else:
-            buckets["later"].append(item.to_dict())
+            buckets["later"].append(data)
     def _bucket_key(entry: dict[str, Any]):
         anchor = reminder_moment(entry) or datetime.max
         return (anchor, str(entry.get("due") or ""),
@@ -381,7 +412,16 @@ def list_ddls(path: str | Path, *, bucket: str = "all",
     if bucket == "all":
         items = load_items(path)
     elif bucket == "pending":
-        items = [item for item in load_items(path) if item.status == "pending"]
+        moment = now or datetime.now()
+        states, ws = course_archive.states_for_ddls_path(path, moment)
+        items = []
+        for item in load_items(path):
+            if item.status != "pending":
+                continue
+            data = item.to_dict()
+            if course_archive.reminder_hidden(data, moment, states, ws):
+                continue
+            items.append(item)
     else:
         key = {"overdue": "overdue", "24h": "within_24h",
                "7d": "within_7d"}[bucket]

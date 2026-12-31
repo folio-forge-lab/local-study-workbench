@@ -20,8 +20,10 @@ UNDO_WORDS = {"撤回", "undone", "undo", "撤销", "回滚"}
 WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify", "plugin_command",
                  "timetable_add", "timetable_update", "timetable_delete",
-                 "course_archive", "course_restore", "memory_add",
-                 "memory_delete", "memory_note_add", "undo_last"}
+                 "course_archive", "course_restore",
+                 "course_complete", "course_reactivate", "course_evergreen",
+                 "exam_archive", "exam_reactivate",
+                 "memory_add", "memory_delete", "memory_note_add", "undo_last"}
 LIGHT_WRITE_FIELDS = {"title", "location", "note", "notes"}
 DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived", "deleted"}
 # 同会话 in-flight 去重：重复到达的完全相同自然语言消息直接返回提示，

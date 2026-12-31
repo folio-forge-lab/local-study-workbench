@@ -44,7 +44,9 @@ READ_ACTIONS = ("status", "today", "ddl_list", "ddl_get", "exam_list",
 WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "brick_mark", "queue_notify", "timetable_add",
                  "timetable_update", "timetable_delete", "course_archive",
-                 "course_restore", "memory_add", "memory_delete",
+                 "course_restore", "course_complete", "course_reactivate",
+                 "course_evergreen", "exam_archive", "exam_reactivate",
+                 "memory_add", "memory_delete",
                  "memory_note_add", "undo_last")
 LIGHT_ACTIONS = ("memory_note_add",)
 TOOL_LOG_LIMIT = 30
@@ -160,6 +162,13 @@ AGENT_SYSTEM = (
     "时段未知只写日期并标 time_precision=\"date_only\"，严禁编造精确时间。"
     "回答课表问题前可先用只读 timetable "
     "工具核实当前周或指定周的课表实况。\n"
+    "考完软归档：exam_list / ddl_list 默认不返回已归档/已过期考试（结束时间已过超过 2 小时"
+    "或手动标记完成/归档），查完整历史需显式传 include_archived=true；ddl_update 支持 "
+    "status=archived（软归档，与 deleted 严格区分）或 status=completed 标记已考完，"
+    "review_active=true（或 force_active=true）重新激活复习且不会被自动兜底再次隐藏，"
+    "evergreen=true 标记常青参考；search_knowledge 默认仍检索已归档科目的知识砖。"
+    "用户泛指“安排今天复习”时只针对活跃科目；显式点名已归档科目（如“复习一下线代”）"
+    "时不受归档状态拦截，正常调用题库/笔记/模考流程。\n"
     "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
 )
 
@@ -523,8 +532,9 @@ class AgentEngine:
     def _tool_catalog(self) -> tuple[str, str, str]:
         read_tools = [
             "status", "today",
-            "ddl_list(args: status=pending|done|dropped|all（默认 pending，按时间升序；"
-            "默认不返回 dropped）, kind?, keyword?, course?, id? 显式传 id 等于精确直查, "
+            "ddl_list(args: status=pending|done|dropped|archived|all（默认 pending，按时间升序；"
+            "默认不返回 dropped 与已归档/已过期考试）, include_archived?（默认 false，"
+            "true 可查已归档/已过期/已考完历史）, kind?, keyword?, course?, id? 显式传 id 等于精确直查, "
             "limit?=20, offset?=0；返回 total/returned/next_offset；查某课程历史/全部待办"
             "必须 bucket=all 并传 course)",
             "ddl_get(args: id；按 #id 精确直查单条 DDL，绕过 kind/status/分页过滤；"
@@ -535,7 +545,8 @@ class AgentEngine:
             "confidence/status；未配置学号或规则歧义时明确返回状态，严禁瞎猜)",
             "exam_list（只读考试清单：合并 course_meta + ddls 考试事件，"
             "带 id/course/kind/status/title/start_at/end_at/time_precision/location/"
-            "notes/source_excerpt/日期时段地点/来源/in_todo；问考试或加入待办先查它）",
+            "notes/source_excerpt/日期时段地点/来源/in_todo；默认不返回已归档/已过期考试，"
+            "include_archived=true 可查完整历史；问考试或加入待办先查它）",
             "timetable(args: week?；只读当前周或指定教学周的课表)",
             "memory_list（查看长期记忆条目与上限）",
             "brick_search(args: query)",
@@ -549,7 +560,9 @@ class AgentEngine:
             ]
         write_tools = [
             "ddl_add(args: course,title,due,start_at?,kind?,place?,location?)",
-            "ddl_update(args: id + 要改的字段，含 title/due/start_at/kind/place/location/note；"
+            "ddl_update(args: id + 要改的字段，含 title/due/start_at/kind/place/location/note/"
+            "status=archived|completed|pending/review_active/evergreen；"
+            "review_active=true 重新激活复习，status=archived 软归档（与 deleted 区分）；"
             "单条 title/location/note 属 L1 可直接 tool 调用，其余走 confirm)",
             "ddl_complete(args: id)",
             "ddl_delete(args: id)",
@@ -563,6 +576,9 @@ class AgentEngine:
             "timetable_delete(args: id|title, stop_from_week?)",
             "course_archive(args: course=slug或名称)",
             "course_restore(args: course=slug或名称)",
+            "course_complete(args: course=slug或名称；标记已考完/软归档并退出主动推送)",
+            "course_reactivate(args: course=slug或名称；重新激活复习，写入 review_active)",
+            "course_evergreen(args: course=slug或名称, evergreen?；设置常青参考标签)",
             "memory_add(args: text)",
             "memory_delete(args: id)",
             "memory_note_add(args: text；L1 自动追加非敏感偏好/课程别名到 "

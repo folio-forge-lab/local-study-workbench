@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ...common import course_archive
 from ...common.workspace import Workspace
 from ...planner import list_ddls
 from .common import (
@@ -445,11 +447,22 @@ def _search_safe_collect(fn) -> list[dict[str, Any]]:
 
 
 def search_all(workspace: Workspace, query: str,
-               *, limit: int = 40) -> dict[str, Any]:
-    """跨学期 / 跨插件统一搜索：讲次、砖块、资料、DDL、资讯、剪藏、习惯与题库。"""
+               *, limit: int = 40, course: str = "",
+               archive_status: str = "",
+               now: datetime | None = None) -> dict[str, Any]:
+    """跨学期 / 跨插件统一搜索：讲次、砖块、资料、DDL、资讯、剪藏、习惯与题库。
+
+    默认对已归档科目保持全量检索（archive_status 留空 = 全部）；
+    可选 archive_status=active|archived 或 course=<slug/名称> 过滤。
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     text = str(query or "").strip()
+    course_filter = str(course or "").strip()
+    archive_filter = str(archive_status or "").strip().lower()
+    if archive_filter not in ("active", "archived"):
+        archive_filter = ""
+    moment = now or datetime.now()
     empty_categories = [{"id": key, "label": label, "count": 0}
                         for key, label in SEARCH_CATEGORIES]
     if len(text) < 1:
@@ -464,11 +477,40 @@ def search_all(workspace: Workspace, query: str,
     per_semester = max(6, limit // max(1, len(semesters)))
     per_source = max(4, limit // 3)
     tasks: list[tuple[str, Any]] = []
+    # 归档状态解析 + 别名表（默认包含已归档课程，保证旧课知识砖可检索）。
+    archive_lookup: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in semesters:
         semester_id = str(entry["id"])
-        view = workspace if semester_id == active_sid else Workspace.open(
-            workspace.root, semester=semester_id)
-        for binding in view.courses:
+        if semester_id == active_sid:
+            view = workspace
+        else:
+            try:
+                view = Workspace.open(workspace.root, semester=semester_id,
+                                      include_archived=True)
+            except Exception:  # noqa: BLE001 - 旧学期读取容错
+                view = workspace
+        try:
+            states = course_archive.resolve_course_states(view, now=moment)
+        except Exception:  # noqa: BLE001 - 归档解析失败按全部活跃处理
+            states = {}
+        for slug, info in states.items():
+            archive_lookup[(semester_id, course_archive.normalize_course_key(slug))] = info
+            for alias in (info.get("name"),):
+                key = course_archive.normalize_course_key(alias)
+                if key:
+                    archive_lookup[(semester_id, key)] = info
+        try:
+            bindings = view.courses_for(semester_id, include_archived=True)
+        except Exception:  # noqa: BLE001
+            bindings = list(getattr(view, "courses", []) or [])
+        for binding in bindings:
+            info = states.get(binding.course_slug) or {}
+            for alias in (binding.course_slug, binding.display_name,
+                          getattr(binding, "prefix", "")):
+                key = course_archive.normalize_course_key(alias)
+                if key and info:
+                    archive_lookup[(semester_id, key)] = info
+        for binding in bindings:
             def legacy(view=view, binding=binding, sid=semester_id):
                 rows: list[dict[str, Any]] = []
                 for collector in (_lecture_hits, _brick_hits, _material_hits):
@@ -515,6 +557,52 @@ def search_all(workspace: Workspace, query: str,
             if not row.get("semester_id"):
                 row["semester_id"] = sid or active_sid
             all_items.append(row)
+
+    def _info_for(row: dict[str, Any]) -> dict[str, Any] | None:
+        sid = str(row.get("semester_id") or active_sid)
+        for key in (row.get("course"), row.get("course_name")):
+            norm = course_archive.normalize_course_key(key)
+            if norm and (sid, norm) in archive_lookup:
+                return archive_lookup[(sid, norm)]
+        return None
+
+    course_keys = set()
+    if course_filter:
+        needle = course_archive.normalize_course_key(course_filter)
+        if needle:
+            course_keys.add(needle)
+        for (sid, key), info in archive_lookup.items():
+            if key == needle or (needle and (needle in key or key in needle)):
+                course_keys.add(course_archive.normalize_course_key(
+                    info.get("slug")))
+                course_keys.add(course_archive.normalize_course_key(
+                    info.get("name")))
+        course_keys = {key for key in course_keys if key}
+    filtered_items: list[dict[str, Any]] = []
+    for row in all_items:
+        info = _info_for(row)
+        row["course_archived"] = bool(info.get("archived")) if info else False
+        if info:
+            row["archive_state"] = str(info.get("state") or "active")
+            row["evergreen"] = bool(info.get("evergreen"))
+            row["review_active"] = bool(info.get("review_active"))
+        if archive_filter == "archived" and not row["course_archived"]:
+            continue
+        if archive_filter == "active" and row["course_archived"]:
+            continue
+        if course_filter:
+            matched = False
+            for key in (row.get("course"), row.get("course_name")):
+                norm = course_archive.normalize_course_key(key)
+                if norm and any(norm == needle_key or norm in needle_key
+                                or needle_key in norm
+                                for needle_key in course_keys):
+                    matched = True
+                    break
+            if not matched:
+                continue
+        filtered_items.append(row)
+    all_items = filtered_items
     sections: list[dict[str, Any]] = []
     counts: dict[str, int] = {key: 0 for key in SEARCH_SOURCE_LABELS}
     kept: list[dict[str, Any]] = []
@@ -590,4 +678,6 @@ def search_all(workspace: Workspace, query: str,
                    "count": category_counts.get(key, 0)}
                   for key, label in SEARCH_CATEGORIES]
     return {"ok": True, "q": text, "total": len(kept), "counts": counts,
-            "categories": categories, "groups": groups, "sections": sections}
+            "categories": categories, "groups": groups, "sections": sections,
+            "archive_status": archive_filter or "all",
+            "course": course_filter}
