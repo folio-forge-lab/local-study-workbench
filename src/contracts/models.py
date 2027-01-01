@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..common.paths import resolve_workspace_path
+
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SOURCE_KINDS = ("lecture", "recitation")
 SOURCE_LAYOUTS = ("core_output", "flat_dir")
@@ -1296,7 +1298,9 @@ class QuestionBank:
 # 文件加载入口
 # ---------------------------------------------------------------------------
 
-def load_course_bindings(path: str | Path) -> list[CourseBinding]:
+def load_course_bindings(path: str | Path,
+                         workspace_root: str | Path | None = None
+                         ) -> list[CourseBinding]:
     data = _load_json(path)
     if isinstance(data, Mapping):
         raw_courses = data.get("courses")
@@ -1306,6 +1310,14 @@ def load_course_bindings(path: str | Path) -> list[CourseBinding]:
         raise ContractError(f"{Path(path).name} 顶层必须是对象或数组。")
     bindings = [CourseBinding.from_dict(item) for item in _list(raw_courses)
                 if isinstance(item, Mapping)]
+    base = workspace_root
+    if base is None:
+        base = Path(path).expanduser().resolve().parent
+    for binding in bindings:
+        for source in binding.sources:
+            expanded = resolve_workspace_path(source.root, base)
+            if isinstance(expanded, str):
+                source.root = expanded
     for binding in bindings:
         binding.validate()
     return bindings

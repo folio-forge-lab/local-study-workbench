@@ -571,7 +571,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 existing = load_llm_config(data_dir)
                 config = with_kept_api_key(override, existing) \
                     if isinstance(override, dict) else existing
-            result = test_llm(config)
+            result = test_llm(config, workspace_root=data_dir)
             self._send_json(result)
             return
         if path == LLM_CONFIG_PATH:

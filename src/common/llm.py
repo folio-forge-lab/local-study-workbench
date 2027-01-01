@@ -38,6 +38,7 @@ from typing import Any, Protocol
 
 from .atomic import atomic_write_json
 from .locking import FileLock
+from .paths import expand_workspace_config_paths
 from .subprocess_utils import silent_subprocess_kwargs
 from .textio import decode_bytes, utf8_child_env
 
@@ -130,9 +131,16 @@ def _command_list(value: Any) -> list[str]:
     return []
 
 
-def normalize_llm_config(raw: Any) -> dict[str, Any]:
+def normalize_llm_config(raw: Any, *,
+                         workspace_root: str | Path | None = None
+                         ) -> dict[str, Any]:
     """回填默认值并兼容旧版字段，返回完整可写回的配置。"""
     raw = raw if isinstance(raw, dict) else {}
+    if workspace_root is not None:
+        expanded = expand_workspace_config_paths(
+            {"llm": raw}, workspace_root)
+        raw = expanded.get("llm") if isinstance(expanded, dict) else raw
+        raw = raw if isinstance(raw, dict) else {}
     http_raw = raw.get("http") if isinstance(raw.get("http"), dict) else {}
     cli_raw = raw.get("cli") if isinstance(raw.get("cli"), dict) else {}
 
@@ -217,19 +225,28 @@ def workspace_config_path(root: str | Path) -> Path:
     return Path(root).expanduser().resolve() / "workspace.json"
 
 
-def read_workspace_config(root: str | Path) -> dict[str, Any]:
+def read_workspace_config(root: str | Path, *,
+                          expand: bool = True) -> dict[str, Any]:
     path = workspace_config_path(root)
     try:
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    if not expand:
+        return payload
+    return expand_workspace_config_paths(payload, root)
 
 
 def load_llm_config(source: Any) -> dict[str, Any]:
     """接受 Workspace 实例或工作区根目录。"""
     if hasattr(source, "workspace"):
         raw = getattr(source, "workspace", None)
+        root = getattr(source, "root", None)
+        if isinstance(raw, dict) and root is not None:
+            expanded = expand_workspace_config_paths(raw, root)
+            raw = expanded if isinstance(expanded, dict) else raw
         return normalize_llm_config(raw.get("llm") if isinstance(raw, dict) else None)
     return normalize_llm_config(read_workspace_config(source).get("llm"))
 
@@ -258,7 +275,7 @@ def save_llm_config(root: str | Path, raw: Any) -> dict[str, Any]:
     state_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(str(state_dir / ".config.lock"), tag="workspace-config",
                   timeout=10.0):
-        payload = read_workspace_config(root)
+        payload = read_workspace_config(root, expand=False)
         if not payload:
             payload = {"schema_version": "1.0",
                        "workspace_name": root.name or "study-workspace"}
@@ -565,8 +582,10 @@ class CliChatLLM:
                                       system=system)
 
 
-def create_client(config: Any, *, require_enabled: bool = True) -> LLMClient | None:
-    config = normalize_llm_config(config)
+def create_client(config: Any, *, require_enabled: bool = True,
+                  workspace_root: str | Path | None = None
+                  ) -> LLMClient | None:
+    config = normalize_llm_config(config, workspace_root=workspace_root)
     if require_enabled and not config.get("enabled"):
         return None
     try:
@@ -592,12 +611,14 @@ def is_enabled(workspace_or_config: Any) -> bool:
     return client_for(workspace_or_config) is not None
 
 
-def test_llm(raw: Any, *, prompt: str = "这是一次连通性测试，请只回复 OK。") -> dict[str, Any]:
+def test_llm(raw: Any, *, prompt: str = "这是一次连通性测试，请只回复 OK。",
+             workspace_root: str | Path | None = None) -> dict[str, Any]:
     """对任意 llm 配置做一次真实调用；未启用也允许测试，便于向导先测后存。"""
-    config = normalize_llm_config(raw)
+    config = normalize_llm_config(raw, workspace_root=workspace_root)
     started = time.monotonic()
     try:
-        client = create_client(config, require_enabled=False)
+        client = create_client(config, require_enabled=False,
+                               workspace_root=workspace_root)
         if client is None:
             raise LLMError("配置不完整：请填写 HTTP 基址或 CLI 命令")
         reply = client.complete(prompt)

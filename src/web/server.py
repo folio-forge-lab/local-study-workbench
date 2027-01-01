@@ -1599,7 +1599,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 existing = load_llm_config(workspace)
                 config = with_kept_api_key(override, existing) \
                     if isinstance(override, dict) else existing
-                self._json(test_llm(config))
+                self._json(test_llm(config, workspace_root=workspace.root))
             elif path == "/api/llm/config":
                 raw = payload.get("llm") if isinstance(payload.get("llm"),
                                                        dict) else payload

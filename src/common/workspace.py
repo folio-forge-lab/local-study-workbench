@@ -53,6 +53,7 @@ def cache_set(key: tuple[Any, ...], value: Any) -> Any:
     return value
 
 from .atomic import atomic_write_json
+from .paths import expand_workspace_config_paths, resolve_workspace_path
 from . import semesters as semester_registry
 from ..contracts.models import (
     ContractError,
@@ -166,10 +167,12 @@ class Workspace:
         root = resolve_data_dir(data_dir)
         workspace = _read_json_tolerant(root / "workspace.json") if \
             (root / "workspace.json").is_file() else {}
+        workspace = expand_workspace_config_paths(workspace, root)
         courses_path = root / "courses.json"
         all_courses: list[CourseBinding] = []
         if courses_path.is_file():
-            all_courses = load_course_bindings(courses_path)
+            all_courses = load_course_bindings(courses_path,
+                                               workspace_root=root)
         registry = semester_registry.load_registry(root, all_courses)
         active = str(registry.get("active") or "")
         requested = semester_registry.resolve_id(registry, semester) \
@@ -412,7 +415,8 @@ class Workspace:
 
 
 def resolve_source_root(source: UpstreamSource, workspace_root: Path) -> Path:
-    root = Path(source.root).expanduser()
+    root = Path(str(resolve_workspace_path(source.root, workspace_root))
+                ).expanduser()
     if not root.is_absolute():
         root = (workspace_root / root).resolve()
     else:

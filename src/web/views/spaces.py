@@ -13,6 +13,7 @@ from urllib.parse import quote
 from ...common.atomic import atomic_write_json
 from ...common.locking import FileLock
 from ...common.workspace import Workspace, resolve_source_root
+from ...common.paths import resolve_workspace_path
 from .common import (
     AUDIO_SUFFIXES,
     MATERIAL_CATEGORIES,
@@ -342,7 +343,8 @@ def _media_root_for(workspace: Workspace, binding) -> Path | None:
     value = raw.get(binding.course_slug) or raw.get(binding.display_name or "")
     if not value:
         return None
-    base = Path(str(value)).expanduser()
+    base = Path(str(resolve_workspace_path(value, workspace.root))
+                ).expanduser()
     try:
         base = (base if base.is_absolute()
                 else workspace.root / base).resolve()
