@@ -758,13 +758,18 @@ class DdlItem:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "DdlItem":
         src = _dict(data)
+        status = _text(src.get("status"), "pending") or "pending"
+        # 兼容历史/上游写入的派生态 overdue：工作台以 pending + due 派生逾期，
+        # 读时归一化，避免旧数据或外部写入方把列表接口整份打挂。
+        if status.strip().lower() == "overdue":
+            status = "pending"
         return cls(
             id=_int(src.get("id"), 0),
             course=_text(src.get("course")),
             title=_text(src.get("title")),
             due=_text(src.get("due")),
             start_at=_text(src.get("start_at")).strip(),
-            status=_text(src.get("status"), "pending") or "pending",
+            status=status,
             review_active=_bool(src.get("review_active") or src.get("force_active"), False),
             evergreen=_bool(src.get("evergreen"), False),
             archived_at=_text(src.get("archived_at")),

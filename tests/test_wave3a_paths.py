@@ -346,3 +346,31 @@ class CoursesJsonExpansionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LegacyOverdueStatusCompatTests(unittest.TestCase):
+    def test_from_dict_normalizes_legacy_overdue_to_pending(self) -> None:
+        from src.contracts.models import DdlItem
+        item = DdlItem.from_dict({
+            "id": 81, "course": "demo-course", "title": "待办",
+            "due": "2026-12-31 23:59", "status": "overdue",
+        })
+        self.assertEqual(item.status, "pending")
+        item.validate()
+
+    def test_planner_loads_legacy_overdue_row_and_buckets_it(self) -> None:
+        import json, tempfile
+        from datetime import datetime
+        from pathlib import Path
+        from src.planner import ddl as planner_ddl
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ddls.json"
+            path.write_text(json.dumps([
+                {"id": 1, "course": "demo-course", "title": "旧逾期",
+                 "due": "2026-12-31 23:59", "status": "overdue"},
+            ], ensure_ascii=False), encoding="utf-8")
+            items = planner_ddl.load_items(path)
+            self.assertEqual([i.status for i in items], ["pending"])
+            buckets = planner_ddl.bucketize(
+                path, datetime(2027, 1, 1, 12, 0))
+            self.assertEqual([i["id"] for i in buckets["overdue"]], [1])
