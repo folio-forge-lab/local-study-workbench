@@ -5,8 +5,10 @@
 
 * 下载仅允许 http(s)，体积与条目数有上限；
 * 解压严格拦截绝对路径、``..`` 穿越与符号链接条目；
-* 安装前在暂存目录完成 ``plugin.json`` 与 ``host_api`` 校验，再原子移入
-  ``plugins/<id>/``；
+* 第三方插件安装前在暂存目录完成 ``plugin.json`` 与 ``host_api`` 校验，
+  再原子移入 ``plugins/<id>/``；
+* 官方插件单源直载 ``registry/bundles/<id>``：安装只校验包源并登记状态，
+  卸载只清残留副本与状态，绝不删除包源；
 * 卸载只删除插件代码目录，绝不触碰 ``<工作区>/plugin_data/``、
   ``clips/``、``habits/`` 等用户数据。
 """
@@ -301,13 +303,37 @@ def install_official(plugin_id: str, *, plugins_dir: str | Path | None = None,
                      data_dir: str | Path | None = None,
                      enable: bool = True,
                      catalog: dict[str, Any] | None = None) -> dict[str, Any]:
+    """官方插件单源直载：校验包源并登记启停状态，不再复制代码到安装区。"""
     entry = official_entry(plugin_id, catalog)
     bundle = (REPO_ROOT / entry["bundle_path"]).resolve()
-    result = _stage_and_install(bundle, _resolve_plugins_dir(plugins_dir),
-                                expected_id=plugin_id)
+    if not (bundle / "plugin.json").is_file():
+        raise PluginInstallError(f"官方包源缺失：{entry['bundle_path']}")
+    try:
+        manifest = load_manifest(bundle / "plugin.json")
+    except PluginError as exc:
+        raise PluginInstallError(str(exc)) from exc
+    root = _resolve_plugins_dir(plugins_dir)
+    if (root / plugin_id).exists():
+        raise PluginInstallError(f"插件 {plugin_id} 已安装；如需重装请先卸载。")
     if data_dir is not None:
-        ensure_state_entry(data_dir, plugin_id, enable)
-    return result
+        payload = _read_state(data_dir)
+        existing = payload["plugins"].get(plugin_id)
+        if isinstance(existing, dict) and existing.get("source") == "install":
+            raise PluginInstallError(
+                f"插件 {plugin_id} 已安装；如需重装请先卸载。")
+        if isinstance(existing, dict) and existing.get("source") in (
+                "default", "uninstalled", ""):
+            # 默认占位 / 已卸载条目：安装是显式动作，按请求落启停。
+            payload["plugins"][plugin_id] = {
+                "enabled": bool(enable),
+                "source": "install",
+                "updated_at": _stamp(),
+            }
+            _write_state(data_dir, payload)
+        else:
+            ensure_state_entry(data_dir, plugin_id, enable)
+    return {"id": plugin_id, "name": manifest.name,
+            "version": manifest.version, "path": str(bundle)}
 
 
 def install_from_zip_bytes(zip_bytes: bytes, *,
@@ -415,6 +441,29 @@ def install_from_catalog(plugin_id: str, *,
         return result
 
 
+def _mark_official_uninstalled(data_dir: str | Path, plugin_id: str) -> bool:
+    """官方插件卸载只落状态（disabled/uninstalled），包源永远保留。"""
+    payload = _read_state(data_dir)
+    plugins = payload["plugins"]
+    changed = False
+    entry = plugins.get(plugin_id)
+    if not isinstance(entry, dict) or entry.get("source") != "uninstalled" \
+            or entry.get("enabled") is not False:
+        plugins[plugin_id] = {
+            "enabled": False,
+            "source": "uninstalled",
+            "updated_at": _stamp(),
+        }
+        changed = True
+    auto = payload.get("auto_enabled") or []
+    if plugin_id in auto:
+        payload["auto_enabled"] = [item for item in auto if item != plugin_id]
+        changed = True
+    if changed:
+        _write_state(data_dir, payload)
+    return changed
+
+
 def uninstall(plugin_id: str, *, plugins_dir: str | Path | None = None,
               data_dir: str | Path | None = None) -> dict[str, Any]:
     plugin_id = str(plugin_id or "").strip()
@@ -422,18 +471,35 @@ def uninstall(plugin_id: str, *, plugins_dir: str | Path | None = None,
         raise PluginInstallError(f"插件 id 非法：{plugin_id!r}")
     root = _resolve_plugins_dir(plugins_dir)
     target = (root / plugin_id)
+    try:
+        official_entry(plugin_id)
+        is_official = True
+    except CatalogError:
+        is_official = False
+    registry_root = (REPO_ROOT / "registry").resolve()
     removed = False
     if target.exists():
+        resolved = target.resolve()
         try:
-            target.resolve().relative_to(root)
+            resolved.relative_to(root)
         except ValueError:
             raise PluginInstallError("插件目录越界，已拒绝删除。") from None
+        try:
+            resolved.relative_to(registry_root)
+        except ValueError:
+            pass
+        else:
+            raise PluginInstallError("官方包源为单源真值，拒绝删除。")
         if not target.is_dir():
             raise PluginInstallError("插件路径不是目录，已拒绝删除。")
         shutil.rmtree(target)
         removed = True
-    state_changed = (remove_state_entry(data_dir, plugin_id)
-                     if data_dir is not None else False)
+    if data_dir is not None:
+        state_changed = (_mark_official_uninstalled(data_dir, plugin_id)
+                         if is_official
+                         else remove_state_entry(data_dir, plugin_id))
+    else:
+        state_changed = False
     if not removed and not state_changed:
         raise PluginInstallError(f"插件 {plugin_id} 未安装。")
     return {"ok": True, "id": plugin_id, "removed": removed,
@@ -444,20 +510,20 @@ def uninstall(plugin_id: str, *, plugins_dir: str | Path | None = None,
 def restore_official_bundle(plugin_id: str,
                             plugins_dir: str | Path | None = None,
                             catalog: dict[str, Any] | None = None) -> bool:
-    """把官方包源补齐到安装目录（仅当目标缺失时）。"""
+    """官方插件单源直载：仅校验包源存在且清单合法，不再复制代码。
+
+    返回官方包源是否可用；默认安装区下官方源自动参与发现，调用方重新
+    discover 即可。``plugins_dir`` 仅为兼容旧调用签名保留。
+    """
     try:
         entry = official_entry(plugin_id, catalog)
     except CatalogError:
-        return False
-    root = _resolve_plugins_dir(plugins_dir)
-    target = root / plugin_id
-    if target.exists():
         return False
     bundle = (REPO_ROOT / entry["bundle_path"]).resolve()
     if not (bundle / "plugin.json").is_file():
         return False
     try:
-        _stage_and_install(bundle, root, expected_id=plugin_id)
-    except PluginInstallError:
+        load_manifest(bundle / "plugin.json")
+    except PluginError:
         return False
     return True

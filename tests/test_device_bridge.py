@@ -1041,11 +1041,8 @@ class DeviceBridgeWebTests(unittest.TestCase):
             self.assertIn(marker, html)
 
     def test_device_bridge_settings_panel_renders_qr_and_bind_code(self):
-        plugin_source = (ROOT / "plugins" / "device_bridge" / "web"
-                         / "settings.js").read_text(encoding="utf-8")
-        bundle_source = (ROOT / "registry" / "bundles" / "device_bridge"
+        plugin_source = (ROOT / "registry" / "bundles" / "device_bridge"
                          / "web" / "settings.js").read_text(encoding="utf-8")
-        self.assertEqual(plugin_source, bundle_source)
         for marker in ("qrBox(", "data-db-bind-code", "生成通道绑定码",
                        "/api/bridge/bind-code", "data-db-bind-result",
                        "固定域名隧道已配置", "WORKBENCH_TUNNEL_NAMED",

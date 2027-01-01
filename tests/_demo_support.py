@@ -10,23 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "examples" / "demo_workspace"
 DEMO_UPSTREAM = ROOT / "examples" / "demo_upstream"
 REGISTRY_BUNDLES = ROOT / "registry" / "bundles"
-OFFICIAL_PLUGINS = ("study_pack", "quick_inbox", "habit_pulse",
-                    "calendar_sync", "info_feed", "device_bridge",
-                    "snooker_rankings")
 
+# 官方插件单源直载：把 registry/bundles 注入 plugins 包搜索路径，
+# 测试可直接 `from plugins.<id> import ...`，无需物理副本。
+from src.plugins.loader import ensure_plugins_package_path  # noqa: E402
 
-def ensure_official_plugins() -> None:
-    """测试环境安装官方插件（等价于用户执行了一次官方安装）。"""
-    target = ROOT / "plugins"
-    for plugin_id in OFFICIAL_PLUGINS:
-        source = REGISTRY_BUNDLES / plugin_id
-        destination = target / plugin_id
-        if source.is_dir():
-            shutil.copytree(source, destination, dirs_exist_ok=True)
-            shutil.rmtree(destination / "__pycache__", ignore_errors=True)
-
-
-ensure_official_plugins()
+ensure_plugins_package_path()
 
 
 def copy_demo(base: Path) -> Path:

@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """插件清单发现与模块加载。
 
-标准布局：
+分层单源布局（同 id 按优先级去重，不报错）：
 
-    <仓库根>/plugins/<plugin_id>/plugin.json   声明式清单
-    <仓库根>/plugins/<plugin_id>/plugin.py     生命周期钩子与处理器
+    <仓库根>/plugins/<plugin_id>/          第三方已安装插件与显式本地覆盖
+    <仓库根>/registry/bundles/<plugin_id>/ 官方内置单源（git 跟踪，直载）
+    workspace.json.plugins.extra_dirs      工作区私有插件目录
 
-清单字段见 docs/data-contracts.md §7；模块加载失败不会让宿主崩溃，
+每个插件目录含 ``plugin.json`` 声明式清单与 ``plugin.py`` 生命周期钩子。
+官方内置源仅在有效安装目录为仓库默认 ``plugins/`` 且未设置
+``FOLIOFORGE_PLUGINS_DIR`` 覆盖时参与发现，自定义目录（如测试 tmp_path）
+保持隔离。清单字段见 docs/data-contracts.md §7；模块加载失败不会让宿主崩溃，
 错误会记录在注册表的 ``errors`` 中并以“未加载插件”的形式展示。
 """
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKBENCH_ROOT = REPO_ROOT
 DEFAULT_PLUGINS_DIR = REPO_ROOT / "plugins"
+OFFICIAL_BUNDLES_DIR = REPO_ROOT / "registry" / "bundles"
 PLUGINS_DIR_ENV = "FOLIOFORGE_PLUGINS_DIR"
 HOST_API_VERSION = "1.6"
 HOST_API_PARTS = (1, 6)
@@ -44,6 +49,19 @@ def plugins_root() -> Path:
     if override:
         return Path(override).expanduser().resolve()
     return DEFAULT_PLUGINS_DIR
+
+
+def official_bundles_active(plugins_dir: str | Path | None = None) -> bool:
+    """官方内置源是否参与发现/资源服务。
+
+    仅当有效安装目录解析为仓库默认 ``plugins/`` 且未设置环境变量覆盖时
+    开启；自定义目录（测试 tmp_path、便携安装区）保持隔离。
+    """
+    if (os.environ.get(PLUGINS_DIR_ENV) or "").strip():
+        return False
+    root = (Path(plugins_dir).expanduser().resolve()
+            if plugins_dir else DEFAULT_PLUGINS_DIR.resolve())
+    return root == DEFAULT_PLUGINS_DIR.resolve()
 
 
 def check_host_api(value: Any, *, plugin_id: str = "") -> str:
@@ -307,15 +325,24 @@ def load_manifest(path: Path, *, check_dir: bool = True) -> PluginManifest:
 
 def discover(plugins_dir: str | Path | None = None,
              errors: dict[str, str] | None = None,
-             extra_dirs: list[str | Path] | None = None
+             extra_dirs: list[str | Path] | None = None,
+             include_official_bundles: bool | None = None
              ) -> dict[str, PluginManifest]:
-    """扫描 ``plugins/<plugin_id>/plugin.json``，按 id 排序返回清单。
+    """按优先级扫描插件清单：``plugins/`` 覆盖 > 官方内置源 > ``extra_dirs``。
 
-    ``extra_dirs`` 是工作区 ``workspace.json.plugins.extra_dirs`` 声明的附加
-    目录（用于本机私有插件）；同 id 时主目录优先。单个插件的清单错误只记录到
-    ``errors``（按目录名），不影响其它插件与宿主。
+    ``include_official_bundles=None`` 时自动判定：有效安装目录为仓库默认
+    ``plugins/`` 且未设置 ``FOLIOFORGE_PLUGINS_DIR`` 覆盖才纳入
+    ``registry/bundles/``，自定义目录保持隔离。``extra_dirs`` 是工作区
+    ``workspace.json.plugins.extra_dirs`` 声明的附加目录（用于本机私有
+    插件）；同 id 按优先级去重。单个插件的清单错误只记录到 ``errors``
+    （按目录名），不影响其它插件与宿主。
     """
-    roots = [Path(plugins_dir) if plugins_dir else plugins_root()]
+    root = Path(plugins_dir) if plugins_dir else plugins_root()
+    if include_official_bundles is None:
+        include_official_bundles = official_bundles_active(root)
+    roots = [root]
+    if include_official_bundles and OFFICIAL_BUNDLES_DIR not in roots:
+        roots.append(OFFICIAL_BUNDLES_DIR)
     for item in extra_dirs or []:
         path = Path(item)
         if path not in roots:
@@ -420,7 +447,11 @@ def _prepend_package_search_path(package: Any, directory: Path) -> None:
 
 
 def ensure_plugins_package_path(plugins_dir: str | Path | None = None) -> None:
-    """把工作台插件目录注入顶层 ``plugins`` 包，避免外部同名包劫持搜索。"""
+    """把工作台插件目录注入顶层 ``plugins`` 包，避免外部同名包劫持搜索。
+
+    官方内置源启用时一并注入 ``registry/bundles``，使官方插件与测试直挂
+    的 ``plugins.<id>`` 导入共享同一模块实例。
+    """
     workspace_plugins = DEFAULT_PLUGINS_DIR.resolve()
     package = sys.modules.get("plugins")
     if package is None:
@@ -433,6 +464,10 @@ def ensure_plugins_package_path(plugins_dir: str | Path | None = None) -> None:
         package.__package__ = "plugins"
         sys.modules["plugins"] = package
     ordered = [workspace_plugins]
+    if official_bundles_active():
+        bundles = OFFICIAL_BUNDLES_DIR.resolve()
+        if bundles not in ordered:
+            ordered.append(bundles)
     if plugins_dir:
         target = Path(plugins_dir).expanduser().resolve()
         if target not in ordered:
@@ -504,7 +539,9 @@ def load_module(manifest: PluginManifest):
     try:
         ensure_workbench_import_path()
         ensure_plugins_package_path()
-        if manifest.directory.parent.resolve() == DEFAULT_PLUGINS_DIR.resolve():
+        single_source_roots = (DEFAULT_PLUGINS_DIR.resolve(),
+                               OFFICIAL_BUNDLES_DIR.resolve())
+        if manifest.directory.parent.resolve() in single_source_roots:
             _evict_foreign_plugin_modules(manifest)
             module = importlib.import_module(
                 f"plugins.{manifest.plugin_id}.{Path(manifest.entry).stem}")

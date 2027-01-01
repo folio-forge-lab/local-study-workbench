@@ -55,7 +55,11 @@ from ..plugins.health import (
     record_core_status,
     register_external_probes,
 )
-from ..plugins.loader import plugins_root
+from ..plugins.loader import (
+    OFFICIAL_BUNDLES_DIR,
+    official_bundles_active,
+    plugins_root,
+)
 from . import channel_bind
 from . import data
 from .assets_version import compute_asset_version
@@ -1184,6 +1188,9 @@ class WebHandler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return
         base = (self.server.plugins_dir / plugin_id).resolve()
+        if not base.is_dir() and \
+                official_bundles_active(self.server.plugins_dir):
+            base = (OFFICIAL_BUNDLES_DIR / plugin_id).resolve()
         if not base.is_dir():
             self._json({"ok": False, "error": "Not Found"}, status=404)
             return

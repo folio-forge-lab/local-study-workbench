@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -13,6 +14,7 @@ import urllib.request
 import zipfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
@@ -27,7 +29,12 @@ from src.plugins.catalog import (  # noqa: E402
     load_catalog,
     validate_catalog,
 )
-from src.plugins.loader import HOST_API_VERSION  # noqa: E402
+from src.plugins.loader import (  # noqa: E402
+    DEFAULT_PLUGINS_DIR,
+    HOST_API_VERSION,
+    OFFICIAL_BUNDLES_DIR,
+    discover,
+)
 from src.plugins.manager import (  # noqa: E402
     PluginInstallError,
     install_from_catalog,
@@ -35,6 +42,7 @@ from src.plugins.manager import (  # noqa: E402
     install_from_zip_bytes,
     install_from_url,
     resolve_source,
+    restore_official_bundle,
     uninstall,
 )
 from src.web.server import create_web_server  # noqa: E402
@@ -158,7 +166,10 @@ class InstallTests(unittest.TestCase):
     def test_official_install_then_uninstall_keeps_data(self) -> None:
         result = install_from_catalog("habit_pulse", plugins_dir=self.plugins,
                                       data_dir=self.wb, enable=True)
-        self.assertTrue((self.plugins / "habit_pulse" / "plugin.json").is_file())
+        # 单源直载：安装只校验包源并登记状态，不再产生物理副本。
+        self.assertEqual(result["path"],
+                         str(ROOT / "registry" / "bundles" / "habit_pulse"))
+        self.assertFalse((self.plugins / "habit_pulse").exists())
         state = json.loads((self.wb / "state" / "plugins.json").read_text(
             encoding="utf-8"))
         self.assertTrue(state["plugins"]["habit_pulse"]["enabled"])
@@ -172,13 +183,19 @@ class InstallTests(unittest.TestCase):
 
         outcome = uninstall("habit_pulse", plugins_dir=self.plugins,
                             data_dir=self.wb)
-        self.assertTrue(outcome["removed"])
+        self.assertFalse(outcome["removed"])
+        self.assertTrue(outcome["state_updated"])
         self.assertFalse((self.plugins / "habit_pulse").exists())
+        self.assertTrue(
+            (ROOT / "registry" / "bundles" / "habit_pulse" / "plugin.json")
+            .is_file())
         self.assertTrue(data_file.is_file())
         self.assertTrue(clips.is_file())
         state = json.loads((self.wb / "state" / "plugins.json").read_text(
             encoding="utf-8"))
-        self.assertNotIn("habit_pulse", state["plugins"])
+        self.assertFalse(state["plugins"]["habit_pulse"]["enabled"])
+        self.assertEqual(state["plugins"]["habit_pulse"]["source"],
+                         "uninstalled")
 
     def test_install_keeps_existing_enable_state(self) -> None:
         state_path = self.wb / "state" / "plugins.json"
@@ -208,20 +225,20 @@ class InstallTests(unittest.TestCase):
             "auto_enabled": ["study_pack"],
             "plugins": {"study_pack": {"enabled": True, "source": "auto"}},
         }), encoding="utf-8")
-        registry = PluginRegistry(self.wb, plugins_dir=self.plugins)
-        self.assertTrue(
-            (self.plugins / "study_pack" / "plugin.json").is_file())
+        # 默认安装区：官方单源直载，无需复制即可恢复启用状态。
+        registry = PluginRegistry(self.wb)
         self.assertTrue(registry.enabled("study_pack"))
         self.assertIsNotNone(registry.manifest("study_pack"))
+        self.assertFalse((self.plugins / "study_pack").exists())
 
     def test_legacy_learning_data_restores_study_pack(self) -> None:
         bricks = self.wb / "courses" / "demo" / "bricks"
         bricks.mkdir(parents=True)
         (bricks / "demo.bricks.json").write_text("{}", encoding="utf-8")
-        registry = PluginRegistry(self.wb, plugins_dir=self.plugins)
-        self.assertTrue(
-            (self.plugins / "study_pack" / "plugin.json").is_file())
+        registry = PluginRegistry(self.wb)
         self.assertTrue(registry.enabled("study_pack"))
+        self.assertIsNotNone(registry.manifest("study_pack"))
+        self.assertFalse((self.plugins / "study_pack").exists())
 
 
 class LocalDirInstallTests(unittest.TestCase):
@@ -439,8 +456,8 @@ class SetupApiTests(unittest.TestCase):
         self.wb = self.tmp / "wb"
         self.wb.mkdir()
         self.plugins = self.tmp / "plugins"
-        self.server = create_web_server(self.wb, host="localhost", port=0,
-                                        plugins_dir=self.plugins)
+        # 官方安装走默认安装区（单源直载），状态仍落在临时工作区。
+        self.server = create_web_server(self.wb, host="localhost", port=0)
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -478,8 +495,7 @@ class SetupApiTests(unittest.TestCase):
         result = self._post("/api/v1/plugins/install",
                             {"ids": ["habit_pulse"]})
         self.assertTrue(result["ok"])
-        self.assertTrue(
-            (self.plugins / "habit_pulse" / "plugin.json").is_file())
+        self.assertFalse((self.plugins / "habit_pulse").exists())
         installed = {item["id"]: item for item in result["installed"]}
         self.assertTrue(installed["habit_pulse"]["enabled"])
         self.assertFalse(result["setup"]["wizard_required"])
@@ -520,8 +536,7 @@ class GatewayPluginApiTests(unittest.TestCase):
         self.wb.mkdir()
         self.plugins = self.tmp / "plugins"
         self.gateway = create_gateway(self.wb, host="localhost", port=0,
-                                      token="api-token",
-                                      plugins_dir=self.plugins)
+                                      token="api-token")
         threading.Thread(target=self.gateway.serve_forever,
                          daemon=True).start()
         self.addCleanup(self.gateway.server_close)
@@ -556,6 +571,94 @@ class GatewayPluginApiTests(unittest.TestCase):
         self.assertTrue(completed["completed"])
         status = self._request("/api/v1/setup/status", token="api-token")
         self.assertTrue(status["setup"]["completed"])
+
+
+class SingleSourceTests(unittest.TestCase):
+    """官方单源直载：分层发现、测试隔离与包源保护。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = self.tmp / "wb"
+        self.wb.mkdir()
+        self.plugins = self.tmp / "plugins"
+
+    def test_default_discovery_includes_official_bundles(self) -> None:
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("FOLIOFORGE_PLUGINS_DIR", None)
+            manifests = discover()
+        for plugin_id in ("study_pack", "quick_inbox", "habit_pulse",
+                          "calendar_sync", "info_feed", "device_bridge",
+                          "snooker_rankings"):
+            self.assertIn(plugin_id, manifests)
+            self.assertIn(manifests[plugin_id].directory.parent,
+                          (DEFAULT_PLUGINS_DIR, OFFICIAL_BUNDLES_DIR))
+
+    def test_custom_plugins_dir_stays_isolated(self) -> None:
+        self.plugins.mkdir()
+        manifests = discover(self.plugins, {})
+        self.assertEqual(manifests, {})
+
+    def test_env_override_stays_isolated(self) -> None:
+        self.plugins.mkdir()
+        with patch.dict("os.environ",
+                        {"FOLIOFORGE_PLUGINS_DIR": str(self.plugins)}):
+            manifests = discover()
+        self.assertEqual(manifests, {})
+
+    def test_plugins_copy_overrides_bundle(self) -> None:
+        self.plugins.mkdir()
+        override = self.plugins / "study_pack"
+        override.mkdir()
+        payload = _manifest("study_pack", version="9.9.9")
+        (override / "plugin.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        (override / "plugin.py").write_text("\n", encoding="utf-8")
+        manifests = discover(self.plugins, {}, include_official_bundles=True)
+        self.assertEqual(manifests["study_pack"].version, "9.9.9")
+        self.assertEqual(manifests["study_pack"].directory, override)
+        self.assertIn("quick_inbox", manifests)
+
+    def test_restore_validates_without_copying(self) -> None:
+        self.assertTrue(restore_official_bundle("study_pack", self.plugins))
+        self.assertFalse((self.plugins / "study_pack").exists())
+        self.assertFalse(restore_official_bundle("no_such_plugin",
+                                                 self.plugins))
+
+    def test_official_uninstall_never_touches_bundle(self) -> None:
+        install_from_catalog("quick_inbox", data_dir=self.wb)
+        bundle = ROOT / "registry" / "bundles" / "quick_inbox"
+        before = {p.name: p.read_bytes()
+                  for p in bundle.rglob("*") if p.is_file()}
+        outcome = uninstall("quick_inbox", data_dir=self.wb)
+        self.assertTrue(outcome["ok"])
+        after = {p.name: p.read_bytes()
+                 for p in bundle.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+        state = json.loads((self.wb / "state" / "plugins.json").read_text(
+            encoding="utf-8"))
+        self.assertFalse(state["plugins"]["quick_inbox"]["enabled"])
+
+    def test_reinstall_after_uninstall_reenables(self) -> None:
+        install_from_catalog("habit_pulse", plugins_dir=self.plugins,
+                             data_dir=self.wb)
+        uninstall("habit_pulse", plugins_dir=self.plugins, data_dir=self.wb)
+        install_from_catalog("habit_pulse", plugins_dir=self.plugins,
+                             data_dir=self.wb, enable=True)
+        state = json.loads((self.wb / "state" / "plugins.json").read_text(
+            encoding="utf-8"))
+        self.assertTrue(state["plugins"]["habit_pulse"]["enabled"])
+        self.assertEqual(state["plugins"]["habit_pulse"]["source"], "install")
+
+    def test_install_overrides_default_placeholder(self) -> None:
+        # 默认安装区下注册表会预登记 default 占位条目；安装须显式启用。
+        PluginRegistry(self.wb)
+        install_from_catalog("habit_pulse", data_dir=self.wb, enable=True)
+        state = json.loads((self.wb / "state" / "plugins.json").read_text(
+            encoding="utf-8"))
+        self.assertTrue(state["plugins"]["habit_pulse"]["enabled"])
+        self.assertEqual(state["plugins"]["habit_pulse"]["source"], "install")
 
 
 if __name__ == "__main__":

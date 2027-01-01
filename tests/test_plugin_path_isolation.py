@@ -38,7 +38,7 @@ sys.path.insert(2, str(repo / "tests"))
 
 from src.plugins import PluginRegistry
 
-registry = PluginRegistry(workspace, plugins_dir=repo / "plugins")
+registry = PluginRegistry(workspace)
 state_dir = workspace / "state"
 state_dir.mkdir(parents=True, exist_ok=True)
 enabled = {pid: {"enabled": True, "source": "test"}
@@ -49,7 +49,7 @@ enabled = {pid: {"enabled": True, "source": "test"}
     "plugins": enabled,
 }, ensure_ascii=False), encoding="utf-8")
 
-registry = PluginRegistry(workspace, plugins_dir=repo / "plugins")
+registry = PluginRegistry(workspace)
 registry.bootstrap()
 loaded = {}
 for pid in sorted(registry.manifests):
@@ -63,7 +63,10 @@ missing = expected - set(loaded)
 if missing:
     raise SystemExit(f"missing plugins: {sorted(missing)}")
 for pid, path in loaded.items():
-    Path(path).resolve().relative_to((repo / "plugins").resolve())
+    resolved = Path(path).resolve()
+    resolved.relative_to(repo)
+    if external in resolved.parents:
+        raise SystemExit(f"hijacked by external host: {pid} -> {path}")
 if Path(sys.path[0]).resolve() != repo:
     raise SystemExit(f"sys.path[0] not workbench root: {sys.path[0]}")
 plugins = sys.modules.get("plugins")

@@ -6,6 +6,8 @@ import hashlib
 import threading
 from pathlib import Path
 
+from ..plugins.loader import OFFICIAL_BUNDLES_DIR, official_bundles_active
+
 _CACHE_LOCK = threading.Lock()
 _CACHE_ENTRY: tuple[Path | None, tuple[tuple[str, int, int], ...], str] | None = None
 _ASSET_SUFFIXES = (".js", ".css", ".json")
@@ -33,8 +35,13 @@ def _iter_watched_files(plugins_dir: Path | None) -> list[Path]:
             for item in sorted(sub_dir.rglob("*")):
                 if item.is_file() and item.suffix.lower() in _ASSET_SUFFIXES:
                     files.append(item)
+    plugin_roots: list[Path] = []
     if plugins_dir is not None and plugins_dir.is_dir():
-        for plugin_root in sorted(plugins_dir.iterdir()):
+        plugin_roots.append(plugins_dir)
+    if official_bundles_active(plugins_dir) and OFFICIAL_BUNDLES_DIR.is_dir():
+        plugin_roots.append(OFFICIAL_BUNDLES_DIR)
+    for plugins_root_dir in plugin_roots:
+        for plugin_root in sorted(plugins_root_dir.iterdir()):
             if not plugin_root.is_dir():
                 continue
             web_sub = plugin_root / "web"

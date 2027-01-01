@@ -24,6 +24,7 @@ from src.gateway import create_server as create_gateway  # noqa: E402
 from src.onboarding.course import create_course  # noqa: E402
 from src.plugins import PluginRegistry  # noqa: E402
 from src.web.server import create_web_server  # noqa: E402
+import _demo_support  # noqa: F401,E402 - 官方单源包路径
 from plugins.quick_inbox import commands, store  # noqa: E402
 
 PLUGIN_ID = "quick_inbox"

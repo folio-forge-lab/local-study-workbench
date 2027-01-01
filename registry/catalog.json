@@ -1,26 +1,26 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-21",
+  "updated_at": "2027-01-01",
   "plugins": [
     {
       "id": "study_pack",
       "name": "学习与考试（Study Pack）",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "host_api": "1.6",
       "category": "study",
-      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；做题检漏/梯度刷题 v2.2：教材目录树每章/每节新增「过知识点」速读器（精简速览 / 自测遮罩 / 整章连读 / 缺口诚实标注 / 独立旁挂已读进度），并与「刷本节」双向打通；保留 4 级题源、三层匹配、Markdown 分段协议异步 AI 任务与独立 drill_ui。",
+      "description": "知识砖看板、间隔复习、模拟考试与考前速查表；接收 Note Studio 推送的知识砖与题库。支持五档 review_mode（笔试 / 抽背 / 机试靶向 / 独立备考 / 免考空间）按考型定制视图。笔试主线首屏为「做题检漏」：统一 4 级题源（P1 真题 / P2 笔记例题与习题课 / P3 外部题库·OJ 梯度 / P4 AI 同构变式），按章梯度、笔记专练、跨章综合、真题模考与跨轮薄弱错题本；做题卡片带题源/阶段徽章、渐进提示、关联知识点抽屉（Top-3 砖完整正文 + 回放定位）与红黄绿自评回写；AI 变式仅用户主动触发并显式标记 ai_generated。抽背翻卡先测后看、红黄重练；机试看板复用 OJ 三步提示与题型矩阵；笔记栏内置合订本与资料汇编专区。v2.2：教材目录树每章/每节新增「过知识点」速读器（精简速览 / 自测遮罩 / 整章连读 / 缺口诚实标注 / 独立旁挂已读进度），并与「刷本节」双向打通。",
       "source_type": "official",
       "bundle_path": "registry/bundles/study_pack",
       "verified": true,
-      "updated_at": "2026-12-28"
+      "updated_at": "2027-01-01"
     },
     {
       "id": "quick_inbox",
-      "name": "灵感剪藏（Quick Inbox）",
+      "name": "灵感剪藏",
       "version": "1.0.0",
       "host_api": "1.6",
       "category": "capture",
-      "description": "随手记录一句话或网页链接，本地整理、归档，并可转存为空间里的 Markdown 资料。",
+      "description": "随时记录文本想法或网页链接，自动尝试抓取标题，并在本机整理、归档、转存为生活 / 项目空间的 Markdown 资料。",
       "source_type": "official",
       "bundle_path": "registry/bundles/quick_inbox",
       "verified": true
@@ -31,7 +31,7 @@
       "version": "1.0.0",
       "host_api": "1.6",
       "category": "life",
-      "description": "每日 / 每周习惯打卡、连续天数、周达成率与最近 8 周完成热力图。",
+      "description": "每日 / 每周习惯打卡、连续天数与完成热力图；数据只保存在本机 habits/ 目录。",
       "source_type": "official",
       "bundle_path": "registry/bundles/habit_pulse",
       "verified": true
@@ -75,7 +75,7 @@
       "version": "1.0.0",
       "host_api": "1.6",
       "category": "information",
-      "description": "只读接入已部署的 snooker-live-rankings 静态 JSON：当前正式（T31）/ 下站临时（T35）双口径摘要、Top 16/32 与中国选手升降及赛季末底盘、下一待扣与停办/更名提示、三大赛 / 2027 大师赛入口卡，以及完整 WST 榜单内嵌与独立窗口入口；仅由 8766 网关缓存（TTL 30 分钟，失败回退 stale）。",
+      "description": "只读接入已部署的 snooker-live-rankings 静态 JSON：当前正式（T31）/ 下站临时（T35）双口径摘要、Top 16/32 与中国选手升降及赛季末底盘、下一待扣与停办/更名提示、三大赛 / 2027 大师赛入口卡，以及完整 WST 榜单内嵌与独立窗口入口。数据仅由 8766 网关拉取并本地缓存（TTL 30 分钟，失败回退旧缓存并标 stale）。",
       "source_type": "official",
       "bundle_path": "registry/bundles/snooker_rankings",
       "verified": true,

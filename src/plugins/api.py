@@ -47,7 +47,14 @@ def catalog_payload(data_dir: str | Path,
     for entry in catalog["plugins"]:
         item = dict(entry)
         local = by_id.get(entry["id"])
-        item["installed"] = local is not None
+        if entry["source_type"] == "official":
+            # 官方包源随仓库常驻；“已安装”指用户已登记（安装/启用/自动迁移），
+            # 默认未登记与已卸载不算安装。
+            source = str(local.get("state_source") or "") if local else ""
+            item["installed"] = bool(local) and source not in (
+                "", "default", "uninstalled")
+        else:
+            item["installed"] = local is not None
         item["enabled"] = bool(local and local["enabled"])
         item["loaded"] = bool(local and local["loaded"])
         item["error"] = str(local["error"]) if local else ""

@@ -538,12 +538,12 @@ class McpPrimitiveTests(SoftArchiveBase):
 
 class UiContractTests(unittest.TestCase):
     def test_frontend_assets_and_versions(self):
-        recall = (ROOT / "plugins" / "study_pack" / "web" / "recall.js").read_text(
-            encoding="utf-8")
-        board = (ROOT / "plugins" / "study_pack" / "web" / "board.js").read_text(
-            encoding="utf-8")
-        exam = (ROOT / "plugins" / "study_pack" / "web" / "exam.js").read_text(
-            encoding="utf-8")
+        recall = (ROOT / "registry" / "bundles" / "study_pack" / "web"
+                  / "recall.js").read_text(encoding="utf-8")
+        board = (ROOT / "registry" / "bundles" / "study_pack" / "web"
+                 / "board.js").read_text(encoding="utf-8")
+        exam = (ROOT / "registry" / "bundles" / "study_pack" / "web"
+                / "exam.js").read_text(encoding="utf-8")
         for token in ("sp-archive-toggle", "include_archived", "course.complete",
                       "course.reactivate", "course.evergreen", "重新激活复习",
                       "标记已考完", "常青参考", "沿用主课归档", "inherited_from"):
@@ -554,11 +554,12 @@ class UiContractTests(unittest.TestCase):
             self.assertIn(token, board, token)
         self.assertIn("include_archived", exam)
         self.assertIn("沿用主课归档", exam)
-        device = (ROOT / "plugins" / "device_bridge" / "plugin.py").read_text(
-            encoding="utf-8")
+        device = (ROOT / "registry" / "bundles" / "device_bridge"
+                  / "plugin.py").read_text(encoding="utf-8")
         self.assertIn('folioforge-shell-v23', device)
-        manifest = json.loads((ROOT / "plugins" / "study_pack" / "plugin.json")
-                              .read_text(encoding="utf-8"))
+        manifest = json.loads(
+            (ROOT / "registry" / "bundles" / "study_pack" / "plugin.json")
+            .read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], "2.3.0")
 
 
