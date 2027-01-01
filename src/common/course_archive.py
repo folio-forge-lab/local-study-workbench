@@ -274,6 +274,7 @@ def _resolve_binding(binding: Any, meta: dict[str, Any], events: list[dict[str, 
         state, archived, reason = "archived", True, "exam_completed"
     elif end is not None and now > end + AUTO_ARCHIVE_GRACE:
         state, archived, reason, auto = "expired", True, "exam_passed", True
+    parent_course = str(getattr(binding, "parent_course", None) or "").strip() or None
     return {
         "slug": getattr(binding, "course_slug", ""),
         "name": getattr(binding, "display_name", "") or getattr(binding, "course_slug", ""),
@@ -284,6 +285,8 @@ def _resolve_binding(binding: Any, meta: dict[str, Any], events: list[dict[str, 
         "auto_archived": auto,
         "review_active": bool(review_active),
         "evergreen": bool(evergreen),
+        "parent_course": parent_course,
+        "inherited_from": "",
         "archive_status": binding_status or ("active" if not archived else state),
         "exam_end_at": end.isoformat(timespec="minutes") if end else "",
         "exam_end": end,
@@ -323,6 +326,7 @@ def resolve_course_states(workspace: Any, *, now: datetime | None = None,
     except Exception:  # noqa: BLE001 - 兜底使用当前可见课程
         bindings = list(getattr(workspace, "courses", []) or [])
     states: dict[str, dict[str, Any]] = {}
+    alias_to_slug: dict[str, str] = {}
     for binding in bindings:
         meta = _course_meta(workspace, binding)
         keys = course_aliases(binding, meta)
@@ -331,7 +335,45 @@ def resolve_course_states(workspace: Any, *, now: datetime | None = None,
         meta_end = _binding_exam_end(workspace, binding, meta)
         states[binding.course_slug] = _resolve_binding(
             binding, meta, matched, meta_end, moment)
-    return states
+        for key in keys:
+            alias_to_slug.setdefault(key, binding.course_slug)
+        alias_to_slug.setdefault(
+            normalize_course_key(binding.course_slug), binding.course_slug)
+
+    memo: dict[str, dict[str, Any]] = {}
+
+    def _with_inheritance(slug: str, visiting: set[str]) -> dict[str, Any]:
+        if slug in memo:
+            return memo[slug]
+        info = dict(states.get(slug) or {})
+        # 优先级 1/2：附属课自身显式 review_active 或自身手动/考试完成归档，
+        # 不受主课状态覆盖。自身自动过期仍允许在父课归档时标记 inherited_from 便于排查。
+        if info.get("review_active") or (
+                info.get("archived")
+                and str(info.get("archive_reason") or "") in (
+                    "manual", "completed", "exam_completed")):
+            memo[slug] = info
+            return info
+        parent_key = normalize_course_key(info.get("parent_course"))
+        if parent_key:
+            parent_slug = alias_to_slug.get(parent_key)
+            if parent_slug and parent_slug != slug and parent_slug not in visiting:
+                parent_info = _with_inheritance(parent_slug, visiting | {slug})
+                if parent_info.get("archived") and str(
+                        parent_info.get("state") or "") in ("archived", "expired"):
+                    info.update({
+                        "state": "archived",
+                        "archive_state": "archived",
+                        "archived": True,
+                        "archive_reason": "inherited",
+                        "auto_archived": bool(parent_info.get("auto_archived")),
+                        "inherited_from": parent_slug,
+                        "inherited_parent_state": str(parent_info.get("state") or ""),
+                    })
+        memo[slug] = info
+        return info
+
+    return {slug: _with_inheritance(slug, set()) for slug in states}
 
 
 def course_state_map_with_aliases(states: dict[str, dict[str, Any]],

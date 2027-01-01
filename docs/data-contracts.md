@@ -260,6 +260,7 @@
 | `semester` | str | — | 阶段标识，如 `2026-fall` |
 | `category` | str | — | 空间分类：`life` / `project` / `work` / `study`；空串为通用 |
 | `archived` | bool | — | 可选软归档标记，默认 `false`；为 `true` 时从活跃课程列表与默认统计隐藏，磁盘资料与历史完整保留，可由助手 `course_restore` 恢复 |
+| `parent_course` | str \| null | — | 可选主课引用（主课 `course_slug` 或别名）；附属课在主课 `archived`/`expired` 时读时自动跟随归档，缺省 `null` 向后兼容 |
 | `review_mode` | str | — | 可选复习模式：`written` / `memorization` / `coding` / `independent` / `none`；空串按数据兜底（有考试日期/类型 → `written`，否则 `none`），未知值同样回退兜底 |
 | `sources` | list | ✔（≥1 个启用） | 上游讲义源列表 |
 | `textbook` | obj | — | `{title, page_offset}`；`page_offset` 为整数 |
@@ -1631,6 +1632,12 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `GET /api/sprint|recall|board|exam|review_modes|workshop?include_archived=1` 可查看归档视图；
   各复习视图默认只展示活跃备考科目，显式指定 `course` 时不受归档拦截；全部归档时返回空态。
   应用壳缓存 `folioforge-shell-v22`，`study_pack` 2.3.0。
+  **附属课跟随归档**：`CourseBinding` 新增可选 `parent_course`（主课课程 ID/slug，缺省 `None`）；
+  `src/common/course_archive.py` 读时继承主课有效状态（`archived`/`expired`），优先级：
+  附属课自身 `review_active=True` 保持活跃 → 自身显式手动归档（`archive_status="archived"`）
+  保持归档 → 主课归档/过期则附属课跟随归档并记录 `inherited_from` / `inherited_parent_state`；
+  主课恢复活跃后未单独手动归档的附属课随之恢复；A→B→A 循环引用或缺失 parent 引用安全降级
+  为活跃且不死循环不报错。`/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from`。
 - `calendar_sync`：构建 `schedule.ics` 时，若同课程已有**实际输出的 pending DDL
   考试事件**，则跳过该课程的全年 `exam-<slug>@folioforge.calendar_sync` 全天事件
   （每门课最多 1 条）；当该 DDL 考试条目完成后回退输出全天 `exam-*`，避免课程从日历消失。
@@ -2592,6 +2599,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2027-01-01 | 1.42 | 附属课跟随主课归档：`CourseBinding` 与 `courses.json` 新增可选 `parent_course`（缺省 `None` 兼容旧数据）；`course_archive.resolve_course_states` 读时继承主课 `archived`/`expired` 状态并输出 `inherited_from`/`inherited_parent_state`，优先级为自身 `review_active` → 自身手动归档 → 主课归档继承，循环或缺失引用安全降级；`/api/overview` 的 `spaces` 行透出 `parent_course`/`inherited_from`，`study_pack` 归档字段透传同步 |
 | 2027-01-01 | 1.41 | 考完软归档（Soft Archive）：`CourseBinding` 新增 `archive_status`/`review_active`/`evergreen`/`archived_at`/`archived_by`，`DdlItem` 新增 `review_active`/`evergreen`/`archived_at`/`archived_by`/`archive_mode`（缺省向后兼容 active）；新增 `src/common/course_archive.py`（2 小时自动过期兜底、手动切换与 review_active 防覆盖、备份、evergreen 置顶）；`exam_list`/`ddl_list` 新增 `include_archived` 默认不返回已归档/已过期考试；`ddl_update` 支持归档/完成/重新激活/常青并保持 `undo_last` 回滚；`search_knowledge` 默认保留归档科目检索并支持 `course`/`archive_status` 过滤；新增 MCP 工具 `course_complete`/`course_reactivate`/`course_evergreen`；工作台复习看板/看板/考试页新增「已结课 / 归档」开关与一键切换按钮，归档科目可浏览笔记合订本/知识砖/错题；全部归档优雅空态；`study_pack` 2.3.0、应用壳 `folioforge-shell-v22` |
 | 2026-12-21 | 1.40 | 助手升级与 DDL `location`：`DdlItem`/planner/同步契约新增可选 `location`（空串默认、旧数据兼容；`sync_ddls`/`info_feed` 不覆盖已确认非空值）；`ddl_get(id)` 与 `ddl_list(id=)` 精确直查、课程归一化 helper、默认不返回 `dropped`；`resolve_exam_room(ddl_id)` 用本地私有学号确定性解析阈值/区间/其余考场规则；`exam_list`/`ddl_get` 统一返回 `id/course/kind/status/title/start_at/end_at/time_precision/location/notes/source_excerpt`；L1 轻量写（单条 `title/location/note`、`memory_note_add`）免确认 + undo 栈 + 完整 diff 回执，其余 L2 60 秒确认；`/api/chat` 接收 `ui_context`、会话持久化 `active_entities`/`tool_log`、有界工具循环、`assistant_memory.md`、脱敏 `assistant_tool_trace.jsonl`、`primary_model`/`fallback_models` 分层回退；事务与监控状态文案 `未完成` + 类型筛选（`task/event/exam` 纯考试）+ 列表/日历双视图筛选 + 行内地点与 `时间待定/结束待定` 精度提示；`calendar_sync` 1.2.7、`info_feed` 1.3.3、应用壳 `folioforge-shell-v17` |
 | 2026-12-21 | 1.39 | 考试清单归口与助手 DDL 分页：新增 `src/common/exams.py` 统一合并 `ddls.json` 考试事件（`kind=event`）/ `sprint_summary.json.exam` / `course_meta.json.exam`（NFKC/去空白归一课程名去重）；`/api/overview` 的 `exams[]` 补齐 `start_time/end_time/time_text/time_status/time_precision/time_source/time_source_label/place/place_source/form/in_todo/todo_ids/todo_status/review/links`，概览卡片取消 `.slice(0,3)` 硬截断并改为紧凑双行（课程/日期时段/地点形式/倒计时 + 复习摘要与 PDF/Recall/模考快捷入口）；`ddl_list` 新增 `status`（pending/done/all，默认 pending 按时间升序）、`kind`、`keyword`、`limit`（默认 20，上限 100）、`offset`，返回 `total/returned/offset/limit/next_offset/has_more` 并在文本中给出翻页提示；新增只读工具 `exam_list`（含 `in_todo/todo_ids/todo_status/missing_todo`）与 `AGENT_SYSTEM` 考试查询/禁止只看前 15 条已完成作业/幂等规则；`_ddl_add` 对同课程同日期考试事件返回 `skipped=true` 不重复写盘；`calendar_sync` 输出 `.ics` 时同课程已有实际输出的 pending DDL 考试事件则不再重复输出全天 `exam-*`（completed 时回退全天事件兜底）；`study_pack` 1.1.6、`calendar_sync` 1.2.6 |

@@ -683,6 +683,12 @@ curl -s http://localhost:8766/api/bot/command \
   `course_evergreen` MCP 工具与同名网关动作；工作台「复习 / 看板 / 考试」页新增
   「已结课 / 归档」开关与「标记已考完 / 重新激活复习 / 常青」按钮，全部考完时优雅空态；
   泛指“安排今天复习”只针对活跃科目，显式点名已归档科目（如 `/mock <课程>`）不受拦截。
+  附属课程（如习题课/上机课）可在 `CourseBinding` 中配置可选 `parent_course` 指向主课
+  课程 ID/slug：主课有效状态为 `archived`/`expired` 时附属课读时自动跟随归档（记录
+  `inherited_from` 便于排查，不落盘改写数据）；优先级为附属课自身 `review_active=True`
+  （保持活跃）→ 自身手动归档（保持归档）→ 主课归档继承；主课恢复活跃后未单独手动归档的
+  附属课随之恢复；A→B→A 循环引用或指向不存在主课时安全降级为活跃，不死循环不报错。
+  `/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from` 便于诊断。
 - 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
   可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
   读取 / 保存配置（回显时 API Key 打码）；

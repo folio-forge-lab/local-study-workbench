@@ -241,6 +241,8 @@ class CourseBinding:
     evergreen: bool = False
     archived_at: str = ""
     archived_by: str = ""
+    # 附属课绑定主课（指向主课 slug / 显示名 / 课程 ID；缺省 None 表示独立课程）。
+    parent_course: str | None = None
     # 复习视图模式：written / memorization / coding / independent / none；
     # 空串表示按数据兜底（有考试 -> written，无考试 -> none）。
     review_mode: str = ""
@@ -265,6 +267,7 @@ class CourseBinding:
             evergreen=_bool(src.get("evergreen"), False),
             archived_at=_text(src.get("archived_at")),
             archived_by=_text(src.get("archived_by")),
+            parent_course=_optional_text(src.get("parent_course")),
             review_mode=_text(src.get("review_mode")).strip().lower(),
             sources=[UpstreamSource.from_dict(item) for item in _list(src.get("sources"))
                      if isinstance(item, Mapping)],
@@ -307,6 +310,7 @@ class CourseBinding:
             "evergreen": self.evergreen,
             "archived_at": self.archived_at,
             "archived_by": self.archived_by,
+            "parent_course": self.parent_course,
             "review_mode": self.review_mode,
             "sources": [source.to_dict() for source in self.sources],
             "textbook": dict(self.textbook),

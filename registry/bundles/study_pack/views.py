@@ -84,6 +84,8 @@ def _archive_fields(info: dict[str, Any] | None) -> dict[str, Any]:
         "review_active": bool(info.get("review_active")),
         "evergreen": bool(info.get("evergreen")),
         "exam_end_at": str(info.get("exam_end_at") or ""),
+        "parent_course": info.get("parent_course"),
+        "inherited_from": str(info.get("inherited_from") or ""),
     }
 
 

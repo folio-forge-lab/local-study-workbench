@@ -560,5 +560,157 @@ class UiContractTests(unittest.TestCase):
         self.assertEqual(manifest["version"], "2.3.0")
 
 
+class ParentInheritanceTests(unittest.TestCase):
+    """附属课 parent_course 跟随主课联动归档（通用虚拟课名，不含真实数据）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.wb = copy_demo(self.tmp)
+        self.now = datetime(2027, 1, 20, 9, 0)
+        courses = load_json(self.wb / "courses.json")
+        base_source = {
+            "source_id": "lecture", "kind": "lecture", "layout": "flat_dir",
+            "root": "../demo_upstream/core_output", "prefix": "",
+            "file_glob": "*.md", "enabled": True,
+        }
+
+        def binding(slug, name, exam_date="", parent=None, **extra):
+            row = {
+                "schema_version": "1.0", "course_slug": slug,
+                "display_name": name, "domain": "math", "prefix": "",
+                "semester": "2026-fall", "category": "study",
+                "sources": [dict(base_source)], "textbook": {},
+                "exam": {"date": exam_date, "kind": "final"} if exam_date else {},
+            }
+            if parent is not None:
+                row["parent_course"] = parent
+            row.update(extra)
+            return row
+
+        courses["courses"].extend([
+            binding("math-101", "Math 101 Demo", exam_date="2027-01-10"),
+            binding("math-101-recitation", "Math 101 Recitation Demo",
+                    parent="math-101"),
+            binding("math-101-lab", "Math 101 Lab Demo", parent="math-101"),
+            binding("math-102", "Math 102 Demo", exam_date="2027-02-20"),
+            binding("math-102-recitation", "Math 102 Recitation Demo",
+                    parent="math-102"),
+            binding("math-102-lab", "Math 102 Lab Demo", parent="math-102",
+                    archived=True, archive_status="archived"),
+            binding("cycle-a", "Cycle A Demo", parent="cycle-b"),
+            binding("cycle-b", "Cycle B Demo", parent="cycle-a"),
+            binding("orphan-1", "Orphan One Demo", parent="missing-parent"),
+        ])
+        save_json(self.wb / "courses.json", courses)
+
+    def _states(self, now=None):
+        return course_archive.resolve_course_states(
+            Workspace.open(self.wb), now=now or self.now)
+
+    def test_parent_expired_linkage_and_overview_spaces(self):
+        states = self._states()
+        child = states["math-101-recitation"]
+        self.assertTrue(child["archived"])
+        self.assertEqual(child["state"], "archived")
+        self.assertEqual(child["archive_reason"], "inherited")
+        self.assertEqual(child["inherited_from"], "math-101")
+        self.assertTrue(child["auto_archived"])
+        # 主课恢复活跃（日期改到未来）→ 未单独手动归档的附属课随之恢复。
+        courses = load_json(self.wb / "courses.json")
+        for row in courses["courses"]:
+            if row["course_slug"] == "math-101":
+                row["exam"]["date"] = "2099-01-01"
+        save_json(self.wb / "courses.json", courses)
+        states = self._states()
+        self.assertEqual(states["math-101"]["state"], "active")
+        self.assertFalse(states["math-101-recitation"]["archived"])
+        self.assertEqual(states["math-101-recitation"]["inherited_from"], "")
+        # 活动课程自身的附属课保持活跃
+        self.assertFalse(states["math-102-recitation"]["archived"])
+        self.assertEqual(states["math-102-recitation"]["state"], "active")
+
+    def test_manual_parent_archive_follow_and_manual_child_persists(self):
+        # 把主课日期改到未来，只验证手动归档/重新激活链路
+        courses = load_json(self.wb / "courses.json")
+        for row in courses["courses"]:
+            if row["course_slug"] in ("math-101", "math-102"):
+                row["exam"]["date"] = "2099-01-01"
+        save_json(self.wb / "courses.json", courses)
+        course_archive.set_course_archive(
+            Workspace.open(self.wb), "math-102", "archive", now=self.now)
+        states = self._states()
+        self.assertTrue(states["math-102"]["archived"])
+        self.assertTrue(states["math-102-recitation"]["archived"])
+        self.assertEqual(states["math-102-recitation"]["inherited_from"], "math-102")
+        # 附属课自身手动归档优先：主课活跃时仍保持归档且不算继承。
+        self.assertEqual(states["math-102-lab"]["archive_reason"], "manual")
+        self.assertEqual(states["math-102-lab"]["inherited_from"], "")
+        self.assertTrue(states["math-102-lab"]["archived"])
+        # 主课重新激活 → 未手动归档的附属课跟随恢复。
+        course_archive.set_course_archive(
+            Workspace.open(self.wb), "math-102", "reactivate", now=self.now)
+        states = self._states()
+        self.assertFalse(states["math-102"]["archived"])
+        self.assertFalse(states["math-102-recitation"]["archived"])
+        self.assertTrue(states["math-102-lab"]["archived"])
+        self.assertEqual(states["math-102-lab"]["archive_reason"], "manual")
+
+    def test_child_review_active_overrides_archived_parent(self):
+        courses = load_json(self.wb / "courses.json")
+        for row in courses["courses"]:
+            if row["course_slug"] == "math-101-recitation":
+                row["review_active"] = True
+        save_json(self.wb / "courses.json", courses)
+        states = self._states()
+        self.assertTrue(states["math-101"]["archived"])
+        child = states["math-101-recitation"]
+        self.assertFalse(child["archived"])
+        self.assertEqual(child["state"], "active")
+        self.assertEqual(child["archive_reason"], "reactivated")
+        self.assertEqual(child["inherited_from"], "")
+
+    def test_cycle_and_missing_parent_degrade_safely(self):
+        states = self._states()
+        for slug in ("cycle-a", "cycle-b", "orphan-1"):
+            self.assertIn(slug, states)
+            self.assertFalse(states[slug]["archived"])
+            self.assertEqual(states[slug]["state"], "active")
+            self.assertEqual(states[slug]["inherited_from"], "")
+
+    def test_overview_spaces_expose_inherited_state(self):
+        ws = Workspace.open(self.wb)
+        payload = web_data.overview(ws, None, now=self.now)
+        rows = {row["slug"]: row for row in payload["spaces"]}
+        child = rows["math-101-recitation"]
+        self.assertTrue(child["archived"])
+        self.assertEqual(child["archive_state"], "archived")
+        self.assertEqual(child["inherited_from"], "math-101")
+        active_child = rows["math-102-recitation"]
+        self.assertFalse(active_child["archived"])
+        self.assertEqual(active_child["archive_state"], "active")
+        self.assertEqual(active_child["parent_course"], "math-102")
+
+    def test_binding_parent_course_roundtrip_and_legacy_default(self):
+        legacy = CourseBinding.from_dict({
+            "course_slug": "legacy-child", "display_name": "Legacy Child",
+            "sources": [{"source_id": "s1", "kind": "lecture",
+                         "layout": "flat_dir", "root": "up", "enabled": True}],
+        })
+        self.assertIsNone(legacy.parent_course)
+        self.assertIsNone(legacy.to_dict()["parent_course"])
+        linked = CourseBinding.from_dict({
+            "course_slug": "child-demo", "display_name": "Child Demo",
+            "parent_course": " math-101 ",
+            "sources": [{"source_id": "s1", "kind": "lecture",
+                         "layout": "flat_dir", "root": "up", "enabled": True}],
+        })
+        self.assertEqual(linked.parent_course, "math-101")
+        self.assertEqual(linked.to_dict()["parent_course"], "math-101")
+        again = CourseBinding.from_dict(linked.to_dict())
+        self.assertEqual(again.parent_course, "math-101")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

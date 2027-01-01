@@ -139,11 +139,13 @@ def _overview_impl(workspace: Workspace, registry=None, *,
     now = now or datetime.now()
     rows = (_spaces_payload if _spaces_payload is not None
             else spaces_view(workspace, None))["spaces"]
+    archive_states = course_archive.resolve_course_states(workspace, now=now)
     spaces = []
     material_total = 0
     for row in rows:
         material_total += len(row["items"])
-        spaces.append({
+        info = archive_states.get(str(row.get("slug") or "")) or {}
+        entry = {
             "slug": row["slug"],
             "name": row["name"],
             "category": row["category"],
@@ -152,7 +154,16 @@ def _overview_impl(workspace: Workspace, registry=None, *,
             "semester": row["semester"],
             "items": len(row["items"]),
             "notes": len(row["lectures"]),
-        })
+            "archived": bool(info.get("archived")),
+            "archive_state": str(info.get("state") or "active"),
+            "archive_reason": str(info.get("archive_reason") or ""),
+            "auto_archived": bool(info.get("auto_archived")),
+            "review_active": bool(info.get("review_active")),
+            "evergreen": bool(info.get("evergreen")),
+            "parent_course": info.get("parent_course"),
+            "inherited_from": str(info.get("inherited_from") or ""),
+        }
+        spaces.append(entry)
     buckets = _filter_ddl_buckets(
         workspace, bucketize(workspace.root / "ddls.json", now))
     events_path = workspace.root / "watch_events.json"
