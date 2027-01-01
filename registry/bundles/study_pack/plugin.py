@@ -123,6 +123,7 @@ get_recall = routes.get_recall
 get_board = routes.get_board
 get_exam = routes.get_exam
 get_review_modes = routes.get_review_modes
+get_weakness_summary = routes.get_weakness_summary
 get_coding_board = routes.get_coding_board
 get_workshop = routes.get_workshop
 get_cheatsheet = routes.get_cheatsheet

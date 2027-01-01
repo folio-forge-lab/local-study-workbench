@@ -11,12 +11,12 @@
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
-import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 MAX_FILE_BYTES = 1024 * 1024
 SUMMARY_RELPATH = Path("state") / "exam_weakness_summary.json"
@@ -160,10 +160,137 @@ def _normalize_subject(raw: Any, index: int) -> dict[str, Any] | None:
     }
 
 
-def build_weakness_payload(path: str | Path, *, now: float | None = None
+def _now_moment(now: Any) -> datetime:
+    if isinstance(now, datetime):
+        moment = now
+    elif now is None:
+        moment = datetime.now()
+    else:
+        moment = datetime.fromtimestamp(float(now))
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment
+
+
+def _default_live_provider() -> Callable[..., dict[str, Any]] | None:
+    """懒加载 study_pack 实时聚合实现（插件不可用时返回 None）。"""
+    try:
+        from src.plugins.loader import ensure_plugins_package_path
+        ensure_plugins_package_path()
+    except Exception:  # noqa: BLE001 - 隔离环境无插件路径时直接跳过
+        pass
+    for module_name in ("plugins.study_pack.weakness",
+                        "registry.bundles.study_pack.weakness"):
+        try:
+            module = importlib.import_module(module_name)
+        except Exception:  # noqa: BLE001 - 插件缺失/损坏不阻断静态回退
+            continue
+        builder = getattr(module, "build_live_weakness_payload", None)
+        if callable(builder):
+            return builder
+        builder = getattr(module, "build_weakness_summary", None)
+        if callable(builder):
+            return builder
+    return None
+
+
+def _call_live_provider(provider: Callable[..., Any], workspace: Any,
+                        moment: datetime) -> Any:
+    try:
+        return provider(workspace, now=moment)
+    except TypeError:
+        try:
+            return provider(workspace)
+        except TypeError:
+            return provider()
+    except Exception:  # noqa: BLE001 - 实时聚合失败按空数据处理
+        return None
+
+
+def _normalize_live_subject(entry: Any, index: int
+                            ) -> dict[str, Any] | None:
+    subject = _normalize_subject(entry, index)
+    if subject is None or not isinstance(entry, dict):
+        return subject
+    raw_points = entry.get("weak_points")
+    extras: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_points, list):
+        for raw_point in raw_points:
+            if not isinstance(raw_point, dict):
+                continue
+            kp = _text(raw_point.get("kp") or raw_point.get("label")
+                       or raw_point.get("name"), 120)
+            if kp:
+                extras.setdefault(kp.casefold(), raw_point)
+    for out_point in subject["weak_points"]:
+        raw_point = extras.get(str(out_point.get("kp") or "").casefold())
+        if not raw_point:
+            continue
+        for key, value in raw_point.items():
+            if key not in out_point:
+                out_point[key] = value
+    for key, value in entry.items():
+        if key not in subject:
+            subject[key] = value
+    return subject
+
+
+def _live_payload(provider: Callable[..., Any] | None, workspace: Any,
+                  moment: datetime, now_ts: float
+                  ) -> dict[str, Any] | None:
+    if provider is None:
+        return None
+    raw = _call_live_provider(provider, workspace, moment)
+    if not isinstance(raw, dict) or raw.get("ok") is False:
+        return None
+    if not raw.get("available"):
+        return None
+    raw_subjects = raw.get("subjects")
+    if not isinstance(raw_subjects, list) or not raw_subjects:
+        return None
+    subjects: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw_subjects):
+        subject = _normalize_live_subject(entry, index)
+        if subject is not None:
+            subjects.append(subject)
+    if not subjects:
+        return None
+    subjects.sort(key=lambda item: (
+        -sum(point["wrong_count"] for point in item["weak_points"]),
+        -item["weak_count"],
+        item["course_name"]))
+    updated = _text(raw.get("updated_at"), 60)
+    if not updated:
+        updated = max((str(item.get("updated_at") or "")
+                       for item in subjects), default="")
+    total_points = sum(len(item["weak_points"]) for item in subjects)
+    return {
+        "ok": True,
+        "available": True,
+        "source": "live",
+        "generated_at": _text(raw.get("generated_at"), 60)
+        or _iso(now_ts),
+        "updated_at": updated,
+        "summary": {"subjects": len(subjects), "weak_points": total_points},
+        "subjects": subjects,
+        "message": "",
+    }
+
+
+def build_weakness_payload(path: str | Path, *, now: Any = None,
+                           workspace: Any = None,
+                           live_provider: Callable[..., Any] | None = None
                            ) -> dict[str, Any]:
+    moment = _now_moment(now)
+    now_ts = float(now) if isinstance(now, (int, float)) \
+        and not isinstance(now, bool) else moment.timestamp()
+    provider = live_provider
+    if provider is None and workspace is not None:
+        provider = _default_live_provider()
+    live = _live_payload(provider, workspace, moment, now_ts)
+    if live is not None:
+        return live
     target = Path(path)
-    now_ts = time.time() if now is None else float(now)
     try:
         if not target.is_file():
             return _empty_payload(
@@ -210,7 +337,7 @@ def build_weakness_payload(path: str | Path, *, now: float | None = None
     return {
         "ok": True,
         "available": True,
-        "source": "file",
+        "source": "static",
         "generated_at": _text(payload.get("generated_at"), 60)
         or (_iso(now_ts) if updated else ""),
         "updated_at": updated,

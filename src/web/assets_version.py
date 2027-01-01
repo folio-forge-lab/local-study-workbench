@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
 from pathlib import Path
 
 from ..plugins.loader import OFFICIAL_BUNDLES_DIR, official_bundles_active
@@ -68,8 +69,14 @@ def compute_asset_version(plugins_dir: Path | None = None) -> str:
         except OSError:
             continue
     sig_tuple = tuple(signature)
+    now_ns = time.time_ns()
+    # Windows 文件修改时间存在数毫秒延迟：刚写入的资源即使 content 已变，
+    # mtime_ns 也可能与上一次相同，此时不走 stat 缓存以免返回陈旧指纹。
+    recently_written = any(abs(now_ns - mtime) < 2_000_000_000
+                           for _path, mtime, _size in sig_tuple)
     with _CACHE_LOCK:
-        if _CACHE_ENTRY is not None and _CACHE_ENTRY[0] == resolved and _CACHE_ENTRY[1] == sig_tuple:
+        if _CACHE_ENTRY is not None and _CACHE_ENTRY[0] == resolved \
+                and _CACHE_ENTRY[1] == sig_tuple and not recently_written:
             return _CACHE_ENTRY[2]
     digest = hashlib.sha256()
     for path_str, _mtime, _size in sig_tuple:

@@ -81,6 +81,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/study/weakness_summary",
+      "handler": "get_weakness_summary"
+    },
+    {
+      "method": "GET",
       "path": "/api/coding_board",
       "handler": "get_coding_board"
     },

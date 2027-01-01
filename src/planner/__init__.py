@@ -1,6 +1,11 @@
 # -*- coding: utf-8 -*-
 """计划器：DDL 生命周期、日历导出与晨间简报。"""
-from .brief import build_brief, markdown_to_text, render_html  # noqa: F401
+from .brief import (  # noqa: F401
+    build_brief,
+    build_brief_data,
+    markdown_to_text,
+    render_html,
+)
 from .ddl import (  # noqa: F401
     PlannerError,
     add_ddl,
@@ -23,6 +28,7 @@ __all__ = [
     "add_ddl",
     "bucketize",
     "build_brief",
+    "build_brief_data",
     "build_calendar",
     "complete_ddl",
     "confirm_pending_ddl",

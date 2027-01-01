@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import json
 import re
 import shlex
 import subprocess
@@ -12,6 +13,7 @@ from typing import Any, Callable, Mapping
 
 from ..bricks import daily_sprint
 from ..common import course_archive
+from ..common import exams as exam_catalog
 from ..common.atomic import atomic_write_text
 from ..common.subprocess_utils import silent_subprocess_kwargs
 from ..common.textio import decode_bytes, utf8_child_env
@@ -53,11 +55,24 @@ def _weather(workspace: Workspace,
                 "error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
-def _course_sprints(workspace: Workspace, now: datetime) -> list[dict[str, Any]]:
+def _coerce_workspace(workspace: Any) -> Workspace:
+    """兼容 Workspace 对象与 data_dir 路径（含 None 默认解析）。"""
+    if isinstance(workspace, Workspace):
+        return workspace
+    if workspace is not None and hasattr(workspace, "root") \
+            and hasattr(workspace, "courses"):
+        return workspace
+    return Workspace.open(workspace)
+
+
+def _course_sprints(workspace: Workspace, now: datetime,
+                    states: Mapping[str, dict[str, Any]] | None = None
+                    ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    states = course_archive.resolve_course_states(workspace, now=now)
+    resolved = states if states is not None else \
+        course_archive.resolve_course_states(workspace, now=now)
     for binding in workspace.courses:
-        info = states.get(binding.course_slug) or {}
+        info = resolved.get(binding.course_slug) or {}
         if info.get("archived"):
             continue
         course_dir = workspace.course_dir(binding.course_slug)
@@ -97,12 +112,152 @@ def _recent_events(workspace: Workspace, limit: int = 5) -> list[dict[str, Any]]
     return [event.to_dict() for event in active[:limit]]
 
 
+def _all_bindings(workspace: Any) -> list[Any]:
+    try:
+        return list(workspace.courses_for(workspace.semester_id,
+                                          include_archived=True))
+    except Exception:  # noqa: BLE001 - 简化对象回退到现有绑定
+        return list(getattr(workspace, "all_courses", None)
+                    or getattr(workspace, "courses", []))
+
+
+def _archive_filter(workspace: Any,
+                    states: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """归档过滤信息：列出被软归档隐藏的课程（手动 / 考完 / 自动过期）。"""
+    hidden: list[dict[str, Any]] = []
+    for binding in _all_bindings(workspace):
+        info = states.get(binding.course_slug) or {}
+        if not info.get("archived"):
+            continue
+        state = str(info.get("state") or "archived")
+        hidden.append({
+            "slug": binding.course_slug,
+            "name": binding.display_name or binding.course_slug,
+            "state": state,
+            "archive_state": state,
+            "archive_reason": str(info.get("archive_reason") or ""),
+            "auto_archived": bool(info.get("auto_archived")),
+            "review_active": bool(info.get("review_active")),
+            "evergreen": bool(info.get("evergreen")),
+            "exam_end_at": str(info.get("exam_end_at") or ""),
+            "archived_at": str(info.get("archived_at") or ""),
+            "archived_by": str(info.get("archived_by") or ""),
+        })
+    hidden.sort(key=lambda row: str(row.get("slug") or ""))
+    slugs = [str(row.get("slug") or "") for row in hidden]
+    return {
+        "hidden_courses": hidden,
+        "archived_courses": [dict(row) for row in hidden],
+        "hidden_slugs": slugs,
+        "excluded_slugs": list(slugs),
+        "hidden_count": len(hidden),
+    }
+
+
+def _pending_confirm_count(workspace: Any) -> int:
+    """待核验收件箱计数（只读容错，损坏文件按 0 处理）。"""
+    path = Path(workspace.root) / "ddls.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return 0
+    rows = payload.get("items") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        return 0
+    return sum(1 for row in rows if isinstance(row, dict)
+               and str(row.get("status") or "").strip().lower()
+               == "pending_confirm")
+
+
+def _active_exams(workspace: Any, now: datetime) -> list[dict[str, Any]]:
+    """活跃考试清单：倒计时 / 时间 / 地点，归档与 pending_confirm 已排除。"""
+    try:
+        rows = exam_catalog.collect_exam_catalog(workspace, now=now)
+    except Exception:  # noqa: BLE001 - 考试目录只读容错
+        return []
+    exams: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("archived"):
+            continue
+        item = dict(row)
+        days_left = item.get("days_left")
+        item["countdown_days"] = days_left
+        if isinstance(days_left, int) and not isinstance(days_left, bool):
+            if days_left > 0:
+                item["countdown_text"] = f"还有 {days_left} 天"
+            elif days_left == 0:
+                item["countdown_text"] = "今天"
+            else:
+                item["countdown_text"] = f"已过 {-days_left} 天"
+        else:
+            item["countdown_text"] = ""
+        item.setdefault("time", str(item.get("time_text") or ""))
+        exams.append(item)
+    return exams
+
+
+def build_brief_data(workspace: Any = None, *, now: datetime | None = None
+                     ) -> dict[str, Any]:
+    """结构化早报数据（只读、不写盘、不联网、不调用天气子进程）。
+
+    返回活跃考试、DDL 分桶、活跃课程冲刺砖块、最近监控事件、归档过滤信息
+    与待确认收件箱计数；``build_brief`` 的 Markdown/HTML 渲染直接消费本结果。
+    """
+    ws = _coerce_workspace(workspace)
+    moment = now or datetime.now()
+    states = course_archive.resolve_course_states(ws, now=moment)
+    sprints = _course_sprints(ws, moment, states=states)
+    try:
+        buckets = bucketize(ws.root / "ddls.json", moment)
+    except (ContractError, OSError, ValueError):
+        buckets = {"overdue": [], "within_24h": [], "within_7d": [],
+                   "later": []}
+    events = _recent_events(ws)
+    exams = _active_exams(ws, moment)
+    archive = _archive_filter(ws, states)
+    pending_confirm_count = _pending_confirm_count(ws)
+    generated_at = moment.astimezone().isoformat(timespec="seconds")
+    date_text = moment.date().isoformat()
+    weekday = WEEKDAYS[moment.weekday()]
+    counts = {
+        "exams": len(exams),
+        "courses": len(sprints),
+        "overdue": len(buckets.get("overdue") or []),
+        "within_24h": len(buckets.get("within_24h") or []),
+        "within_7d": len(buckets.get("within_7d") or []),
+        "later": len(buckets.get("later") or []),
+        "events": len(events),
+        "pending_confirm": pending_confirm_count,
+    }
+    return {
+        "ok": True,
+        "task": "planner-brief-data",
+        "generated_at": generated_at,
+        "date": date_text,
+        "weekday": weekday,
+        "exams": exams,
+        "active_exams": exams,
+        "buckets": buckets,
+        "ddl_buckets": buckets,
+        "sprints": sprints,
+        "course_sprints": sprints,
+        "events": events,
+        "recent_events": events,
+        "archive": archive,
+        "archive_info": archive,
+        "archived_courses": archive["hidden_courses"],
+        "pending_confirm_count": pending_confirm_count,
+        "counts": counts,
+    }
+
+
 def _render_markdown(date_text: str, weekday: str,
-                     sprints: list[dict[str, Any]],
-                     buckets: Mapping[str, list[dict[str, Any]]],
-                     events: list[dict[str, Any]],
+                     data: Mapping[str, Any],
                      weather: Mapping[str, Any],
                      generated_at: str) -> str:
+    sprints: list[dict[str, Any]] = list(data.get("sprints") or [])
+    buckets: Mapping[str, list[dict[str, Any]]] = data.get("buckets") or {}
+    events: list[dict[str, Any]] = list(data.get("events") or [])
     lines = [f"# 晨间复习简报 · {date_text} {weekday}", ""]
     lines += ["## 今日冲刺", ""]
     if not sprints:
@@ -231,12 +386,13 @@ def build_brief(data_dir: str | Path | None = None, *, date: str | None = None,
     weekday = WEEKDAYS[day.weekday()]
     generated_at = now.astimezone().isoformat(timespec="seconds")
 
-    sprints = _course_sprints(workspace, now)
-    buckets = bucketize(workspace.root / "ddls.json", now)
-    events = _recent_events(workspace)
+    data = build_brief_data(workspace, now=now)
+    sprints = data.get("sprints") or []
+    buckets = data.get("buckets") or {}
+    events = data.get("events") or []
     weather = _weather(workspace, weather_runner)
-    markdown = _render_markdown(date_text, weekday, sprints, buckets, events,
-                                weather, generated_at)
+    markdown = _render_markdown(date_text, weekday, data, weather,
+                                generated_at)
     plain = markdown_to_text(markdown)
     html, degraded = render_html(markdown)
 

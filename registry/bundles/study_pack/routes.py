@@ -10,7 +10,7 @@ from typing import Any
 from src.common import review_modes as review_mode_rules
 from src.common.workspace import Workspace
 from src.web.ocr import resolve_vision_hook
-from . import compendiums, drill, notes, review_state, views
+from . import compendiums, drill, notes, review_state, views, weakness
 from .bricks import build_library, schedule_review
 from .compendium import build_cheatsheet
 from .exam import (
@@ -81,6 +81,14 @@ def get_review_modes(workspace: Workspace,
                      query: dict[str, Any] | None = None) -> dict[str, Any]:
     return views.review_modes_view(
         workspace, include_archived=_query_bool(query, "include_archived"))
+
+
+def get_weakness_summary(workspace: Workspace,
+                         payload: dict[str, Any] | None = None,
+                         query: dict[str, Any] | None = None
+                         ) -> dict[str, Any]:
+    """实时薄弱点聚合（只读）：活跃课程 mastery / wrong_book / 复习状态。"""
+    return weakness.build_live_weakness_payload(workspace)
 
 
 def get_coding_board(workspace: Workspace,

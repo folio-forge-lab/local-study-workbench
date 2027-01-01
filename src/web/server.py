@@ -447,6 +447,24 @@ class WebHandler(BaseHTTPRequestHandler):
     def _registry(self) -> PluginRegistry:
         return self.server.registry()
 
+    def _live_weakness_provider(self):
+        """已启用 study_pack 的实时薄弱点路由处理器；未启用返回 None。"""
+        try:
+            route = self._registry().find_route_entry(
+                "GET", "/api/study/weakness_summary")
+        except Exception:  # noqa: BLE001 - 插件注册表异常回退静态快照
+            return None
+        if not route:
+            return None
+        handler = route.get("handler")
+        if not callable(handler):
+            return None
+
+        def provider(workspace, now=None):
+            return handler(workspace, None, {})
+
+        return provider
+
     @staticmethod
     def _chat_session(client_id: Any) -> str:
         value = str(client_id or "").strip()
@@ -809,8 +827,13 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path in STUDY_WEAKNESS_PATHS:
             try:
+                live_provider = self._live_weakness_provider()
+                workspace = self._workspace() \
+                    if live_provider is not None else None
                 payload = build_weakness_payload(
-                    self.server.weakness_summary_file)
+                    self.server.weakness_summary_file,
+                    workspace=workspace,
+                    live_provider=live_provider)
             except Exception as exc:  # noqa: BLE001 - 只读降级，不拖垮宿主
                 payload = {
                     "ok": True, "available": False, "source": "invalid",
