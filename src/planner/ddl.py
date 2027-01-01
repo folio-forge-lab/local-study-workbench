@@ -360,6 +360,73 @@ def delete_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:
     return removed.to_dict()
 
 
+def _require_pending_confirm(item: DdlItem | None, target_id: int) -> DdlItem:
+    if item is None:
+        raise PlannerError(f"未找到 DDL：#{target_id}")
+    if item.status != "pending_confirm":
+        raise PlannerError(
+            f"DDL #{target_id} 当前状态为 {item.status or '(空)'}，"
+            "不是 pending_confirm（待确认），无法执行该操作。")
+    return item
+
+
+def confirm_pending_ddl(path: str | Path, ddl_id: Any, *, due: str = "",
+                        start_at: str = "", time_precision: str = "",
+                        now: datetime | None = None) -> dict[str, Any]:
+    """收件箱一键确认：pending_confirm → pending，可同时改 due/start_at。
+
+    给了 due 时同步更新 time_precision（未显式指定则按是否含时刻推导）；
+    确认即视为用户已核验时间，写入 due_confirmed=True。
+    """
+    target_id = _require_id(ddl_id)
+    due_text = str(due or "").strip()
+    start_text = str(start_at or "").strip()
+    precision = str(time_precision or "").strip()
+    if due_text:
+        parse_due(due_text)
+        precision = precision or ("exact" if ":" in due_text else "date_only")
+    if start_text:
+        parse_start(start_text)
+    stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
+    with _lock(path):
+        items = load_items(path)
+        item = _require_pending_confirm(
+            next((entry for entry in items if entry.id == target_id), None),
+            target_id)
+        if due_text:
+            item.due = due_text
+        if start_text:
+            item.start_at = start_text
+        if precision:
+            item.time_precision = precision
+        if not str(item.due or "").strip():
+            raise PlannerError(
+                f"DDL #{target_id} 缺少截止时间，确认时请提供 due。")
+        validate_span(item.start_at, item.due)
+        item.status = "pending"
+        item.due_confirmed = True
+        item.confirmed_at = stamp
+        item.completed_at = ""
+        item.completed_by = ""
+        item.validate()
+        save_items(path, items)
+    return item.to_dict()
+
+
+def ignore_pending_ddl(path: str | Path, ddl_id: Any) -> dict[str, Any]:
+    """收件箱一键忽略：pending_confirm → ignored（与 dropped 同属终态）。"""
+    target_id = _require_id(ddl_id)
+    with _lock(path):
+        items = load_items(path)
+        item = _require_pending_confirm(
+            next((entry for entry in items if entry.id == target_id), None),
+            target_id)
+        item.status = "ignored"
+        item.validate()
+        save_items(path, items)
+    return item.to_dict()
+
+
 def _is_notice_kind(item: Any) -> bool:
     kind = item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
     return str(kind or "").strip().lower() == "notice"
@@ -370,7 +437,8 @@ def bucketize(path: str | Path, now: datetime | None = None,
     """未完成 DDL 分为互斥的四档：逾期 / 24h 内 / 7 天内 / 更晚。
 
     kind=notice（纯通知）不进入紧急 DDL 分桶；kind=event 且有 start_at 时以开始时间
-    作为提醒锚点（due 仍是结束时间）。
+    作为提醒锚点（due 仍是结束时间）。pending_confirm（待核验）与 ignored 等
+    非 pending 状态一律不参与提醒分桶。
     """
     now = now or datetime.now()
     buckets: dict[str, list[dict[str, Any]]] = {

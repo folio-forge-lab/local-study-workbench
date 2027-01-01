@@ -42,6 +42,7 @@ READ_ACTIONS = ("status", "today", "ddl_list", "ddl_get", "exam_list",
                 "resolve_exam_room", "brick_search",
                 "brick_detail", "timetable", "memory_list")
 WRITE_ACTIONS = ("ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
+                 "ddl_confirm_pending", "ddl_ignore_pending",
                  "brick_mark", "queue_notify", "timetable_add",
                  "timetable_update", "timetable_delete", "course_archive",
                  "course_restore", "course_complete", "course_reactivate",

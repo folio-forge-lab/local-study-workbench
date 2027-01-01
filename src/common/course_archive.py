@@ -3,6 +3,8 @@
 
 语义约定：
 * ``completed`` / ``archived`` 是归档语义，与 ``ddl_delete`` 使用的 ``deleted`` 严格区分；
+* ``pending_confirm`` 为上游抽取的待核验条目：不参与提醒/日历/课程归档判定；
+  ``ignored`` 与 ``dropped`` 同属终态语义；
 * 历史数据缺少新字段时默认 ``active``（向后兼容，读时推导，不自动改写数据）；
 * 自动兜底：考试结束时间（``due``，无 ``due`` 时退化到 ``start_at`` / 考试日期）
   已过去超过 ``AUTO_ARCHIVE_GRACE_HOURS`` 小时 → 视为已考完，退出活跃队列；
@@ -26,8 +28,35 @@ EXAM_TEXT_MARKERS = ("考试", "期末", "期中", "补考", "缓考", "机试",
 ARCHIVE_STATUSES = ("completed", "archived")
 _ARCHIVED_STATES = {"archived", "completed", "expired"}
 _HIDDEN_DDL_STATUSES = {"dropped", "cancelled", "canceled", "deleted", "ignored"}
+# 待核验条目不参与课程归档判定/镜像（确认后转 pending 才生效）。
+_UNVERIFIED_DDL_STATUSES = {"pending_confirm"}
 _TIME_RANGE_RE = re.compile(
     r"(?<!\d)(\d{1,2})[:：](\d{2})\s*[-–—~至]\s*(\d{1,2})[:：](\d{2})(?!\d)")
+
+# 稳定公开接口（只读查询 + 手动切换/镜像）；下划线帮手不对外承诺兼容。
+__all__ = [
+    "AUTO_ARCHIVE_GRACE_HOURS",
+    "ARCHIVE_STATUSES",
+    "normalize_course_key",
+    "parse_local_dt",
+    "is_exam_ddl",
+    "exam_end_moment",
+    "exam_time_passed",
+    "course_aliases",
+    "resolve_modes_all",
+    "resolve_course_states",
+    "course_state_map_with_aliases",
+    "state_for_course_ref",
+    "ddl_archive_info",
+    "item_hidden_by_archive",
+    "reminder_hidden",
+    "states_for_ddls_path",
+    "exam_item_effectively_archived",
+    "exam_ddl_effectively_archived",
+    "set_course_archive",
+    "sync_course_after_ddl_update",
+    "sync_course_after_ddl_undo",
+]
 
 
 def normalize_course_key(value: Any) -> str:
@@ -320,7 +349,7 @@ def resolve_course_states(workspace: Any, *, now: datetime | None = None,
     exam_rows = [row for row in rows
                  if is_exam_ddl(row)
                  and str(row.get("status") or "pending").strip().lower()
-                 not in ("dropped", "cancelled", "canceled", "deleted", "ignored")]
+                 not in (_HIDDEN_DDL_STATUSES | _UNVERIFIED_DDL_STATUSES)]
     try:
         bindings = workspace.courses_for(workspace.semester_id, include_archived=True)
     except Exception:  # noqa: BLE001 - 兜底使用当前可见课程
@@ -460,12 +489,17 @@ def ddl_archive_info(item: dict[str, Any], now: datetime | None = None, *,
 def item_hidden_by_archive(item: dict[str, Any], now: datetime | None = None,
                            states: dict[str, dict[str, Any]] | None = None,
                            workspace: Any | None = None) -> bool:
-    """默认活跃列表隐藏判定：归档科目的任意 DDL + 已归档/过期考试。"""
+    """默认活跃列表隐藏判定：归档科目的任意 DDL + 已归档/过期考试。
+
+    终态（deleted/dropped/ignored 等）由调用方按状态过滤；pending_confirm
+    待核验条目始终保留给收件箱，不被归档/过期兜底隐藏。
+    """
     if not isinstance(item, dict):
         return False
     moment = now or datetime.now()
     status = str(item.get("status") or "pending").strip().lower()
-    if status in ("deleted", "dropped", "cancelled", "canceled", "ignored"):
+    if status in ("deleted", "dropped", "cancelled", "canceled", "ignored",
+                  "pending_confirm"):
         return False
     if states:
         info = state_for_course_ref(item.get("course"), states, workspace)
@@ -596,7 +630,7 @@ def _matched_exam_rows(root: Path, binding: Any, meta: dict[str, Any]
             if is_exam_ddl(row)
             and normalize_course_key(row.get("course")) in keys
             and str(row.get("status") or "pending").strip().lower()
-            not in ("dropped", "cancelled", "canceled", "deleted", "ignored")
+            not in (_HIDDEN_DDL_STATUSES | _UNVERIFIED_DDL_STATUSES)
             and int(row.get("id") or 0) > 0]
 
 

@@ -382,7 +382,7 @@ class WriteGateMixin:
             return False, "没有可撤销的助手修改记录。", {
                 "code": "no_undo"}, None
         kind = str(record.get("kind") or "")
-        if kind not in ("timetable", "courses"):
+        if kind not in ("timetable", "courses", "ddls"):
             return False, "撤销记录类型不受支持。", {
                 "code": "bad_undo_kind"}, None
         backup = assistant_state.resolve_backup_path(
@@ -392,7 +392,9 @@ class WriteGateMixin:
         except ValueError:
             return False, "备份快照不是合法 JSON，未执行撤销。", {
                 "code": "bad_snapshot"}, None
-        target_name = "timetable.json" if kind == "timetable" else "courses.json"
+        target_name = {"timetable": "timetable.json",
+                       "courses": "courses.json",
+                       "ddls": "ddls.json"}[kind]
         restored = []
 
         def restore_file(name: str, backup_name: str) -> None:
@@ -430,8 +432,9 @@ class WriteGateMixin:
             ), {"undone": record, "target": target_name,
                 "restored": restored, "event": "timetable.updated"}, None
         return True, (
-            "已撤销最近一次助手修改：已恢复 courses.json 快照（%s，%s）%s。"
-            % (record.get("action") or "", record.get("at") or "", extra_note)
+            "已撤销最近一次助手修改：已恢复 %s 快照（%s，%s）%s。"
+            % (target_name, record.get("action") or "",
+               record.get("at") or "", extra_note)
         ), {"undone": record, "target": target_name,
             "restored": restored}, None
 
@@ -537,6 +540,10 @@ class WriteGateMixin:
             return f"完成 DDL #{args.get('id', '')}"
         if action == "ddl_delete":
             return f"删除 DDL #{args.get('id', '')}"
+        if action == "ddl_confirm_pending":
+            return f"确认待核验 DDL #{args.get('id', '')}"
+        if action == "ddl_ignore_pending":
+            return f"忽略待核验 DDL #{args.get('id', '')}"
         if action == "brick_mark":
             return f"标记砖块 {args.get('brick_id', '')} -> {args.get('rating', '')}"
         if action == "queue_notify":

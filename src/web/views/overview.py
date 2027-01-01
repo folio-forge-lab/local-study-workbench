@@ -20,6 +20,8 @@ from ...planner import (
     add_ddl,
     bucketize,
     complete_ddl,
+    confirm_pending_ddl,
+    ignore_pending_ddl,
     list_ddls,
     build_brief,
     reopen_ddl,
@@ -328,6 +330,45 @@ def run_action(workspace: Workspace, action: str,
                           remove_next_id=args.get("next_id"))
         notify("ddl.updated", item)
         return {"ok": True, "item": item}
+    if action in ("ddl.confirm_pending", "ddl.ignore_pending"):
+        # 收件箱一键确认/忽略：仅 pending_confirm 可操作；写前备份，可 undo_last。
+        from ...gateway import assistant_state
+        raw_id = args.get("id") if args.get("id") not in (None, "") \
+            else args.get("ddl_id")
+        try:
+            target = int(str(raw_id).strip().lstrip("#＃"))
+        except (TypeError, ValueError):
+            raise WebError("该动作需要整数 id。") from None
+        from ...planner.ddl import load_items
+        rows = [item.to_dict() for item in load_items(
+            workspace.root / "ddls.json")]
+        before = next((row for row in rows
+                       if int(row.get("id") or 0) == target), None)
+        if before is None:
+            raise WebError(f"未找到 DDL #{target}。")
+        status = str(before.get("status") or "").lower()
+        if status != "pending_confirm":
+            raise WebError(
+                f"DDL #{target} 当前状态为 {status or '(空)'}，"
+                "不是 pending_confirm（待确认），无法执行该操作。")
+        backup = assistant_state.backup_snapshot(
+            workspace.root, kind="ddls", filename="ddls.json", action=action)
+        if action == "ddl.confirm_pending":
+            item = confirm_pending_ddl(
+                workspace.root / "ddls.json", target,
+                due=str(args.get("due") or ""),
+                start_at=str(args.get("start_at") or ""),
+                time_precision=str(args.get("time_precision") or ""))
+            message = f"已确认待办：{item.get('title') or ''}"
+        else:
+            item = ignore_pending_ddl(workspace.root / "ddls.json", target)
+            message = f"已忽略：{item.get('title') or ''}"
+        assistant_state.record_undo(
+            workspace.root, kind="ddls", action=action,
+            backup_name=backup["name"], target="ddls.json", summary=message)
+        notify("ddl.updated", item)
+        return {"ok": True, "item": item, "message": message,
+                "backup": backup["name"]}
     if action in ("course.complete", "course.archive",
                   "exam.archive", "exam.complete"):
         ref = args.get("course") or args.get("slug") or ""

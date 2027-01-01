@@ -241,12 +241,26 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None,
         key=lambda row: (str(row.get("completed_at") or ""),
                          str(row.get("due") or ""), int(row.get("id") or 0)),
         reverse=True)
+    # 待核验收件箱：pending_confirm 不进提醒分桶/日历，但列表 API 必须返回，
+    # 供前端「待确认（N 条）」条栏渲染；ignored 与 dropped 同属终态不返回。
+    pending_confirm_ddls = [attach(item) for item in
+                            list_ddls(workspace.root / "ddls.json",
+                                      bucket="all", now=now)
+                            if item.get("status") == "pending_confirm"]
+    pending_confirm_ddls = [row for row in pending_confirm_ddls if keep(row)]
+    pending_confirm_ddls.sort(
+        key=lambda row: (str(row.get("published_at")
+                             or row.get("timestamp") or ""),
+                         str(row.get("due") or row.get("start_at") or ""),
+                         int(row.get("id") or 0)))
     return {
         "ok": True,
         "semester": semester_context(workspace),
         "ddls": buckets,
         "pending_ddls": pending_ddls,
         "completed_ddls": completed_ddls,
+        "pending_confirm_ddls": pending_confirm_ddls,
+        "pending_confirm_count": len(pending_confirm_ddls),
         "brief": affairs_tools.latest_brief(workspace),
         "notify_detail": affairs_tools.notify_detail(workspace),
         "sync": affairs_tools.sync_summary(workspace),

@@ -18,6 +18,7 @@ CANCEL_WORDS = {"取消", "放弃", "cancel", "no", "n", "不", "算了", "不�
 STRICT_CANCEL_WORDS = {"取消", "放弃", "cancel"}
 UNDO_WORDS = {"撤回", "undone", "undo", "撤销", "回滚"}
 WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
+                 "ddl_confirm_pending", "ddl_ignore_pending",
                  "brick_mark", "queue_notify", "plugin_command",
                  "timetable_add", "timetable_update", "timetable_delete",
                  "course_archive", "course_restore",
@@ -25,7 +26,8 @@ WRITE_ACTIONS = {"ddl_add", "ddl_update", "ddl_complete", "ddl_delete",
                  "exam_archive", "exam_reactivate",
                  "memory_add", "memory_delete", "memory_note_add", "undo_last"}
 LIGHT_WRITE_FIELDS = {"title", "location", "note", "notes"}
-DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived", "deleted"}
+# ignored 与 dropped 同属终态；pending_confirm 默认保留在列表里（前端收件箱渲染）。
+DDL_HIDDEN_BY_DEFAULT = {"dropped", "cancelled", "archived", "deleted", "ignored"}
 # 同会话 in-flight 去重：重复到达的完全相同自然语言消息直接返回提示，
 # 避免原请求仍在处理时排队再执行多遍（HTTP 重试 / 连点 / 多端重复提交）。
 _INFLIGHT_LOCK = threading.Lock()

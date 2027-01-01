@@ -20,7 +20,10 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SOURCE_KINDS = ("lecture", "recitation")
 SOURCE_LAYOUTS = ("core_output", "flat_dir")
 MASTERY_STATUSES = ("", "red", "yellow", "green")
-DDL_STATUSES = ("pending", "completed", "dropped", "cancelled", "archived", "deleted")
+# pending_confirm：上游抽取的待核验条目（不进提醒/日历，收件箱确认后才转 pending）；
+# ignored：收件箱忽略，与 dropped 同属终态语义。
+DDL_STATUSES = ("pending", "completed", "dropped", "cancelled", "archived",
+                "deleted", "pending_confirm", "ignored")
 NOTIFY_STATUSES = ("pending", "queued", "sending", "sent", "dropped", "failed", "skipped")
 WATCH_EVENT_STATUSES = ("new", "queued", "confirmed", "ignored", "dropped")
 SRS_DEFAULT_EASE = 2.5

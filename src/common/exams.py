@@ -72,7 +72,9 @@ def load_exam_ddls(workspace: Any, *, include_archived: bool = False
     raw = _read_json(Path(workspace.root) / "ddls.json", [])
     if not isinstance(raw, list):
         return []
-    hidden = {"dropped", "cancelled", "canceled", "deleted"}
+    # pending_confirm（待核验）不参与考试倒计时/冲刺聚合；ignored 与 dropped 同属终态。
+    hidden = {"dropped", "cancelled", "canceled", "deleted", "ignored",
+              "pending_confirm"}
     if not include_archived:
         hidden = hidden | {"archived"}
     rows: list[dict[str, Any]] = []

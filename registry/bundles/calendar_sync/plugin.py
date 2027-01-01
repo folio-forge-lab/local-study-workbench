@@ -534,7 +534,11 @@ def _grid_semester_keep(workspace: Workspace):
 
 
 def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
-    """学期范围内的全部待办（含已完成，排除 dropped/已取消/已归档），按截止时间升序。"""
+    """学期范围内的全部待办（含已完成，排除终态与待核验），按截止时间升序。
+
+    pending_confirm（待核验）与 dropped/cancelled 同口径不进日历；
+    ignored 与 dropped 同属终态。
+    """
     path = workspace.root / "ddls.json"
     if not path.is_file():
         return []
@@ -542,7 +546,8 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in load_items(path):
         if str(item.status or "").strip().lower() in (
-                "dropped", "cancelled", "archived", "deleted"):
+                "dropped", "cancelled", "archived", "deleted",
+                "pending_confirm", "ignored"):
             continue
         if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
             continue
@@ -618,7 +623,7 @@ def _unscheduled_ddl_summary(workspace: Workspace) -> dict[str, int]:
     for item in load_items(path):
         status = str(item.status or "").strip().lower()
         if status in ("completed", "dropped", "cancelled", "archived",
-                      "deleted"):
+                      "deleted", "pending_confirm", "ignored"):
             continue
         if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
             continue

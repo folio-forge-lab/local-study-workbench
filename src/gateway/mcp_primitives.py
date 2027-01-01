@@ -31,7 +31,8 @@ from . import tool_trace
 
 UNDO_STACK_REL = Path("state") / "assistant_undo_stack.json"
 UNDO_RETENTION = 50
-HIDDEN_STATUSES = {"dropped", "cancelled", "archived", "deleted"}
+# ignored 与 dropped 同属终态；pending_confirm 默认保留（收件箱待核验条目）。
+HIDDEN_STATUSES = {"dropped", "cancelled", "archived", "deleted", "ignored"}
 MUTABLE_DDL_FIELDS = (
     "course", "title", "due", "start_at", "status", "kind", "place",
     "location", "link", "note", "source_label", "time_precision", "repeat",
@@ -222,6 +223,7 @@ class WorkbenchPrimitives:
                 "completed": "completed", "done": "completed",
                 "dropped": "dropped", "deleted": "deleted",
                 "cancelled": "cancelled", "archived": "archived", "all": "all",
+                "pending_confirm": "pending_confirm", "ignored": "ignored",
             }
             status = alias.get(status_raw)
             if status is None:
@@ -229,7 +231,8 @@ class WorkbenchPrimitives:
                             status="error", error="bad status")
                 return _json_content({
                     "ok": False,
-                    "error": "不支持的 status：%r（可选 pending/completed/dropped/deleted/all）"
+                    "error": "不支持的 status：%r（可选 pending/completed/dropped/"
+                             "deleted/pending_confirm/ignored/all）"
                              % status_raw})
             if status != "all":
                 items = [row for row in items
@@ -485,6 +488,74 @@ class WorkbenchPrimitives:
             "message": "已软删除 DDL #%d（status=deleted，可 undo_last 恢复）" % target,
             "id": target, "undo_id": undo_id, "changes": changes,
             "diff": diff_lines, "item": self._full_view(after)})
+
+    async def ddl_confirm_pending(self, args: dict[str, Any]) -> dict[str, Any]:
+        """收件箱一键确认：pending_confirm → pending（可选 due/start_at 改时间）。"""
+        return await self._pending_transition("ddl_confirm_pending", args)
+
+    async def ddl_ignore_pending(self, args: dict[str, Any]) -> dict[str, Any]:
+        """收件箱一键忽略：pending_confirm → ignored（与 dropped 同属终态）。"""
+        return await self._pending_transition("ddl_ignore_pending", args)
+
+    async def _pending_transition(self, action: str,
+                                  args: dict[str, Any]) -> dict[str, Any]:
+        args = args if isinstance(args, dict) else {}
+        target = _int_id(args.get("id"))
+        if target is None:
+            self._trace(action, {"id": str(args.get("id"))[:20]},
+                        status="error", error="bad id", write_tier="write")
+            return _json_content({"ok": False, "error": "id 必须是整数编号"})
+        before = self._find_ddl(target)
+        if before is None:
+            self._trace(action, {"id": target}, status="error",
+                        error="not_found", write_tier="write")
+            return _json_content({"ok": False, "error": "未找到 DDL #%d" % target})
+        if str(before.get("status") or "").lower() != "pending_confirm":
+            message = ("DDL #%d 当前状态为 %s，不是 pending_confirm（待确认），"
+                       "无法执行该操作" % (target,
+                                          before.get("status") or "(空)"))
+            self._trace(action, {"id": target}, status="error",
+                        error="not_pending_confirm", write_tier="write")
+            return _json_content({"ok": False, "error": message})
+        call_args: dict[str, Any] = {"id": target}
+        if action == "ddl_confirm_pending":
+            for key in ("due", "start_at", "time_precision"):
+                if args.get(key) not in (None, ""):
+                    call_args[key] = args[key]
+        ok, message, result, _error = self.router._execute(action, call_args)
+        if not ok:
+            self._trace(action, {"id": target}, status="error",
+                        error=message[:160], write_tier="write")
+            return _json_content({"ok": False, "error": message})
+        after = self._find_ddl(target) or (
+            result.get("item") if isinstance(result, dict) else {}) or {}
+        changes: list[dict[str, Any]] = []
+        diff_lines: list[str] = []
+        for key in MUTABLE_DDL_FIELDS:
+            old_val = before.get(key)
+            new_val = after.get(key)
+            if str(old_val if old_val is not None else "").strip() == \
+                    str(new_val if new_val is not None else "").strip():
+                continue
+            changes.append({"field": key, "before": old_val, "after": new_val})
+            diff_lines.append("%s：%s → %s" % (
+                FIELD_LABELS.get(key, key), _fmt(old_val), _fmt(new_val)))
+        # 复用 ddl_update 快照类型：undo_last 可按 changed 字段回滚到 pending_confirm。
+        record = self._push_undo(
+            action="ddl_update",
+            summary="%s DDL #%d：%s" % (
+                "确认" if action == "ddl_confirm_pending" else "忽略",
+                target, "；".join(diff_lines)[:160] or "状态更新"),
+            ddl_id=target, before=self._full_view(before),
+            after=self._full_view(after),
+            changed=[c["field"] for c in changes])
+        undo_id = str(record.get("undo_id") or "")
+        self._trace(action, {"id": target}, result_count=1,
+                    matched_ids=[target], write_tier="write", undo_id=undo_id)
+        return _json_content({
+            "ok": True, "message": message, "id": target, "undo_id": undo_id,
+            "changes": changes, "diff": diff_lines,
+            "item": self._full_view(after)})
 
     async def undo_last(self, args: dict[str, Any]) -> dict[str, Any]:
         undo_id = str((args or {}).get("undo_id") or "").strip()
@@ -782,15 +853,16 @@ class WorkbenchPrimitives:
                 "name": "ddl_list",
                 "description": (
                     "列出/检索工作台 DDL（待办、考试事件等）。默认过滤 "
-                    "dropped/cancelled/archived/deleted，且默认不返回已归档/已过期考试"
+                    "dropped/cancelled/archived/deleted/ignored，且默认不返回已归档/已过期考试"
                     "（结束超 2 小时或手动标记完成/归档）；include_archived=true 可完整查历史。"
-                    "status 可选 pending/completed/dropped/deleted/archived/all；支持 kind/course/query 过滤。"
-                    "需要看某条完整原文时请调用 ddl_get。"),
+                    "pending_confirm（待核验收件箱条目）默认保留，可用 status=pending_confirm 单独查询。"
+                    "status 可选 pending/completed/dropped/deleted/archived/pending_confirm/ignored/all；"
+                    "支持 kind/course/query 过滤。需要看某条完整原文时请调用 ddl_get。"),
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "status": {"type": "string",
-                                   "description": "pending|completed|dropped|deleted|archived|all；留空=全部未隐藏条目"},
+                                   "description": "pending|completed|dropped|deleted|archived|pending_confirm|ignored|all；留空=全部未隐藏条目"},
                         "kind": {"type": "string",
                                  "description": "类型过滤：exam（考试）/event/task 等"},
                         "course": {"type": "string", "description": "课程名或 slug"},
@@ -870,7 +942,7 @@ class WorkbenchPrimitives:
                                 "due": {"type": "string"},
                                 "start_at": {"type": "string"},
                                 "status": {"type": "string",
-                                           "description": "pending/completed/dropped/cancelled/archived/deleted"},
+                                           "description": "pending/completed/dropped/cancelled/archived/deleted/pending_confirm/ignored"},
                                 "review_active": {"type": "boolean",
                                                   "description": "重新激活复习（覆盖自动过期兜底）"},
                                 "force_active": {"type": "boolean",
@@ -906,6 +978,45 @@ class WorkbenchPrimitives:
                     "required": ["id"],
                 },
                 "handler": self.ddl_delete,
+                "write_tier": "write",
+            },
+            {
+                "name": "ddl_confirm_pending",
+                "description": (
+                    "收件箱一键确认：把 pending_confirm（上游抽取的待核验条目）"
+                    "转为 pending 正式待办；可选 due/start_at 改时间（给 due 时同步"
+                    "更新 time_precision）。仅 pending_confirm 状态可调用；"
+                    "写前自动备份并记录快照，返回 undo_id 可 undo_last 撤回。"),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "description": "DDL 编号（如 70）"},
+                        "due": {"type": "string",
+                                "description": "可选；确认时修正截止/结束时间"},
+                        "start_at": {"type": "string",
+                                     "description": "可选；确认时修正开始时间"},
+                        "time_precision": {"type": "string",
+                                           "description": "可选；exact/date_only 等"},
+                    },
+                    "required": ["id"],
+                },
+                "handler": self.ddl_confirm_pending,
+                "write_tier": "write",
+            },
+            {
+                "name": "ddl_ignore_pending",
+                "description": (
+                    "收件箱一键忽略：把 pending_confirm 转为 ignored（与 dropped "
+                    "同属终态，不再提醒/进日历）。仅 pending_confirm 状态可调用；"
+                    "写前自动备份并记录快照，返回 undo_id 可 undo_last 撤回。"),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer", "description": "DDL 编号（如 70）"},
+                    },
+                    "required": ["id"],
+                },
+                "handler": self.ddl_ignore_pending,
                 "write_tier": "write",
             },
             {

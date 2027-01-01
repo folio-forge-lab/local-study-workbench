@@ -138,12 +138,38 @@ function renderDdl(d, tone){
   </div>`;
 }
 
+/* ---------- 待确认收件箱（pending_confirm；无条目时完全不渲染） ---------- */
+function renderPendingConfirmInbox(items){
+  const rows = (items || []).filter(item =>
+    item && String(item.status || "") === "pending_confirm");
+  if(!rows.length) return "";
+  const isReadOnly = typeof READ_ONLY === "function" ? READ_ONLY() : false;
+  return `<details class="ddl-inbox">
+    <summary><span class="ddl-inbox-title">待确认（${rows.length} 条）</span>
+      <span class="ddl-inbox-hint">抽取的待核验条目，确认后才进入待办与提醒</span></summary>
+    <div class="ddl-inbox-body">
+      ${rows.map(d=>{
+        const when = String(d.published_at || d.timestamp || d.due || "").trim();
+        return `<div class="ddl-inbox-row" data-ddl-inbox-row="${esc(d.id)}">
+          <span class="ddl-inbox-name">${esc(d.title || "")}</span>
+          <span class="ddl-inbox-meta">${d.course ? esc(d.course) : "未归属"}${when ? " · " + esc(fmtWhen(when)) : ""}</span>
+          <span class="ddl-inbox-actions">
+            <button type="button" class="btn primary small" data-ddl-pconfirm="${esc(d.id)}"${isReadOnly ? " disabled" : ""}>确认</button>
+            <button type="button" class="btn ghost small" data-ddl-pignore="${esc(d.id)}"${isReadOnly ? " disabled" : ""}>忽略</button>
+          </span>
+        </div>`;
+      }).join("")}
+    </div>
+  </details>`;
+}
+
 function renderAffairsList(data){
   const box = $("#affairs-body");
   if(!box) return;
   const pending = data.pending_ddls || [];
   const completed = data.completed_ddls || [];
-  const hasDdls = pending.length > 0 || completed.length > 0;
+  const inbox = data.pending_confirm_ddls || [];
+  const hasDdls = pending.length > 0 || completed.length > 0 || inbox.length > 0;
   const emptyBanner = hasDdls ? "" : `<div class="onboard-card">
       <div><div class="onboard-kicker">事务</div>
         <h2>还没有待办</h2>
@@ -208,7 +234,7 @@ function renderAffairsList(data){
         ${completedRows.map(d=>renderDdl(d, "slate")).join("")}
       </details>` : "");
   }
-  box.innerHTML = `${emptyBanner}
+  box.innerHTML = `${renderPendingConfirmInbox(inbox)}${emptyBanner}
     <div class="card">
       <div class="card-hd">
         <div><h2>待办清单</h2>
@@ -320,6 +346,42 @@ function renderAffairsList(data){
       try{
         await action("ddl.update", {id: ddlId, kind: "assignment"});
         toast("已恢复为待办");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-pconfirm]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+      const ddlId = Number(btn.dataset.ddlPconfirm);
+      btn.disabled = true;
+      try{
+        await action("ddl.confirm_pending", {id: ddlId});
+        toast("已确认，转入待办");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-pignore]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+      const ddlId = Number(btn.dataset.ddlPignore);
+      btn.disabled = true;
+      try{
+        await action("ddl.ignore_pending", {id: ddlId});
+        toast("已忽略，不再提醒");
         notifyDdlChanged("host");
         loadToday();
         loadAffairs();
@@ -873,7 +935,8 @@ function findDdlRecord(id){
   Object.values(data.ddls || {}).forEach(list=>{
     if(Array.isArray(list)) pools.push(...list);
   });
-  pools.push(...(data.pending_ddls || []), ...(data.completed_ddls || []));
+  pools.push(...(data.pending_ddls || []), ...(data.completed_ddls || []),
+             ...(data.pending_confirm_ddls || []));
   return pools.find(item => item && String(item.id) === String(id)) || null;
 }
 function openDdlEdit(ddlId){
@@ -1294,7 +1357,8 @@ state.loaders.findDdlRecord = findDdlRecord;
 
 export {
   computeQuickReschedule,
-  renderDdl, renderAffairsList, submitDdlAttachment, renderAffairsSideCards, loadAffairs,
+  renderDdl, renderPendingConfirmInbox, renderAffairsList, submitDdlAttachment,
+  renderAffairsSideCards, loadAffairs,
   registerCalendarView, ensureCalendarRenderer, renderFallbackCalendar, mountAffairsCalendar,
   openCalendarWeek, openAffairsList, openCalendarSubscribe,
   openDdlQuickAdd, findDdlRecord, openDdlEdit,

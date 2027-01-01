@@ -39,7 +39,9 @@ from ...planner import (
     add_ddl,
     bucketize,
     complete_ddl,
+    confirm_pending_ddl,
     delete_ddl,
+    ignore_pending_ddl,
     list_ddls,
     update_ddl,
 )
@@ -421,10 +423,13 @@ class DdlActionsMixin:
             "dropped": "dropped", "drop": "dropped",
             "discarded": "dropped",
             "deleted": "deleted",
+            "pending_confirm": "pending_confirm",
+            "ignored": "ignored", "ignore": "ignored",
         }
         if raw_status not in status_alias:
             return False, (f"不支持的 status：{raw_status!r}"
-                           "（可选 pending/done/dropped/deleted/all）"), {
+                           "（可选 pending/done/dropped/deleted/"
+                           "pending_confirm/ignored/all）"), {
                 "code": "bad_argv"}, None
         status = status_alias[raw_status]
         include_archived = args.get("include_archived", False)
@@ -432,13 +437,15 @@ class DdlActionsMixin:
             include_archived = include_archived.strip().lower() in (
                 "1", "true", "yes", "on", "是")
         include_archived = bool(include_archived)
-        # 默认列表隐藏 dropped/cancelled/archived/deleted；include_archived 时放行 archived，
-        # 但仍保持 dropped/cancelled/deleted 的既有隐藏语义。
+        # 默认列表隐藏 dropped/cancelled/archived/deleted/ignored；include_archived
+        # 时放行 archived，但仍保持 dropped/cancelled/deleted/ignored 的隐藏语义。
+        # pending_confirm 不隐藏：前端收件箱需要渲染待核验条目。
         hidden_by_default = set(DDL_HIDDEN_BY_DEFAULT)
         if include_archived:
             hidden_by_default.discard("archived")
         bucket = raw_bucket or ("pending" if status in ("", "pending") else "all")
-        if status in ("completed", "all", "dropped", "deleted"):
+        if status in ("completed", "all", "dropped", "deleted",
+                      "pending_confirm", "ignored"):
             bucket = "all"
         if bucket not in ("all", "pending", "overdue", "24h", "7d"):
             return False, (f"不支持的 bucket：{bucket!r}"
@@ -453,12 +460,9 @@ class DdlActionsMixin:
         elif status == "completed":
             items = [item for item in items
                      if str(item.get("status") or "").lower() == "completed"]
-        elif status == "dropped":
+        elif status in ("dropped", "deleted", "pending_confirm", "ignored"):
             items = [item for item in items
-                     if str(item.get("status") or "").lower() == "dropped"]
-        elif status == "deleted":
-            items = [item for item in items
-                     if str(item.get("status") or "").lower() == "deleted"]
+                     if str(item.get("status") or "").lower() == status]
         elif status != "all":
             # 默认列表不返回 dropped/cancelled/archived（仅 status=all/dropped
             # 或指定 #id 才可见）；include_archived 可显式放行 archived。
@@ -855,5 +859,104 @@ class DdlActionsMixin:
             "diff_summary": {
                 "before": before or {},
                 "after": {"id": item["id"], "status": "deleted"},
+                "diff": diff,
+            }}, None
+
+    # -------------------------------------------- 待确认收件箱一键操作 ----
+    def _pending_confirm_target(self, args: dict[str, Any]):
+        """解析并预检收件箱动作目标；失败时返回可直接回传的四元组。"""
+        raw_id = args.get("id")
+        if raw_id in (None, ""):
+            raw_id = args.get("ddl_id")
+        try:
+            target = int(str(raw_id).strip().lstrip("#＃"))
+        except (TypeError, ValueError):
+            return None, None, (False, "DDL 编号必须是整数：%r" % (raw_id,), {
+                "code": "bad_argv"}, {
+                "code": "bad_argv", "message": "bad id"})
+        before = self._ddl_snapshot(target)
+        if before is None:
+            message = "未找到 DDL #%d。" % target
+            return None, None, (False, message, {
+                "code": "not_found", "id": target}, {
+                "code": "not_found", "message": message})
+        status = str(before.get("status") or "").lower()
+        if status != "pending_confirm":
+            message = ("DDL #%d 当前状态为 %s，不是 pending_confirm（待确认），"
+                       "无法执行该操作。" % (target, status or "(空)"))
+            return None, None, (False, message, {
+                "code": "not_pending_confirm", "id": target,
+                "status": status}, {
+                "code": "not_pending_confirm", "message": message})
+        return target, before, None
+
+    def _ddl_confirm_pending(self, args: dict[str, Any]
+                             ) -> tuple[bool, str, dict[str, Any],
+                                        dict[str, str] | None]:
+        """pending_confirm → pending；可选 due/start_at 改时间，写前备份可撤销。"""
+        target, before, failure = self._pending_confirm_target(args)
+        if failure is not None:
+            return failure
+        fields = {key: str(args.get(key) or "").strip() for key in (
+            "due", "start_at", "time_precision") if args.get(key) not in (None, "")}
+        backup = assistant_state.backup_snapshot(
+            self.workspace.root, kind="ddls", filename="ddls.json",
+            action="ddl_confirm_pending")
+        item = confirm_pending_ddl(
+            self.workspace.root / "ddls.json", target,
+            due=fields.get("due", ""), start_at=fields.get("start_at", ""),
+            time_precision=fields.get("time_precision", ""),
+            now=self.now_provider())
+        try:
+            course_archive.sync_course_after_ddl_update(
+                self.workspace, item, now=self.now_provider())
+        except Exception:  # noqa: BLE001 - 课程镜像失败不得回滚 DDL 写入
+            pass
+        self._notify("ddl.updated", item)
+        diff = self._ddl_diff_lines(before, dict(fields, status="pending"), item)
+        window = self._ddl_window_phrase(item)
+        suffix = (" · " + window) if window else ""
+        diff_text = ("；" + "；".join(diff)) if diff else ""
+        message = (f"已确认 DDL #{item['id']}：{item['title']}"
+                   f"（pending_confirm → pending）{suffix}{diff_text}")
+        assistant_state.record_undo(
+            self.workspace.root, kind="ddls", action="ddl_confirm_pending",
+            backup_name=backup["name"], target="ddls.json", summary=message)
+        return True, message, {
+            "item": self._ddl_view(item), "diff": diff,
+            "backup": backup["name"],
+            "diff_summary": {
+                "before": before or {},
+                "after": {"id": item["id"], "title": item.get("title", ""),
+                          "due": item.get("due", ""),
+                          "status": item.get("status", "")},
+                "diff": diff,
+            }}, None
+
+    def _ddl_ignore_pending(self, args: dict[str, Any]
+                            ) -> tuple[bool, str, dict[str, Any],
+                                       dict[str, str] | None]:
+        """pending_confirm → ignored（与 dropped 同属终态），写前备份可撤销。"""
+        target, before, failure = self._pending_confirm_target(args)
+        if failure is not None:
+            return failure
+        backup = assistant_state.backup_snapshot(
+            self.workspace.root, kind="ddls", filename="ddls.json",
+            action="ddl_ignore_pending")
+        item = ignore_pending_ddl(self.workspace.root / "ddls.json", target)
+        self._notify("ddl.updated", item)
+        diff = self._ddl_diff_lines(before, {"status": "ignored"}, item)
+        diff_text = ("；" + "；".join(diff)) if diff else ""
+        message = (f"已忽略 DDL #{item['id']}：{item['title']}"
+                   f"（pending_confirm → ignored，不再提醒）{diff_text}")
+        assistant_state.record_undo(
+            self.workspace.root, kind="ddls", action="ddl_ignore_pending",
+            backup_name=backup["name"], target="ddls.json", summary=message)
+        return True, message, {
+            "item": self._ddl_view(item), "diff": diff,
+            "backup": backup["name"],
+            "diff_summary": {
+                "before": before or {},
+                "after": {"id": item["id"], "status": "ignored"},
                 "diff": diff,
             }}, None

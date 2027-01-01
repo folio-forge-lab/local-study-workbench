@@ -91,6 +91,24 @@
 .attach-row:first-of-type{border-top:0}
 .attach-row .a-name{flex:1;min-width:0;word-break:break-all}
 
+/* ---------- 待确认收件箱条栏（pending_confirm，仅有条目时渲染） ---------- */
+.ddl-inbox{border:1px solid var(--amber-line);border-left:3px solid var(--amber);
+  border-radius:var(--radius-item);margin:8px 0;background:var(--amber-bg)}
+.ddl-inbox>summary{list-style:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:9px 12px;cursor:pointer;min-height:40px}
+.ddl-inbox>summary::-webkit-details-marker{display:none}
+.ddl-inbox>summary::before{content:"▸";color:var(--amber);font-size:12px;transition:transform .15s}
+.ddl-inbox[open]>summary::before{transform:rotate(90deg)}
+.ddl-inbox .ddl-inbox-title{font-weight:650;font-size:13px;color:var(--amber)}
+.ddl-inbox .ddl-inbox-hint{font-size:12px;color:var(--muted)}
+.ddl-inbox .ddl-inbox-body{border-top:1px solid var(--amber-line);padding:6px 12px 9px;background:var(--card)}
+.ddl-inbox .ddl-inbox-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 0;border-top:1px solid var(--line)}
+.ddl-inbox .ddl-inbox-row:first-child{border-top:0}
+.ddl-inbox .ddl-inbox-name{font-weight:600;font-size:13px;color:var(--ink);flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.ddl-inbox .ddl-inbox-meta{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ddl-inbox .ddl-inbox-actions{display:flex;gap:6px;margin-left:auto}
+
 /* ---------- 抽屉 / 聊天 / 提示 ---------- */
 .drawer-mask{position:fixed;inset:0;background:rgba(15,23,42,.38);opacity:0;
   pointer-events:none;transition:opacity .18s ease;z-index:40}

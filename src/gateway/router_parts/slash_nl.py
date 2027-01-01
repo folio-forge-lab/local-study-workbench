@@ -441,6 +441,10 @@ class SlashNlMixin:
                 return self._ddl_complete(args)
             if action == "ddl_delete":
                 return self._ddl_delete(args)
+            if action == "ddl_confirm_pending":
+                return self._ddl_confirm_pending(args)
+            if action == "ddl_ignore_pending":
+                return self._ddl_ignore_pending(args)
             if action == "queue_notify":
                 return self._queue_notify(args)
             if action == "timetable_add":
@@ -823,6 +827,10 @@ class SlashNlMixin:
             "complete_ddl": "ddl_complete",
             "ddl_complete": "ddl_complete",
             "ddl_delete": "ddl_delete",
+            "ddl_confirm_pending": "ddl_confirm_pending",
+            "confirm_pending_ddl": "ddl_confirm_pending",
+            "ddl_ignore_pending": "ddl_ignore_pending",
+            "ignore_pending_ddl": "ddl_ignore_pending",
             "queue_notify": "queue_notify",
         }
         if name == "refresh_sessions":
