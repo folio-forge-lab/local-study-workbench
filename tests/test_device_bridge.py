@@ -70,6 +70,13 @@ class DeviceBridgeUnitTests(unittest.TestCase):
                                     side_effect=isolated_dotenv)
         dotenv_patch.start()
         self.addCleanup(dotenv_patch.stop)
+        # 进程环境同样隔离：本机 .env / shell 可能注入固定隧道变量，
+        # 不能让它们越过用例自己的临时配置。
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        for key in ("WORKBENCH_TUNNEL_NAMED", "STUDY_TUNNEL_NAMED_URL"):
+            os.environ.pop(key, None)
 
     def test_address_filtering_prioritizes_primary(self):
         rows = [
@@ -269,8 +276,7 @@ class DeviceBridgeUnitTests(unittest.TestCase):
         gen.close()
 
     def _clean_named_env(self):
-        patch.dict(os.environ, {}, clear=False).start()
-        self.addCleanup(patch.stopall)
+        # setUp 已统一隔离进程环境并在 teardown 还原；这里只清掉当前用例显式设置的值。
         for key in ("WORKBENCH_TUNNEL_NAMED", "STUDY_TUNNEL_NAMED_URL"):
             os.environ.pop(key, None)
 

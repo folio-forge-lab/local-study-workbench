@@ -1631,13 +1631,20 @@ python -m src.web --data-dir <dir> --port 8765 [--lan] [--print-token]
   `course.complete` / `course.reactivate` / `course.evergreen`（写前在 `state/backups/` 生成时间戳备份）。
   `GET /api/sprint|recall|board|exam|review_modes|workshop?include_archived=1` 可查看归档视图；
   各复习视图默认只展示活跃备考科目，显式指定 `course` 时不受归档拦截；全部归档时返回空态。
-  应用壳缓存 `folioforge-shell-v22`，`study_pack` 2.3.0。
+  应用壳缓存 `folioforge-shell-v23`，`study_pack` 2.3.0。
   **附属课跟随归档**：`CourseBinding` 新增可选 `parent_course`（主课课程 ID/slug，缺省 `None`）；
   `src/common/course_archive.py` 读时继承主课有效状态（`archived`/`expired`），优先级：
   附属课自身 `review_active=True` 保持活跃 → 自身显式手动归档（`archive_status="archived"`）
   保持归档 → 主课归档/过期则附属课跟随归档并记录 `inherited_from` / `inherited_parent_state`；
   主课恢复活跃后未单独手动归档的附属课随之恢复；A→B→A 循环引用或缺失 parent 引用安全降级
-  为活跃且不死循环不报错。`/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from`。
+  为活跃且不死循环不报错。`/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from`，
+  归档视图（看板/复习/考试）对 `inherited_from` 非空行显示「沿用主课归档」角标。
+  **对话归档/常青闭环**：网关自然语言确定性解析「把 XX 标记已考完 / 归档 XX」「重新激活 XX 复习」
+  「把 XX 设为常青 / 取消 XX 常青」到 `course_complete` / `course_reactivate` / `course_evergreen`，
+  先创建 60 秒确认 `pending`，确认后执行并登记可撤销快照；同时提供 `/archive <课程>`、
+  `/reactivate <课程>`、`/evergreen <课程> [on|off]`、`/undo` 快捷指令。`_course_soft_archive`
+  写前备份 `courses.json`（`kind=courses`）与 `ddls.json`（`kind=ddls`），`undo_last` /
+  「撤销 / 撤回 / 回滚」按记录同时恢复两份快照；`assistant_state` 支持 `extra` 多文件快照还原。
 - `calendar_sync`：构建 `schedule.ics` 时，若同课程已有**实际输出的 pending DDL
   考试事件**，则跳过该课程的全年 `exam-<slug>@folioforge.calendar_sync` 全天事件
   （每门课最多 1 条）；当该 DDL 考试条目完成后回退输出全天 `exam-*`，避免课程从日历消失。
@@ -2599,6 +2606,7 @@ handler 签名：`api(workspace, payload, query)`、`action(workspace, args)`、
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2027-01-01 | 1.43 | 对话归档/常青/撤销闭环与归档徽标：网关确定性自然语言「把 XX 标记已考完 / 归档 XX」「重新激活 XX 复习」「把 XX 设为常青 / 取消 XX 常青」与快捷指令 `/archive`/`/reactivate`/`/evergreen`/`/undo` 接入 `course_complete`/`course_reactivate`/`course_evergreen`，写入先 60 秒确认；`_course_soft_archive` 记录 `courses.json`+`ddls.json` 双快照，`undo_last` 同步恢复；看板/复习/考试归档视图对 `inherited_from` 显示「沿用主课归档」角标；应用壳缓存 `folioforge-shell-v23` |
 | 2027-01-01 | 1.42 | 附属课跟随主课归档：`CourseBinding` 与 `courses.json` 新增可选 `parent_course`（缺省 `None` 兼容旧数据）；`course_archive.resolve_course_states` 读时继承主课 `archived`/`expired` 状态并输出 `inherited_from`/`inherited_parent_state`，优先级为自身 `review_active` → 自身手动归档 → 主课归档继承，循环或缺失引用安全降级；`/api/overview` 的 `spaces` 行透出 `parent_course`/`inherited_from`，`study_pack` 归档字段透传同步 |
 | 2027-01-01 | 1.41 | 考完软归档（Soft Archive）：`CourseBinding` 新增 `archive_status`/`review_active`/`evergreen`/`archived_at`/`archived_by`，`DdlItem` 新增 `review_active`/`evergreen`/`archived_at`/`archived_by`/`archive_mode`（缺省向后兼容 active）；新增 `src/common/course_archive.py`（2 小时自动过期兜底、手动切换与 review_active 防覆盖、备份、evergreen 置顶）；`exam_list`/`ddl_list` 新增 `include_archived` 默认不返回已归档/已过期考试；`ddl_update` 支持归档/完成/重新激活/常青并保持 `undo_last` 回滚；`search_knowledge` 默认保留归档科目检索并支持 `course`/`archive_status` 过滤；新增 MCP 工具 `course_complete`/`course_reactivate`/`course_evergreen`；工作台复习看板/看板/考试页新增「已结课 / 归档」开关与一键切换按钮，归档科目可浏览笔记合订本/知识砖/错题；全部归档优雅空态；`study_pack` 2.3.0、应用壳 `folioforge-shell-v22` |
 | 2026-12-21 | 1.40 | 助手升级与 DDL `location`：`DdlItem`/planner/同步契约新增可选 `location`（空串默认、旧数据兼容；`sync_ddls`/`info_feed` 不覆盖已确认非空值）；`ddl_get(id)` 与 `ddl_list(id=)` 精确直查、课程归一化 helper、默认不返回 `dropped`；`resolve_exam_room(ddl_id)` 用本地私有学号确定性解析阈值/区间/其余考场规则；`exam_list`/`ddl_get` 统一返回 `id/course/kind/status/title/start_at/end_at/time_precision/location/notes/source_excerpt`；L1 轻量写（单条 `title/location/note`、`memory_note_add`）免确认 + undo 栈 + 完整 diff 回执，其余 L2 60 秒确认；`/api/chat` 接收 `ui_context`、会话持久化 `active_entities`/`tool_log`、有界工具循环、`assistant_memory.md`、脱敏 `assistant_tool_trace.jsonl`、`primary_model`/`fallback_models` 分层回退；事务与监控状态文案 `未完成` + 类型筛选（`task/event/exam` 纯考试）+ 列表/日历双视图筛选 + 行内地点与 `时间待定/结束待定` 精度提示；`calendar_sync` 1.2.7、`info_feed` 1.3.3、应用壳 `folioforge-shell-v17` |

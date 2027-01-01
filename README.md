@@ -688,7 +688,13 @@ curl -s http://localhost:8766/api/bot/command \
   `inherited_from` 便于排查，不落盘改写数据）；优先级为附属课自身 `review_active=True`
   （保持活跃）→ 自身手动归档（保持归档）→ 主课归档继承；主课恢复活跃后未单独手动归档的
   附属课随之恢复；A→B→A 循环引用或指向不存在主课时安全降级为活跃，不死循环不报错。
-  `/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from` 便于诊断。
+  `/api/overview` 的 `spaces` 行透出 `parent_course` / `inherited_from` 便于诊断，
+  工作台归档视图会对继承归档课程显示「沿用主课归档」轻量角标。
+  对话网关补齐课程归档/常青/撤销闭环：自然语言「把 XX 标记已考完 / 归档 XX」「重新激活 XX
+  复习」「把 XX 设为常青 / 取消 XX 常青」及快捷指令 `/archive <课程>` / `/reactivate <课程>` /
+  `/evergreen <课程> [on|off]` / `/undo` 均可路由到软归档与 evergreen 接口；自然语言写入先走
+  60 秒确认，确认执行后登记 `courses.json` + `ddls.json` 快照，「撤销 / 撤回 / 回滚」可恢复。
+  应用壳缓存 `folioforge-shell-v23`。
 - 连通性测试：`POST /api/llm/test`（网关 8766 与 Web 8765 同路径），
   可带 `{"llm": {...}}` 覆盖当前配置试连；`GET/POST /api/llm/config`
   读取 / 保存配置（回显时 API Key 打码）；

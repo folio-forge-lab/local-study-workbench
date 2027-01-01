@@ -30,8 +30,10 @@ ASSISTANT_MEMORY_MD_MAX_CHARS = 4000
 _DEFAULT_SNAPSHOTS = {
     "timetable": {"schema_version": "1.0", "semesters": {}},
     "courses": {"schema_version": "1.0", "courses": []},
+    "ddls": [],
 }
-_BACKUP_NAME_RE = re.compile(r"^assistant_(timetable|courses)_[A-Za-z0-9_.-]+\.json$")
+_BACKUP_NAME_RE = re.compile(
+    r"^assistant_(timetable|courses|ddls)_[A-Za-z0-9_.-]+\.json$")
 
 
 def _now_iso() -> str:
@@ -80,20 +82,28 @@ def backup_snapshot(root: str | Path, *, kind: str, filename: str,
 
 
 def record_undo(root: str | Path, *, kind: str, action: str,
-                backup_name: str, target: str, summary: str = "") -> None:
+                backup_name: str, target: str, summary: str = "",
+                extra: list[dict[str, str]] | None = None) -> None:
     path = Path(root) / UNDO_FILE_REL
     path.parent.mkdir(parents=True, exist_ok=True)
+    last = {
+        "kind": kind,
+        "action": action,
+        "backup": backup_name,
+        "target": target,
+        "summary": str(summary or "")[:240],
+        "at": _now_iso(),
+    }
+    if extra:
+        last["extra"] = [
+            {"kind": str(item.get("kind") or ""),
+             "backup": str(item.get("backup") or ""),
+             "target": str(item.get("target") or "")}
+            for item in extra if isinstance(item, dict)]
     payload = {
         "schema_version": "1.0",
         "updated_at": _now_iso(),
-        "last": {
-            "kind": kind,
-            "action": action,
-            "backup": backup_name,
-            "target": target,
-            "summary": str(summary or "")[:240],
-            "at": _now_iso(),
-        },
+        "last": last,
     }
     with FileLock(str(path) + ".lock", tag="assistant-undo", timeout=10.0):
         atomic_write_json(path, payload)

@@ -168,7 +168,10 @@ AGENT_SYSTEM = (
     "review_active=true（或 force_active=true）重新激活复习且不会被自动兜底再次隐藏，"
     "evergreen=true 标记常青参考；search_knowledge 默认仍检索已归档科目的知识砖。"
     "用户泛指“安排今天复习”时只针对活跃科目；显式点名已归档科目（如“复习一下线代”）"
-    "时不受归档状态拦截，正常调用题库/笔记/模考流程。\n"
+    "时不受归档状态拦截，正常调用题库/笔记/模考流程。用户说“把 XX 标记已考完 / 归档 XX”"
+    "用 course_complete；“重新激活 XX 复习”用 course_reactivate；“把 XX 设为常青”用 "
+    "course_evergreen（evergreen=true）；这些写入走 confirm，完成后可回复撤销/撤回或调用 "
+    "undo_last 回滚。\n"
     "只读工具：{read_tools}\n写入工具（需确认）：{write_tools}\n{plugin_lines}"
 )
 

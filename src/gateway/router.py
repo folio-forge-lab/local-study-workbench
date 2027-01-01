@@ -190,6 +190,19 @@ class CommandRouter(
             if index_handled is not None:
                 return self._with_session(index_handled, session_id)
 
+            # 课程归档/常青/撤销属于确定性高危语义：先于 LLM 与钩子解析，
+            # 统一进入 60 秒确认，确认后落盘并登记可撤销快照。
+            if self._is_undo_request(raw) and self._load_pending(session_id) is None:
+                return self._with_session(
+                    self._undo_light_or_last(request_id, raw),
+                    session_id)
+            archive_nl = self._archive_nl_intent(raw)
+            if archive_nl is not None and self._load_pending(session_id) is None:
+                return self._with_session(
+                    self._propose_archive_nl(archive_nl, request_id, raw,
+                                             session_id),
+                    session_id)
+
             # 原生工具循环钩子（私有 SDK 运行时）：在确定性快路径之前接管自然语言，
             # 不再让旧正则快路径拦截主流程；返回 None/异常时回退旧引擎。
             if self.agent_hook is not None:
@@ -203,7 +216,7 @@ class CommandRouter(
                     return self._with_session(hooked, session_id)
 
             # 确定性快路径（旧引擎）：裸撤回 / 纯 #id 查询不经过模型。
-            if word in UNDO_WORDS and self._load_pending(session_id) is None:
+            if self._is_undo_request(raw) and self._load_pending(session_id) is None:
                 return self._with_session(
                     self._undo_light_or_last(request_id, raw),
                     session_id)

@@ -552,6 +552,7 @@
       const options = (EXAM.courses || []).map(course=>{
         const tags = [];
         if(course.archived) tags.push(course.auto_archived ? "已考完·自动归档" : "已结课/归档");
+        if(course.inherited_from) tags.push("沿用主课归档");
         if(course.evergreen) tags.push("常青");
         if(course.review_active) tags.push("复习已激活");
         const suffix = tags.length ? "（" + tags.join(" · ") + "）" : "";

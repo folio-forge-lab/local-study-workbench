@@ -339,8 +339,10 @@ class WriteGateMixin:
             if action == "course_evergreen":
                 _workspace, binding = self._find_course_any(args)
                 name = binding.display_name or binding.course_slug
-                return "切换「%s」(%s) 的常青参考标签" % (
-                    name, binding.course_slug)
+                flag = args.get("evergreen")
+                verb = "设置" if flag is True else ("取消" if flag is False else "切换")
+                return "%s「%s」(%s) 的常青参考标签" % (
+                    verb, name, binding.course_slug)
             if action == "memory_add":
                 text = " ".join(str(args.get("text") or "").split()).strip()
                 return ("新增长期记忆：「%s」" % text[:120]) if text else ""
@@ -391,14 +393,32 @@ class WriteGateMixin:
             return False, "备份快照不是合法 JSON，未执行撤销。", {
                 "code": "bad_snapshot"}, None
         target_name = "timetable.json" if kind == "timetable" else "courses.json"
-        target = self.workspace.root / target_name
-        tmp = target.with_name(target.name + ".undo.tmp")
-        tmp.write_bytes(backup.read_bytes())
-        os.replace(tmp, target)
+        restored = []
+
+        def restore_file(name: str, backup_name: str) -> None:
+            target = self.workspace.root / name
+            tmp = target.with_name(target.name + ".undo.tmp")
+            tmp.write_bytes(assistant_state.resolve_backup_path(
+                self.workspace.root, backup_name).read_bytes())
+            os.replace(tmp, target)
+            restored.append(name)
+
+        restore_file(target_name, str(record.get("backup") or ""))
+        for extra in record.get("extra") or []:
+            if not isinstance(extra, dict):
+                continue
+            extra_target = str(extra.get("target") or "")
+            if extra_target not in ("courses.json", "ddls.json", "timetable.json"):
+                continue
+            extra_backup = str(extra.get("backup") or "")
+            if extra_backup:
+                restore_file(extra_target, extra_backup)
         assistant_state.clear_last_undo(self.workspace.root)
         self.workspace = Workspace.open(
             self.workspace.root, semester=self.workspace.semester_id,
             include_archived=self.workspace.include_archived)
+        extra_note = ("（同时恢复：%s）" % "、".join(restored[1:])
+                      if len(restored) > 1 else "")
         if kind == "timetable":
             self._notify("timetable.updated", {
                 "id": "", "title": "undo", "action": "undo"})
@@ -408,11 +428,12 @@ class WriteGateMixin:
                     record.get("action") or "",
                     record.get("at") or "")
             ), {"undone": record, "target": target_name,
-                "event": "timetable.updated"}, None
+                "restored": restored, "event": "timetable.updated"}, None
         return True, (
-            "已撤销最近一次助手修改：已恢复 courses.json 快照（%s，%s）。"
-            % (record.get("action") or "", record.get("at") or "")
-        ), {"undone": record, "target": target_name}, None
+            "已撤销最近一次助手修改：已恢复 courses.json 快照（%s，%s）%s。"
+            % (record.get("action") or "", record.get("at") or "", extra_note)
+        ), {"undone": record, "target": target_name,
+            "restored": restored}, None
 
 
     @staticmethod

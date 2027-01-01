@@ -546,18 +546,105 @@ class UiContractTests(unittest.TestCase):
             encoding="utf-8")
         for token in ("sp-archive-toggle", "include_archived", "course.complete",
                       "course.reactivate", "course.evergreen", "重新激活复习",
-                      "标记已考完", "常青参考"):
+                      "标记已考完", "常青参考", "沿用主课归档", "inherited_from"):
             self.assertIn(token, recall, token)
         for token in ("sp-board-archive-toggle", "include_archived",
-                      "course.complete", "course.reactivate"):
+                      "course.complete", "course.reactivate", "沿用主课归档",
+                      "inherited_from"):
             self.assertIn(token, board, token)
         self.assertIn("include_archived", exam)
+        self.assertIn("沿用主课归档", exam)
         device = (ROOT / "plugins" / "device_bridge" / "plugin.py").read_text(
             encoding="utf-8")
-        self.assertIn('folioforge-shell-v22', device)
+        self.assertIn('folioforge-shell-v23', device)
         manifest = json.loads((ROOT / "plugins" / "study_pack" / "plugin.json")
                               .read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], "2.3.0")
+
+
+class NaturalArchiveGatewayTests(SoftArchiveBase):
+    """对话网关自然语言/快捷操作归档、常青与撤销闭环（虚拟演示课程）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.now = datetime(2027, 1, 5, 9, 0)
+        self._set_exam_date("calculus-1", "2027-02-10")
+        self._set_exam_date("intro-cs", "2027-02-10")
+        self._add_exam_event(90, "calculus-1", "Calculus I (Demo)",
+                             "2027-02-10 10:30", "2027-02-10 08:30")
+
+    def _binding(self, slug):
+        return Workspace.open(self.wb, include_archived=True).binding_any(slug)
+
+    def test_natural_archive_reactivate_evergreen_and_undo(self):
+        router = self._router(self.now)
+        proposed = router.handle({"text": "把 calculus-1 标记已考完"})
+        self.assertTrue(proposed["ok"])
+        self.assertIsNotNone(proposed["confirm"])
+        self.assertFalse(self._binding("calculus-1").archived)
+        confirmed = router.handle({"text": "确认"})
+        self.assertTrue(confirmed["ok"])
+        self.assertIn("已执行", confirmed["message"])
+        self.assertIn("撤销", confirmed["message"])
+        binding = self._binding("calculus-1")
+        self.assertTrue(binding.archived)
+        self.assertEqual(binding.archive_status, "completed")
+        rows = {row["id"]: row for row in self._rows()}
+        self.assertEqual(rows[90]["status"], "completed")
+        # 撤销同时恢复 courses.json 与 ddls.json 快照。
+        undone = router.handle({"text": "撤销刚才的操作"})
+        self.assertTrue(undone["ok"])
+        self.assertIn("已撤销", undone["message"])
+        self.assertFalse(self._binding("calculus-1").archived)
+        rows = {row["id"]: row for row in self._rows()}
+        self.assertEqual(rows[90]["status"], "pending")
+
+        # 重新激活：需要先归档，再走自然语言确认。
+        self.assertTrue(router.handle({"text": "/archive intro-cs"})["ok"])
+        self.assertTrue(self._binding("intro-cs").archived)
+        proposed = router.handle({"text": "重新激活 intro-cs 复习"})
+        self.assertIsNotNone(proposed["confirm"])
+        self.assertTrue(router.handle({"text": "确认"})["ok"])
+        binding = self._binding("intro-cs")
+        self.assertFalse(binding.archived)
+        self.assertTrue(binding.review_active)
+
+        # 常青：自然语言设置，再取消。
+        proposed = router.handle({"text": "把 calculus-1 设为常青"})
+        self.assertIsNotNone(proposed["confirm"])
+        self.assertTrue(router.handle({"text": "确认"})["ok"])
+        self.assertTrue(self._binding("calculus-1").evergreen)
+        proposed = router.handle({"text": "取消 calculus-1 常青"})
+        self.assertIsNotNone(proposed["confirm"])
+        self.assertTrue(router.handle({"text": "确认"})["ok"])
+        self.assertFalse(self._binding("calculus-1").evergreen)
+
+    def test_slash_shortcuts_and_prompt_contract(self):
+        from src.gateway.router_parts.constants import NL_SYSTEM
+        for token in ("course_complete", "course_reactivate",
+                      "course_evergreen", "undo_last"):
+            self.assertIn(token, NL_SYSTEM)
+        router = self._router(self.now)
+        self.assertEqual(router._archive_nl_intent("归档 calculus-1")["action"], "complete")
+        self.assertEqual(router._archive_nl_intent("把 calculus-1 归档")["action"], "complete")
+        archived = router.handle({"text": "/archive calculus-1"})
+        self.assertTrue(archived["ok"], archived.get("message"))
+        self.assertTrue(self._binding("calculus-1").archived)
+        reactivated = router.handle({"text": "/reactivate calculus-1"})
+        self.assertTrue(reactivated["ok"], reactivated.get("message"))
+        binding = self._binding("calculus-1")
+        self.assertFalse(binding.archived)
+        self.assertTrue(binding.review_active)
+        evergreen = router.handle({"text": "/evergreen calculus-1 on"})
+        self.assertTrue(evergreen["ok"], evergreen.get("message"))
+        self.assertTrue(self._binding("calculus-1").evergreen)
+        off = router.handle({"text": "/evergreen calculus-1 off"})
+        self.assertTrue(off["ok"], off.get("message"))
+        self.assertFalse(self._binding("calculus-1").evergreen)
+        # 未识别课程时不拦截、不进入归档确认、不写盘。
+        unknown = router.handle({"text": "把不存在的课程标记已考完"})
+        self.assertIsNone(unknown.get("confirm"))
+        self.assertIsNone(router._archive_nl_intent("把不存在的课程标记已考完"))
 
 
 class ParentInheritanceTests(unittest.TestCase):

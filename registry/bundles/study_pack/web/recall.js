@@ -44,9 +44,15 @@
   function archiveBadge(course){
     if(!course) return "";
     if(course.archived){
-      if(course.review_active) return badge("blue", "复习已激活");
-      return badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档");
+      if(course.review_active){
+        return course.inherited_from
+          ? badge("blue", "复习已激活") + " " + badge("slate", "沿用主课归档")
+          : badge("blue", "复习已激活");
+      }
+      const mark = badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档");
+      return course.inherited_from ? mark + " " + badge("slate", "沿用主课归档") : mark;
     }
+    if(course.inherited_from) return badge("slate", "沿用主课归档");
     return "";
   }
 

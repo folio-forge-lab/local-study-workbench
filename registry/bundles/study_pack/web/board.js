@@ -18,8 +18,10 @@
 
   function archiveBadge(course){
     if(!course) return "";
-    if(course.archived) return badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档");
-    return "";
+    const parts = [];
+    if(course.archived) parts.push(badge("slate", course.auto_archived ? "已考完 · 自动归档" : "已结课 / 归档"));
+    if(course.inherited_from) parts.push(badge("slate", "沿用主课归档"));
+    return parts.join(" ");
   }
 
   function archiveControls(course){

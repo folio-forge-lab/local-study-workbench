@@ -55,12 +55,43 @@ from .constants import (
     READ_ACTIONS,
     STUDY_ACTIONS,
     TIMETABLE_ACTIONS,
+    UNDO_WORDS,
     WRITE_ACTIONS,
     _INDEX_CMD_RE,
     _MULTI_INDEX_AMBIGUOUS_RE,
     _norm_word,
     _read_json,
     _split_args,
+)
+
+
+_ARCHIVE_NL_RULES = (
+    ("evergreen", False, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:把|将)?\s*(?P<course>.+?)\s*"
+        r"(?:取消|移除|去掉|关闭)\s*(?:常青)(?:参考)?(?:标签)?(?:吧|一下)?$", re.I)),
+    ("evergreen", False, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:取消|移除|去掉|关闭)\s*(?P<course>.+?)\s*"
+        r"(?:的)?\s*常青(?:参考)?(?:标签)?(?:吧|一下)?$", re.I)),
+    ("complete", None, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:把|将)\s*(?P<course>.+?)\s*"
+        r"(?:标记|标|设为|设置为)?(?:为)?\s*(?:已考完|考完了|考完|已结束|结课|已归档|归档)"
+        r"(?:吧|一下|了)?$", re.I)),
+    ("complete", None, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:归档|标记已考完|标记为已考完|标为已考完|"
+        r"标记已归档|设为已考完|设为已归档)\s*(?P<course>.+?)(?:吧|一下)?$", re.I)),
+    ("reactivate", None, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:把|将)\s*(?P<course>.+?)\s*"
+        r"(?:重新激活|重新开启|恢复)\s*(?:复习|备考|学习)?(?:状态)?(?:吧|一下|了)?$", re.I)),
+    ("reactivate", None, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:重新激活|重新开启|恢复)\s*(?P<course>.+?)\s*"
+        r"(?:的)?\s*(?:复习|备考|学习)?(?:状态)?(?:吧|一下)?$", re.I)),
+    ("evergreen", True, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:把|将)\s*(?P<course>.+?)\s*"
+        r"(?:设为|设置为|标记为|标为|加入|列入)\s*(?:常青参考|常青)(?:科目|课程)?(?:吧|一下)?$",
+        re.I)),
+    ("evergreen", True, re.compile(
+        r"^(?:请|帮我|帮忙|麻烦你?)?\s*(?:设置|设为|标记)?\s*(?P<course>.+?)\s*"
+        r"(?:为)?常青(?:参考)?(?:科目|课程)?(?:吧|一下)?$", re.I)),
 )
 
 
@@ -100,6 +131,15 @@ class SlashNlMixin:
                                       request_id=request_id, traces=traces)
             if name in ("undo", "撤回", "撤销"):
                 return self._undo_light_or_last(request_id, text)
+            if name in ("archive", "course-complete", "complete-course"):
+                return self._slash_archive("complete", rest, text,
+                                           request_id, session_id=session_id)
+            if name in ("reactivate", "course-reactivate", "restore-review"):
+                return self._slash_archive("reactivate", rest, text,
+                                           request_id, session_id=session_id)
+            if name in ("evergreen", "course-evergreen"):
+                return self._slash_archive("evergreen", rest, text,
+                                           request_id, session_id=session_id)
             if name == "status":
                 return self._pack("status", self._execute("status", {}),
                                   text, request_id, session_id=session_id)
@@ -438,6 +478,112 @@ class SlashNlMixin:
         return False, f"不支持的动作：{action}", {"code": "unsupported_action"}, {
             "code": "unsupported_action", "message": action}
 
+
+    # ------------------------------------------------------ 课程归档快捷操作 ----
+    def _slash_archive(self, action: str, rest: list[str], text: str,
+                       request_id: str, *, session_id: str = "default"
+                       ) -> dict[str, Any]:
+        tokens = [str(item).strip() for item in rest if str(item).strip()]
+        evergreen: bool | None = None
+        if action == "evergreen":
+            evergreen = True
+            if tokens and tokens[-1].casefold() in (
+                    "off", "false", "0", "关", "取消", "取消常青"):
+                evergreen = False
+                tokens = tokens[:-1]
+            elif tokens and tokens[-1].casefold() in (
+                    "on", "true", "1", "开", "设置", "常青"):
+                tokens = tokens[:-1]
+        course = " ".join(tokens).strip()
+        if not course:
+            raise ValueError("请提供课程 slug 或名称，例如：/archive calculus-1。")
+        action_name = {"complete": "course_complete",
+                       "reactivate": "course_reactivate",
+                       "evergreen": "course_evergreen"}[action]
+        args: dict[str, Any] = {"course": course}
+        if evergreen is not None:
+            args["evergreen"] = evergreen
+        outcome = self._execute(action_name, args)
+        return self._pack(action_name, outcome, text, request_id,
+                          session_id=session_id, args=args)
+
+    @staticmethod
+    def _is_undo_request(raw: str) -> bool:
+        normalized = _norm_word(raw)
+        if normalized in UNDO_WORDS:
+            return True
+        return bool(re.fullmatch(
+            r"(?:撤销|撤回|回滚|undo)(?:刚才|上次|上一次|这一次)?(?:的)?"
+            r"(?:操作|修改|改动|归档|常青)?", normalized))
+
+    def _archive_nl_intent(self, raw: str) -> dict[str, Any] | None:
+        text = re.sub(r"\s+", " ", str(raw or "").strip()).strip("。.!！？? ")
+        if not text or text.startswith("/"):
+            return None
+        action = ""
+        evergreen: bool | None = None
+        course = ""
+        for rule_action, rule_flag, pattern in _ARCHIVE_NL_RULES:
+            match = pattern.fullmatch(text)
+            if not match:
+                continue
+            candidate = str(match.group("course") or "").strip(" \"'“”‘’")
+            candidate = re.sub(r"^(?:我的|我)\s*", "", candidate).strip()
+            candidate = re.sub(r"(?:这门|那门)?(?:课程?|空间)$", "", candidate).strip()
+            candidate = re.sub(r"的?\s*(?:复习|备考|学习)$", "", candidate).strip()
+            if not candidate or candidate in ("它", "这门课", "那门课", "全部", "所有"):
+                continue
+            try:
+                _ws, binding = self._find_course_any({"course": candidate})
+            except ValueError:
+                continue
+            action, evergreen, course = rule_action, rule_flag, binding.course_slug
+            break
+        if not action or not course:
+            return None
+        args: dict[str, Any] = {"course": course}
+        if action == "evergreen" and evergreen is not None:
+            args["evergreen"] = bool(evergreen)
+        return {"action": action, "args": args}
+
+    def _propose_archive_nl(self, intent: dict[str, Any], request_id: str,
+                            raw: str, session_id: str = "default"
+                            ) -> dict[str, Any]:
+        action = str(intent["action"])
+        args = dict(intent.get("args") or {})
+        _ws, binding = self._find_course_any({"course": args.get("course")})
+        name = binding.display_name or binding.course_slug
+        if action == "complete":
+            action_name = "course_complete"
+            summary = ("标记「%s」(%s) 已考完/归档：退出主动推送与默认活跃队列"
+                       "（保留全部历史数据，可撤销）" % (name, binding.course_slug))
+        elif action == "reactivate":
+            action_name = "course_reactivate"
+            summary = ("重新激活「%s」(%s) 的复习（写入 review_active，不会被自动过期兜底）"
+                       % (name, binding.course_slug))
+        else:
+            action_name = "course_evergreen"
+            target_flag = args.get("evergreen")
+            verb = "设置" if target_flag is True else ("取消" if target_flag is False else "切换")
+            summary = "%s「%s」(%s) 的常青参考标签" % (
+                verb, name, binding.course_slug)
+        pending = self._create_pending(action_name, args, summary, session_id)
+        traces = self._record_router_trace(
+            raw=raw, route="natural", tool=action_name, args=args, ok=True,
+            result_count=1, status="pending_confirm", write_tier="L2_confirm")
+        reply = (f"先跟你确认一下：{summary}\n"
+                 f"回复「确认 / 发吧 / 行」在 {self.confirmation_ttl_sec} 秒内执行，"
+                 "回复「取消」放弃。")
+        response = self._response(
+            True, raw, reply,
+            {"handled": True, "mode": "confirm", "intent": action_name,
+             "tool": action_name, "tool_ok": True, "write_tier": "L2_confirm",
+             "pending": pending.get("id")},
+            confirm={"id": pending.get("id"), "summary": summary,
+                     "expires_at": pending.get("expires_at")},
+            request_id=request_id, traces=traces)
+        response["intent"] = "confirm"
+        return response
 
     # -------------------------------------------------------- 自然语言路由 ----
     def _natural_language(self, text: str, request_id: str) -> dict[str, Any]:

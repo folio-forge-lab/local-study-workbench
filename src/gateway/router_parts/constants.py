@@ -65,6 +65,10 @@ BASE_HELP_TEXT = """FolioForge 指令帮助
 /ddl update <id> 字段=值 …        更新 DDL
 /ddl done <id>                   标记完成
 /ddl delete <id>                 删除 DDL
+/archive <课程>                  标记已考完/软归档课程空间（可撤销）
+/reactivate <课程>               重新激活课程复习
+/evergreen <课程> [on|off]       设置/取消常青参考标签
+/undo                            撤销最近一次助手修改（含课程归档/常青）
 /reset                          清空当前会话的多轮对话上下文
 /help                           显示本帮助"""
 
@@ -82,6 +86,10 @@ HELP_TEXT = """FolioForge 指令帮助
 /ddl update <id> 字段=值 …        更新 DDL
 /ddl done <id>                   标记完成
 /ddl delete <id>                 删除 DDL
+/archive <课程>                  标记已考完/软归档课程空间（可撤销）
+/reactivate <课程>               重新激活课程复习
+/evergreen <课程> [on|off]       设置/取消常青参考标签
+/undo                            撤销最近一次助手修改（含课程归档/常青）
 /reset                          清空当前会话的多轮对话上下文
 /help                           显示本帮助"""
 
@@ -97,7 +105,11 @@ NL_SYSTEM = (
     "{\"action\":\"...\",\"args\":{...},\"reply\":\"一句话确认\"}。"
     "可用 action：status, today, brick_search, brick_detail, brick_mark, "
     "ddl_list, ddl_add, ddl_update, ddl_complete, ddl_delete, mock_paper, "
-    "mock_hint, queue_notify, help, none。"
+    "mock_hint, queue_notify, course_complete, course_reactivate, "
+    "course_evergreen, undo_last, help, none。"
+    "把课程标记已考完/归档用 course_complete{args:{course}}；重新激活复习用 "
+    "course_reactivate{args:{course}}；设置/取消常青参考用 course_evergreen"
+    "{args:{course, evergreen?:bool}}；course 可用课程 slug 或名称。"
     "写入类动作必须给出完整 args；不确定时 action=none。不要输出其他文字。")
 
 

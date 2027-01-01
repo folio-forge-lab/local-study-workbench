@@ -591,8 +591,16 @@ class StatusStudyMixin:
         if not ref:
             return False, "请提供课程 slug 或名称。", {
                 "code": "bad_argv"}, None
+        _workspace, binding = self._find_course_any({"course": ref})
+        action_tag = "course_" + str(action or "")
+        courses_backup = assistant_state.backup_snapshot(
+            self.workspace.root, kind="courses", filename="courses.json",
+            action=action_tag)
+        ddls_backup = assistant_state.backup_snapshot(
+            self.workspace.root, kind="ddls", filename="ddls.json",
+            action=action_tag)
         result = course_archive.set_course_archive(
-            self.workspace, ref, action,
+            self.workspace, binding.course_slug, action,
             evergreen=args.get("evergreen")
             if isinstance(args.get("evergreen"), bool) else None,
             now=self.now_provider(), by="gateway")
@@ -602,14 +610,24 @@ class StatusStudyMixin:
         name = result.get("name") or result.get("course")
         if action in ("complete", "archive"):
             message = ("已标记「%s」为已考完/归档：退出主动推送与默认活跃队列，"
-                       "历史笔记/知识砖/错题完整保留；可用 course_reactivate 重新激活复习。"
-                       % name)
+                       "历史笔记/知识砖/错题完整保留；可用 course_reactivate 重新激活复习，"
+                       "回复「撤销」可回滚本次修改。" % name)
         elif action in ("reactivate", "restore"):
             message = ("已重新激活「%s」的复习：已写入 review_active 显式标记，"
-                       "不会被考试结束时间自动兜底再次隐藏。" % name)
+                       "不会被考试结束时间自动兜底再次隐藏；回复「撤销」可回滚本次修改。"
+                       % name)
         else:
-            message = ("已%s常青参考标签：%s"
+            message = ("已%s常青参考标签：%s；回复「撤销」可回滚本次修改。"
                        % ("设置" if result.get("evergreen") else "取消", name))
+        assistant_state.record_undo(
+            self.workspace.root, kind="courses", action=action_tag,
+            backup_name=courses_backup["name"], target="courses.json",
+            summary=message,
+            extra=[{"kind": "ddls", "backup": ddls_backup["name"],
+                    "target": "ddls.json"}])
+        result["undo_backup"] = {
+            "courses": courses_backup["name"],
+            "ddls": ddls_backup["name"]}
         return True, message, result, None
 
     def _course_set_archived(self, args: dict[str, Any], archived: bool
