@@ -2,7 +2,8 @@
 """Note Studio 探测与静默唤醒。
 
 工作台只负责“发现并拉起”同级的 ``local-study-core``，不复制其代码、不读取其配置。
-默认路径：``<本仓库>/../local-study-core/app_launcher.py``，可用
+默认按优先级探测：便携包内置 ``<本仓库>/studio/app_launcher.py``，其次
+双仓开发态 ``<本仓库>/../local-study-core/app_launcher.py``；可用
 ``FOLIOFORGE_STUDIO_HOME`` 覆盖（测试或非标准安装时使用）。
 
 返回结构统一为 ``{"ok": True, "ready": bool, "status": str, ...}``：
@@ -27,6 +28,9 @@ DEFAULT_PORT = 8768
 STUDIO_HOME_ENV = "FOLIOFORGE_STUDIO_HOME"
 LAUNCH_TIMEOUT_SEC = 12.0
 PROBE_TIMEOUT_SEC = 0.8
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUNDLED_DIRNAME = "studio"
+SIBLING_DIRNAME = "local-study-core"
 
 _LAUNCH_LOCK = threading.Lock()
 
@@ -35,16 +39,54 @@ def studio_url(port: int = DEFAULT_PORT) -> str:
     return "http://localhost:%d/" % int(port)
 
 
-def _home() -> Path:
+def studio_candidates(repo_root: str | Path | None = None) -> list[Path]:
+    """Note Studio 候选目录（按优先级）：环境变量 > 便携包内置 > 同级开发仓。"""
     override = (os.environ.get(STUDIO_HOME_ENV) or "").strip()
     if override:
-        return Path(override).expanduser().resolve()
-    return (Path(__file__).resolve().parents[2].parent / "local-study-core").resolve()
+        return [Path(override).expanduser().resolve()]
+    repo = Path(repo_root).resolve() if repo_root else REPO_ROOT
+    return [
+        (repo / BUNDLED_DIRNAME).resolve(),
+        (repo.parent / SIBLING_DIRNAME).resolve(),
+    ]
 
 
-def find_launcher() -> Path | None:
-    candidate = _home() / "app_launcher.py"
-    return candidate if candidate.is_file() else None
+def studio_home(repo_root: str | Path | None = None) -> Path:
+    """返回实际命中的 Note Studio 目录；都不存在时返回首选候选。"""
+    candidates = studio_candidates(repo_root)
+    for candidate in candidates:
+        if (candidate / "app_launcher.py").is_file():
+            return candidate
+    return candidates[0]
+
+
+def _home() -> Path:
+    return studio_home()
+
+
+def find_launcher(repo_root: str | Path | None = None) -> Path | None:
+    for candidate in studio_candidates(repo_root):
+        launcher = candidate / "app_launcher.py"
+        if launcher.is_file():
+            return launcher
+    return None
+
+
+def read_launcher_pid(repo_root: str | Path | None = None) -> int | None:
+    """读取当前 Note Studio 启动器写入的 ``state/studio/launcher.pid``。"""
+    launcher = find_launcher(repo_root)
+    if launcher is None:
+        return None
+    pid_file = launcher.parent / "state" / "studio" / "launcher.pid"
+    try:
+        text = pid_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    try:
+        pid = int(text)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
 
 
 def probe_studio(port: int = DEFAULT_PORT,

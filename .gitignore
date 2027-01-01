@@ -36,5 +36,8 @@ desktop.ini
 plugins/*
 !plugins/.gitkeep
 
+# 构建产物（Windows 便携包等，绝不提交）
+/dist/
+
 # 内部审计/走查报告草稿（仅本机参考，绝不提交公开仓库）
 docs/*REPORT*.md
