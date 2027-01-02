@@ -9,13 +9,6 @@
   "builtin": true,
   "nav_tabs": [
     {
-      "id": "board",
-      "label": "看板",
-      "icon": "▦",
-      "render": "web/board.js",
-      "handler": "tab_board"
-    },
-    {
       "id": "notes",
       "label": "笔记",
       "icon": "✎",
@@ -28,13 +21,6 @@
       "icon": "↻",
       "render": "web/recall.js",
       "handler": "tab_recall"
-    },
-    {
-      "id": "exam",
-      "label": "考试",
-      "icon": "✎",
-      "render": "web/exam.js",
-      "handler": "tab_exam"
     }
   ],
   "overview_widgets": [

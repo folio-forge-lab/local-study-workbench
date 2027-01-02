@@ -70,6 +70,18 @@
   box-shadow:inset 3px 0 0 var(--blue);padding-left:6px}
 .nt-brick-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 8px}
 .sp-basket-btn.in-basket{background:var(--blue-soft);color:var(--blue);border-color:var(--blue-line);font-weight:600}
+.sp-study-bar{padding:8px 12px}
+.sp-study-bar-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sp-study-switch{flex:none;flex-wrap:wrap}
+.sp-study-hint{font-size:11.5px}
+.sp-study-pane{display:flex;flex-direction:column;gap:14px}
+.sp-study-pane[hidden]{display:none!important}
+.nt-course-artifacts{margin-top:10px}
+.nt-artifacts-title{font-size:12px;font-weight:650;color:var(--muted);margin-bottom:6px}
+.nt-artifacts-row{display:flex;flex-wrap:wrap;gap:8px}
+.nt-artifact-chip{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;
+  border:1px solid var(--line);border-radius:10px;padding:5px 8px;background:var(--surface-subtle)}
+.nt-artifact-name{font-size:12px;font-weight:600;color:var(--ink)}
 @media(max-width:1279px){
   .nt-compare-toggle{display:none !important}
   .nt-reader-grid.has-compare{grid-template-columns:minmax(0,1fr)}

@@ -36,6 +36,9 @@
   let kbdHelpOpen = false;
   let RECALL_KEYBOUND = false;
   let SHOW_ARCHIVED = false;
+  let ACTIVE_VIEW = "practice";
+  let RECALL_DATA_LOADED = false;
+  const STUDY_SCRIPT_PROMISES = {};
 
   function archiveQuery(){
     return SHOW_ARCHIVED ? "?include_archived=1" : "";
@@ -157,6 +160,7 @@
   function onRecallKeydown(ev){
     const panel = LAST_PANEL;
     if(!panel || !panel.classList.contains("active")) return;
+    if(ACTIVE_VIEW !== "practice") return;
     if(window.FolioForgeKpReader && window.FolioForgeKpReader.isActive()) return;
     if(window.FolioForgeDrill && window.FolioForgeDrill.isActive()) return;
     if(ev.ctrlKey || ev.metaKey || ev.altKey) return;
@@ -449,22 +453,150 @@
     });
   }
 
+  function normalizeStudyView(view){
+    return view === "exam" || view === "board" ? view : "practice";
+  }
+  function currentStudyIntent(){
+    const fromHost = typeof F.studyView === "function" ? F.studyView() : "";
+    return normalizeStudyView(fromHost || ACTIVE_VIEW || "practice");
+  }
+  function setStudyIntent(view, course){
+    if(typeof F.setStudyIntent === "function")
+      F.setStudyIntent(normalizeStudyView(view), course);
+  }
+  function takeStudyCourse(){
+    return typeof F.takeStudyCourse === "function"
+      ? String(F.takeStudyCourse() || "") : "";
+  }
+  function syncStudyHash(view){
+    try{
+      const active = document.querySelector("#tabs .tab.active");
+      if(active && active.dataset.tab === "recall"){
+        const suffix = view === "exam" || view === "board" ? "/" + view : "";
+        history.replaceState(null, "", (location.search || "") + "#recall" + suffix);
+      }
+    }catch(e){}
+  }
+  function applyStudyViewDom(panel, view){
+    if(!panel) return;
+    panel.querySelectorAll("#sp-view-switch [data-study-view]").forEach(btn=>{
+      const active = btn.dataset.studyView === view;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    panel.querySelectorAll("[data-study-pane]").forEach(pane=>{
+      pane.hidden = pane.dataset.studyPane !== view;
+    });
+  }
+  function loadStudySubviewScript(view){
+    if(view === "exam" && typeof F.mountExam === "function")
+      return Promise.resolve(F.mountExam);
+    if(view === "board" && typeof F.mountBoard === "function")
+      return Promise.resolve(F.mountBoard);
+    const key = view === "exam" ? "exam" : "board";
+    if(!STUDY_SCRIPT_PROMISES[key]){
+      const ver = F && typeof F.pluginAssetVer === "function"
+        ? F.pluginAssetVer("2.3.0") : "2.3.0";
+      const src = "/plugin-assets/study_pack/web/" + key + ".js?v="
+        + encodeURIComponent(ver);
+      STUDY_SCRIPT_PROMISES[key] = (F && typeof F.loadScript === "function")
+        ? F.loadScript(src)
+        : new Promise((resolve, reject)=>{
+            const tag = document.createElement("script");
+            tag.src = src;
+            tag.onload = resolve;
+            tag.onerror = ()=>reject(new Error("组件加载失败：" + key));
+            document.head.appendChild(tag);
+          });
+    }
+    return STUDY_SCRIPT_PROMISES[key].then(()=>{
+      const mount = key === "exam" ? F.mountExam : F.mountBoard;
+      if(typeof mount !== "function")
+        throw new Error(key === "exam" ? "模拟考试组件未就绪" : "掌握度看板组件未就绪");
+      return mount;
+    }).catch(err=>{
+      delete STUDY_SCRIPT_PROMISES[key];
+      throw err;
+    });
+  }
+  function mountStudySubview(panel, view, course){
+    const box = panel && panel.querySelector(
+      view === "exam" ? "#sp-exam-mount" : "#sp-board-mount");
+    if(!box) return Promise.resolve();
+    return loadStudySubviewScript(view).then(mount=>{
+      const opts = course && String(course).trim() ? {course: String(course).trim()} : {};
+      mount(box, opts);
+    }).catch(err=>{
+      box.innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`;
+    });
+  }
+  function setStudyView(panel, view, options){
+    options = options || {};
+    const target = normalizeStudyView(view);
+    ACTIVE_VIEW = target;
+    setStudyIntent(target);
+    applyStudyViewDom(panel, target);
+    syncStudyHash(target);
+    if(target === "practice"){
+      if(options.course) focusCourse = String(options.course || "");
+      if(!RECALL_DATA_LOADED && panel && panel.querySelector("#sp-recall")){
+        load(panel);
+      }else if(panel && panel.querySelector("#sp-recall")){
+        renderAll(panel);
+      }
+      if(focusCourse && modeOf(focusCourse) === "written" && window.FolioForgeDrill){
+        (window.FolioForgeDrill.loadHome || window.FolioForgeDrill.loadMeta)(panel, focusCourse);
+      }else if(focusCourse && modeOf(focusCourse) === "memorization"){
+        loadQueue(panel, true);
+      }else if(focusCourse && modeOf(focusCourse) === "coding"){
+        loadCodingBoard(panel, focusCourse, true);
+      }
+      return Promise.resolve();
+    }
+    const course = options.course !== undefined
+      ? String(options.course || "")
+      : (target === "exam" ? String(focusCourse || "") : "");
+    return mountStudySubview(panel, target, course);
+  }
+
   function skeleton(panel){
+    RECALL_DATA_LOADED = false;
     panel.innerHTML = `
-      <div class="card">
-        <div class="card-hd" id="sp-sprint-header"><h2>今日冲刺</h2><span class="badge blue">优先红 / 黄</span>
-          <div class="actions" style="margin-left:auto">
-            <button class="btn ghost small" id="sp-archive-toggle" type="button"
-              aria-pressed="false" title="默认只展示当前活跃备考科目；切换后查看已结课/归档科目并重新激活复习">已结课 / 归档</button>
-            <button class="btn small" id="sp-sprint-build">生成知识砖</button>
-          </div></div>
-        <div class="pill-row" id="sp-pills"><span class="hint">课程加载中…</span></div>
-        <div id="sp-sprint"><div class="empty">加载中…</div></div>
+      <div class="card sp-study-bar">
+        <div class="sp-study-bar-hd">
+          <div class="seg sp-study-switch" id="sp-view-switch" role="tablist" aria-label="复习子视图">
+            <button type="button" data-study-view="practice" class="active" aria-pressed="true">做题与过知识点</button>
+            <button type="button" data-study-view="exam" aria-pressed="false">模拟考试</button>
+            <button type="button" data-study-view="board" aria-pressed="false">掌握度看板</button>
+          </div>
+          <span class="meta sp-study-hint">同一页承载做题、模考与掌握度看板</span>
+        </div>
       </div>
-      <div class="card" id="sp-recall-card">
-        <div class="card-hd"><h2>复习队列</h2><span class="badge">到期优先</span></div>
-        <div id="sp-recall"><div class="empty">加载中…</div></div>
+      <div class="sp-study-pane" data-study-pane="practice">
+        <div class="card">
+          <div class="card-hd" id="sp-sprint-header"><h2>今日冲刺</h2><span class="badge blue">优先红 / 黄</span>
+            <div class="actions" style="margin-left:auto">
+              <button class="btn ghost small" id="sp-archive-toggle" type="button"
+                aria-pressed="false" title="默认只展示当前活跃备考科目；切换后查看已结课/归档科目并重新激活复习">已结课 / 归档</button>
+              <button class="btn small" id="sp-sprint-build">生成知识砖</button>
+            </div></div>
+          <div class="pill-row" id="sp-pills"><span class="hint">课程加载中…</span></div>
+          <div id="sp-sprint"><div class="empty">加载中…</div></div>
+        </div>
+        <div class="card" id="sp-recall-card">
+          <div class="card-hd"><h2>复习队列</h2><span class="badge">到期优先</span></div>
+          <div id="sp-recall"><div class="empty">加载中…</div></div>
+        </div>
+      </div>
+      <div class="sp-study-pane" data-study-pane="exam" hidden>
+        <div id="sp-exam-mount"><div class="empty">加载模拟考试…</div></div>
+      </div>
+      <div class="sp-study-pane" data-study-pane="board" hidden>
+        <div id="sp-board-mount"><div class="empty">加载掌握度看板…</div></div>
       </div>`;
+    panel.querySelectorAll("#sp-view-switch [data-study-view]").forEach(btn=>{
+      btn.onclick = ()=>setStudyView(panel, btn.dataset.studyView);
+    });
     panel.querySelector("#sp-sprint-build").onclick = async ()=>{
       const slug = focusCourse ||
         (SPRINT.courses[0] && SPRINT.courses[0].slug) ||
@@ -1594,6 +1726,7 @@
           && !(MODES.courses || []).some(item=>item.slug === focusCourse)){
         focusCourse = "";
       }
+      RECALL_DATA_LOADED = true;
       renderAll(panel);
       if(focusCourse && modeOf(focusCourse) === "written" && window.FolioForgeDrill){
         (window.FolioForgeDrill.loadHome || window.FolioForgeDrill.loadMeta)(panel, focusCourse);
@@ -1753,14 +1886,38 @@
     ensureKpReader(()=>window.FolioForgeKpReader.open(target, slug, opts || {}));
   };
 
+  F.openStudySubview = function(view, opts){
+    opts = opts || {};
+    const target = normalizeStudyView(view);
+    const courseArg = opts.course !== undefined ? String(opts.course || "") : undefined;
+    if(LAST_PANEL && LAST_PANEL.classList.contains("active")){
+      takeStudyCourse();
+      return setStudyView(LAST_PANEL, target, opts);
+    }
+    setStudyIntent(target, courseArg);
+    if(typeof F.switchTab === "function"){
+      F.switchTab("recall", {keepStudyView: true});
+    }
+    return Promise.resolve();
+  };
+
   F.openRecallCourse = function(slug){
-    focusCourse = String(slug || "");
-    ensureDrillUi(()=>{
-      if(LAST_PANEL){
-        if(LAST_PANEL.querySelector("#sp-sprint")) focusOn(LAST_PANEL, focusCourse);
-        else load(LAST_PANEL);
-      }
-    });
+    const target = String(slug || "");
+    focusCourse = target;
+    if(LAST_PANEL && LAST_PANEL.classList.contains("active")){
+      takeStudyCourse();
+      setStudyIntent("practice");
+      setStudyView(LAST_PANEL, "practice", {course: target});
+      ensureDrillUi(()=>{
+        if(LAST_PANEL && LAST_PANEL.querySelector("#sp-sprint"))
+          focusOn(LAST_PANEL, target);
+      });
+      return;
+    }
+    setStudyIntent("practice", target);
+    if(typeof F.switchTab === "function"){
+      F.switchTab("recall", {keepStudyView: true});
+    }
   };
 
   F.registerTab("recall", function(panel){
@@ -1779,8 +1936,18 @@
     }
     if(window.FolioForgeKpReader) window.FolioForgeKpReader.deactivate(panel);
     ensureDrillUi(()=>{
-      if(!panel.querySelector("#sp-sprint")) skeleton(panel);
+      if(!panel.querySelector("#sp-view-switch")) skeleton(panel);
+      const desired = currentStudyIntent();
+      const pendingCourse = takeStudyCourse();
+      if(desired === "practice" && pendingCourse) focusCourse = pendingCourse;
+      ACTIVE_VIEW = desired;
+      applyStudyViewDom(panel, desired);
+      syncStudyHash(desired);
       load(panel);
+      if(desired !== "practice"){
+        setStudyView(panel, desired,
+          pendingCourse ? {course: pendingCourse} : {});
+      }
     });
   });
 })();

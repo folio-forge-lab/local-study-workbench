@@ -231,8 +231,8 @@ process.stdout.write(JSON.stringify({
         data = json.loads(cp.stdout)
         self.assertEqual(data["mapping"], [
             "daily", "daily", "daily", "daily",
-            "study", "study", "study", "study", "study",
-            "ext", "ext", "ext",
+            "study", "study", "study",
+            "ext", "ext", "ext", "ext", "ext",
         ])
         self.assertEqual(data["hidden"], [False, True])
 

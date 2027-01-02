@@ -327,7 +327,7 @@ class DemoSwitchTests(unittest.TestCase):
         plugins = self._get("/api/plugins?probe=0")
         self.assertTrue(next(item for item in plugins["plugins"]
                              if item["id"] == "study_pack")["enabled"])
-        self.assertTrue(any(tab["id"] == "board" for tab in plugins["nav_tabs"]))
+        self.assertEqual([tab["id"] for tab in plugins["nav_tabs"]], ["notes", "recall"])
         self._get("/api/board")
         # 切回生活场景：自动清理学习演示并恢复插件状态
         back = self._post("/api/v1/onboarding/demo/load", {"kind": "life"})

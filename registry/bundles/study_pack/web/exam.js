@@ -549,6 +549,9 @@
     LAST_PANEL = panel;
     try{
       EXAM = await F.api("/api/exam" + (SHOW_ARCHIVED ? "?include_archived=1" : ""));
+      const courseSelect = panel.querySelector("#sp-exam-course");
+      const ingestSelect = panel.querySelector("#sp-ingest-course");
+      const prevCourse = courseSelect ? courseSelect.value : "";
       const options = (EXAM.courses || []).map(course=>{
         const tags = [];
         if(course.archived) tags.push(course.auto_archived ? "已考完·自动归档" : "已结课/归档");
@@ -558,15 +561,18 @@
         const suffix = tags.length ? "（" + tags.join(" · ") + "）" : "";
         return `<option value="${esc(course.slug)}">${esc(course.name)}${suffix}</option>`;
       }).join("");
-      panel.querySelector("#sp-exam-course").innerHTML = options;
-      panel.querySelector("#sp-ingest-course").innerHTML = options;
-      if(PENDING_COURSE){
-        const hasTarget = (EXAM.courses || []).some(course=>course.slug === PENDING_COURSE);
-        if(existsCourse(hasTarget)){
-          panel.querySelector("#sp-exam-course").value = PENDING_COURSE;
-          panel.querySelector("#sp-ingest-course").value = PENDING_COURSE;
+      if(courseSelect) courseSelect.innerHTML = options;
+      if(ingestSelect) ingestSelect.innerHTML = options;
+      const wanted = PENDING_COURSE
+        || (prevCourse && (EXAM.courses || []).some(course=>course.slug === prevCourse)
+          ? prevCourse : "");
+      if(wanted){
+        const hasTarget = (EXAM.courses || []).some(course=>course.slug === wanted);
+        if(hasTarget && courseSelect){
+          courseSelect.value = wanted;
+          if(ingestSelect) ingestSelect.value = wanted;
         }
-        PENDING_COURSE = "";
+        if(PENDING_COURSE) PENDING_COURSE = "";
       }
       renderStats(panel);
       const paper = panel.querySelector("#sp-paper");
@@ -860,23 +866,27 @@
     }catch(err){ F.toast(err.message); }
   }
 
-  F.openExamCourse = function(slug){
-    PENDING_COURSE = String(slug || "");
-    if(LAST_PANEL && LAST_PANEL.querySelector("#sp-exam-course")){
-      const select = LAST_PANEL.querySelector("#sp-exam-course");
-      const exists = Array.from(select.options || []).some(opt=>opt.value === PENDING_COURSE);
-      if(exists){
-        select.value = PENDING_COURSE;
-        const ingest = LAST_PANEL.querySelector("#sp-ingest-course");
-        if(ingest) ingest.value = PENDING_COURSE;
-        PENDING_COURSE = "";
-      }
-    }
-  };
-
-  F.registerTab("exam", function(panel){
+  function mountExam(panel, options){
+    options = options || {};
+    if(options.course) PENDING_COURSE = String(options.course || "");
     LAST_PANEL = panel;
     if(!panel.querySelector("#sp-exam-course")) skeleton(panel);
     load(panel);
-  });
+  }
+
+  F.openExamCourse = function(slug){
+    const target = String(slug || "");
+    PENDING_COURSE = target;
+    if(typeof F.setStudyIntent === "function") F.setStudyIntent("exam", target);
+    if(typeof F.openStudySubview === "function"){
+      F.openStudySubview("exam", {course: target});
+      return;
+    }
+    if(typeof F.switchTab === "function"){
+      F.switchTab("recall", {keepStudyView: true});
+    }
+  };
+
+  F.mountExam = mountExam;
+  F.registerTab("exam", mountExam);
 })();

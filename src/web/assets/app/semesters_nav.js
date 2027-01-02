@@ -1,7 +1,7 @@
 import {
   state, $, $$, api, toast, READ_ONLY, BASE_TABS, TAB_RENDERERS,
   hasTab, loadCatalog, refreshPlugins, loadScript, setTabBadge,
-  pluginAssetVer, scheduleNavOverflow,
+  pluginAssetVer, scheduleNavOverflow, resolveTabRoute,
 } from "./core.js";
 import { esc } from "./rich_text.js";
 import { showModal, closeModal } from "./modal.js";
@@ -274,7 +274,7 @@ async function enablePluginAndOpen(routeName, btn){
     const entry = catalog ? (catalog.plugins||[]).find(item=>item.id === info.plugin) : null;
     if(entry && entry.enabled){
       await refreshPlugins(true, true);
-      switchTab(routeName);
+      switchTab(routeName, routeName === "recall" ? {keepStudyView: true} : undefined);
       return;
     }
     if(entry && entry.installed){
@@ -290,7 +290,7 @@ async function enablePluginAndOpen(routeName, btn){
     try{ await loadSemesters(); }catch(err){}
     toast(info.name + "已启用");
     state.loaders.loadToday();
-    switchTab(routeName);
+    switchTab(routeName, routeName === "recall" ? {keepStudyView: true} : undefined);
   }catch(err){
     toast("启用失败：" + err.message);
     if(btn){ btn.disabled = false; btn.textContent = "一键启用并打开"; }
@@ -298,6 +298,9 @@ async function enablePluginAndOpen(routeName, btn){
 }
 function switchTab(name, options){
   options = options || {};
+  const route = resolveTabRoute(name, options);
+  name = route.tab;
+  if(route.view) state.STUDY_VIEW = route.view;
   const isBase = Boolean(BASE_TABS[name]);
   const pluginTab = (state.PLUGIN_META.nav_tabs||[]).find(tab=>tab.id === name);
   if(!isBase && !pluginTab){
@@ -311,7 +314,11 @@ function switchTab(name, options){
   let layout = "";
   try{ layout = new URLSearchParams(location.search || "").get("layout") || ""; }catch(e){}
   const search = layout ? ("?layout=" + encodeURIComponent(layout)) : "";
-  const hash = name === "affairs" ? affairsHash() : "#"+name;
+  const hash = name === "affairs" ? affairsHash()
+    : name === "recall"
+      ? ("#recall" + (state.STUDY_VIEW === "exam" || state.STUDY_VIEW === "board"
+          ? "/" + state.STUDY_VIEW : ""))
+      : "#" + name;
   try{ history.replaceState(null,"", search + hash); }catch(e){}
   state.loaders.syncMobileNav(name);
   if(options.skipFetch) return;

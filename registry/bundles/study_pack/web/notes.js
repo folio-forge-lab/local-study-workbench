@@ -91,6 +91,7 @@
             <div id="nt-compendium-list" class="nt-comp-grid">
               <div class="empty">加载中…</div>
             </div>
+            <div id="nt-course-artifacts" class="nt-course-artifacts"></div>
           </div>
           <div class="notes-split">
             <div class="card nt-listcard">
@@ -216,18 +217,9 @@
     const blocks = [];
     pinned.forEach(row=>blocks.push(lectureButton(course, row, badge("violet","手动置顶"))));
     recitations.forEach(row=>blocks.push(lectureButton(course, row, badge("amber","重点习题课"))));
-    (course.compendium || []).forEach(item=>{
-      blocks.push(artifactCard(course, "compendium", `课程合订本 · ${course.name}`,
-        item.markdown_url || "", item.pdf_url || ""));
-    });
-    const artifacts = course.artifacts || {};
-    blocks.push(artifactCard(course, "cheatsheet", `速查表 · ${course.name}`,
-      (artifacts.cheatsheet_md||{}).url || "", (artifacts.cheatsheet_pdf||{}).url || ""));
-    blocks.push(artifactCard(course, "cheatsheet", `薄弱点汇编 · ${course.name}`,
-      (artifacts.weak_md||{}).url || "", (artifacts.weak_pdf||{}).url || ""));
     const visible = blocks.filter(Boolean);
     box.innerHTML = visible.length
-      ? `<div class="nt-pin-title">置顶讲次与课程资料</div>${visible.join("")}`
+      ? `<div class="nt-pin-title">置顶讲次</div>${visible.join("")}`
       : "";
     bindPinned(panel);
   }
@@ -290,6 +282,68 @@
     </div>`;
   }
 
+  function renderCourseArtifacts(panel, course){
+    const box = panel.querySelector("#nt-course-artifacts");
+    if(!box) return;
+    if(!course){
+      box.innerHTML = "";
+      return;
+    }
+    const artifacts = course.artifacts || {};
+    const groups = [
+      {key: "cheatsheet", label: "速查表",
+       md: artifacts.cheatsheet_md || {}, pdf: artifacts.cheatsheet_pdf || {},
+       allowBuild: true},
+      {key: "weak", label: "薄弱点汇编",
+       md: artifacts.weak_md || {}, pdf: artifacts.weak_pdf || {},
+       allowBuild: false},
+    ];
+    const rows = groups.map(item=>{
+      const mdUrl = item.md && item.md.exists ? (item.md.url || "") : "";
+      const pdfUrl = item.pdf && item.pdf.exists ? (item.pdf.url || "") : "";
+      if(!mdUrl && !pdfUrl && !item.allowBuild) return "";
+      const title = `${course.name} · ${item.label}`;
+      return `<div class="nt-artifact-chip">
+        <span class="nt-artifact-name">${esc(item.label)}</span>
+        ${mdUrl?`<button type="button" class="btn small" data-open-artifact="${esc(mdUrl)}|${esc(title)}">预览 Markdown</button>`:""}
+        ${pdfUrl?`<button type="button" class="btn small" data-open-pdf="${esc(pdfUrl)}|${esc(title)}">预览 PDF</button>`:""}
+        ${item.allowBuild?`<button type="button" class="btn ghost small" data-build-cheatsheet="${esc(course.slug)}">${mdUrl || pdfUrl ? "更新速查表" : "生成速查表"}</button>`:""}
+      </div>`;
+    }).filter(Boolean).join("");
+    if(!rows){
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = `<div class="nt-artifacts-title">速查表与资料预览</div>
+      <div class="nt-artifacts-row">${rows}</div>`;
+    box.querySelectorAll("[data-open-artifact]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const [url, label] = btn.dataset.openArtifact.split("|");
+        openArtifact(url, label);
+      };
+    });
+    box.querySelectorAll("[data-open-pdf]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const [url, label] = btn.dataset.openPdf.split("|");
+        F.openPdf(url, label);
+      };
+    });
+    box.querySelectorAll("[data-build-cheatsheet]").forEach(btn=>{
+      btn.onclick = async ()=>{
+        btn.disabled = true;
+        try{
+          await F.action("compendium.build", {
+            course: btn.dataset.buildCheatsheet, build_pdf: false});
+          F.toast("速查表已生成");
+          await load(panel, course.slug);
+        }catch(err){
+          F.toast(err.message);
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+
   function renderCompendiums(panel){
     const box = panel.querySelector("#nt-compendium-list");
     const sub = panel.querySelector("#nt-comp-sub");
@@ -297,6 +351,7 @@
     if(!course){
       box.innerHTML = `<div class="empty">先选择一门课程。</div>`;
       if(sub) sub.textContent = "";
+      renderCourseArtifacts(panel, null);
       return;
     }
     const rows = course.compendiums || [];
@@ -307,6 +362,7 @@
     }
     box.innerHTML = rows.length ? rows.map(compCard).join("")
       : `<div class="empty">这门课还没有合订本；点右上角「📚 一键合订」或「+ 上传 PDF」。</div>`;
+    renderCourseArtifacts(panel, course);
     box.querySelectorAll("[data-comp]").forEach(card=>{
       card.onclick = ev=>{
         if(ev.target.closest("[data-del-comp]") ||
@@ -2058,6 +2114,8 @@
   }
 
   async function load(panel, keepCourse){
+    const pendingTarget = typeof F.takeNotesTarget === "function"
+      ? F.takeNotesTarget() : null;
     try{
       DATA = await F.api("/api/notes");
     }catch(err){
@@ -2066,7 +2124,11 @@
       return;
     }
     const courses = DATA.courses || [];
+    const targetCourse = pendingTarget && pendingTarget.course
+      && courses.some(row=>row.slug === pendingTarget.course)
+      ? pendingTarget.course : "";
     if(!courses.length){ current = ""; }
+    else if(targetCourse) current = targetCourse;
     else if(keepCourse && courses.some(row=>row.slug===keepCourse)) current = keepCourse;
     else if(!courses.some(row=>row.slug===current)) current = courses[0].slug;
     const scope = panel.querySelector("#nt-search-scope");
@@ -2093,6 +2155,32 @@
         openLecture(panel, target.course, target.stem, target.opts || {});
       }
     }
+    if(pendingTarget && targetCourse){
+      focusNotesTarget(panel, pendingTarget.focus);
+    }
+  }
+
+  function focusNotesTarget(panel, focus){
+    if(!panel) return;
+    const target = focus === "compendiums"
+      ? panel.querySelector("#nt-compendiums")
+      : focus === "lectures" ? panel.querySelector("#nt-lectures") : null;
+    if(target && target.scrollIntoView){
+      try{ target.scrollIntoView({block: "start", behavior: "smooth"}); }
+      catch(err){ target.scrollIntoView(); }
+    }
+  }
+
+  function applyNotesCourseTarget(panel, target){
+    if(!panel || !target) return;
+    const course = (DATA.courses || []).find(row=>row.slug === target.course);
+    if(!course) return;
+    current = course.slug;
+    currentLecture = null;
+    currentCompendium = "";
+    renderCourses(panel); renderCompendiums(panel);
+    renderPinned(panel); renderLectures(panel); resetReader(panel);
+    focusNotesTarget(panel, target.focus);
   }
 
   function render(panel){
@@ -2117,6 +2205,19 @@
       }
     }
     pendingOpenLecture = {course: slug, stem: stem, opts: opts || {}};
+    return true;
+  };
+
+  F._openNotesCourseImpl = function(slug, opts){
+    const target = {course: String(slug || ""),
+      focus: String((opts && opts.focus) || "")};
+    if(lastPanel && lastPanel.classList.contains("active")
+       && DATA.courses && DATA.courses.length){
+      if(typeof F.takeNotesTarget === "function") F.takeNotesTarget();
+      applyNotesCourseTarget(lastPanel, target);
+      return true;
+    }
+    if(typeof F.switchTab === "function") F.switchTab("notes");
     return true;
   };
 

@@ -1,7 +1,7 @@
 import {
-  state, $, $$, esc, badge, spaceCategoryBadge, CAT_BADGE, LECTURE_BADGE, fmtSize,
+  state, $, $$, esc, badge, spaceCategoryBadge, CAT_BADGE, fmtSize,
   api, action, toast, showModal, closeModal, openDrawer, openPdf, openMaterial, openArtifact,
-  openStudio, bindEmptyActions, ensureLecture, notifyDdlChanged,
+  openStudio, bindEmptyActions, notifyDdlChanged,
 } from "./core.js";
 import { mdToHtml, renderMath } from "./rich_text.js";
 import { loadToday } from "./today.js";
@@ -77,59 +77,17 @@ function renderSpaceBodyHtml(space){
     }).join("") || `<div class="empty">这个空间还没有资料。把 PDF / 图片 / Markdown 放进空间收件箱，或打开 Note Studio 生成笔记。
       <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
 
-  const lectures = (space.lectures||[]).map(lecture=>{
-    const lb = LECTURE_BADGE[lecture.kind] || ["blue","笔记"];
-    return `<details class="lecture" data-space="${esc(space.slug)}" data-stem="${esc(lecture.stem)}">
-      <summary>
-        <span class="lec-date">${esc(lecture.date||"—")}</span>
-        ${badge(lb[0],lb[1])}
-        <span class="lec-title">${esc(lecture.title||lecture.stem)}</span>
-        ${lecture.brick_count?`<span class="badge">${lecture.brick_count} 砖</span>`:""}
-        <span class="meta">${esc(lecture.stem)}</span>
-      </summary>
-      <div class="lec-body" data-body="1">
-        <div class="lec-tools">
-          ${lecture.pdf?`<button class="btn small" data-pdf-url="${esc(lecture.pdf.url)}" data-pdf-title="${esc(lecture.pdf.name)}">PDF 预览</button>`:""}
-          <span class="meta">展开后加载笔记</span>
-        </div>
-        <div class="empty">展开后加载笔记…</div>
-      </div>
-    </details>`;
-  }).join("") || `<div class="empty">还没有笔记。把 PDF / Markdown 放进空间收件箱，或打开 Note Studio 生成笔记。
-    <div class="empty-actions"><button class="btn small" data-empty="studio">打开 Note Studio</button></div></div>`;
-
-  const artifacts = space.artifacts;
-  let studyHtml = "";
-  if(artifacts){
-    const compendium = (space.compendium||[]);
-    const compHtml = compendium.length ? `
-      <details class="compendium">
-        <summary><b>跨讲合订本</b>
-          <span class="meta">${esc(compendium[0].prefix||"")} · ${esc(compendium[0].generated_at||"")}</span>
-        </summary>
-        <div style="padding:0 12px 12px">
-          <div class="meta">清单：${esc(compendium[0].manifest_path||"")}</div>
-          ${compendium[0].pdf_url?`<div class="actions"><button class="btn small"
-            data-pdf-url="${esc(compendium[0].pdf_url)}" data-pdf-title="合订本">PDF 预览</button></div>`:""}
-        </div>
-      </details>` : "";
-    studyHtml = `<h3 class="sec-title">速查表与合订本
-        <span class="hint">由学习与考试插件提供</span></h3>
-      <div class="artifact-row">
-        ${artifactCell("速查表 Markdown", artifacts.cheatsheet_md)}
-        ${artifactCell("速查表 PDF", artifacts.cheatsheet_pdf)}
-        ${artifactCell("薄弱点汇编", artifacts.weak_md)}
-        ${artifactCell("薄弱点 PDF", artifacts.weak_pdf)}
-      </div>${compHtml}`;
-  }
+  const lectureCount = (space.lectures || []).length;
+  const shortcutBar = `<div class="space-quick-links" id="space-quick-links" data-space="${esc(space.slug)}">
+    <button type="button" class="btn ghost small" data-space-shortcut="notes" data-course="${esc(space.slug)}">阅读笔记 (${lectureCount} 讲) →</button>
+    <button type="button" class="btn ghost small" data-space-shortcut="compendiums" data-course="${esc(space.slug)}">查看合订本/速查表 →</button>
+    <button type="button" class="btn ghost small" data-space-shortcut="recall" data-course="${esc(space.slug)}">去复习刷题 →</button>
+  </div>`;
   return `<h3 class="sec-title">空间资料 <span class="hint">手风琴按类型 / 年份归档；PDF 内嵌预览，状态可切换</span></h3>
     <div class="materials">${groupHtml}</div>
-    <h3 class="sec-title">笔记与讲次 <span class="hint">默认折叠；顶部可一键全部展开 / 收起</span></h3>
-    <div class="lectures">${lectures}</div>
-    ${studyHtml}`;
+    ${shortcutBar}`;
 }
 function renderSpace(space){
-  const artifacts = space.artifacts;
   const openNow = Boolean(state.ALL_OPEN);
   const hasFilter = Boolean(state.FILTER && (state.FILTER.q || state.FILTER.category || state.FILTER.year || state.FILTER.status));
   const matchedCount = hasFilter ? (space.items||[]).filter(materialMatches).length : (space.items||[]).length;
@@ -142,31 +100,44 @@ function renderSpace(space){
         </span>
       </button>
       <div class="badges">
-        ${badge("blue",`笔记 ${(space.lectures||[]).length}`)}
+        ${space.archived?badge("slate","已归档"):""}
         ${badge("amber", hasFilter ? `匹配 ${matchedCount}/${(space.items||[]).length}` : `资料 ${(space.items||[]).length}`)}
-        ${artifacts?badge(artifacts.cheatsheet_pdf.exists?"green":"slate", artifacts.cheatsheet_pdf.exists?"速查表就绪":"速查表待生成"):""}
       </div>
       <div class="actions">
         <button class="btn small" data-open-studio="1">Note Studio</button>
         <button class="btn small" data-upload-space="${esc(space.slug)}">上传资料</button>
         <button class="btn small" data-bind-space="${esc(space.slug)}">绑定文件夹</button>
-        ${artifacts?`<button class="btn small" data-build-sheet="${esc(space.slug)}">生成速查表</button>
-        <button class="btn small" data-sheet="${esc(space.slug)}">查看速查表</button>`:""}
         <button class="btn small" data-refresh="${esc(space.slug)}">刷新资料</button>
       </div>
     </div>
     <details class="space-details" data-space="${esc(space.slug)}" data-loaded="${openNow ? "1" : "0"}"${openNow ? " open" : ""}>
       <summary class="sr-only-summary">${esc(space.name)}</summary>
       <div class="space-body">
-        ${openNow ? renderSpaceBodyHtml(space) : `<div class="empty">点击课程卡片展开加载资料与讲义…</div>`}
+        ${openNow ? renderSpaceBodyHtml(space) : `<div class="empty">点击课程卡片展开加载资料与快捷入口…</div>`}
       </div>
     </details>
   </div>`;
 }
 function bindSpaceBodyEvents(card){
   if(!card) return;
-  card.querySelectorAll("details.lecture").forEach(det=>{
-    det.addEventListener("toggle", ()=>{ if(det.open) ensureLecture(det); });
+  card.querySelectorAll("[data-space-shortcut]").forEach(btn=>{
+    btn.onclick = ev=>{
+      if(ev) ev.preventDefault();
+      const slug = btn.dataset.course || card.dataset.space || "";
+      const kind = btn.dataset.spaceShortcut;
+      if(kind === "recall"){
+        if(typeof window.FolioForge.openRecallCourse === "function")
+          window.FolioForge.openRecallCourse(slug);
+        else if(typeof window.FolioForge.switchTab === "function")
+          window.FolioForge.switchTab("recall");
+        return;
+      }
+      const focus = kind === "compendiums" ? "compendiums" : "lectures";
+      if(typeof window.FolioForge.openNotesCourse === "function")
+        window.FolioForge.openNotesCourse(slug, {focus});
+      else if(typeof window.FolioForge.switchTab === "function")
+        window.FolioForge.switchTab("notes");
+    };
   });
   card.querySelectorAll("[data-preview-key]").forEach(btn=>{
     btn.onclick=()=>openMaterial(findMaterial(btn.dataset.previewKey));
@@ -427,16 +398,6 @@ function renderSpaces(){
   });
   box.querySelectorAll("[data-open-studio]").forEach(btn=>{
     btn.onclick=()=>openStudio(btn);
-  });
-  box.querySelectorAll("button[data-build-sheet]").forEach(btn=>btn.onclick=async()=>{
-    try{ await action("compendium.build",{course:btn.dataset.buildSheet,build_pdf:false});
-      toast("速查表已生成"); loadSpaces(); }catch(err){ toast(err.message); }
-  });
-  box.querySelectorAll("button[data-sheet]").forEach(btn=>btn.onclick=async()=>{
-    try{ const data = await api(`/api/cheatsheet?course=${encodeURIComponent(btn.dataset.sheet)}`);
-      openDrawer("速查表预览", `<div class="md">${mdToHtml(data.markdown)}</div>`);
-      renderMath($("#drawer-body"));
-    }catch(err){ toast(err.message); }
   });
   box.querySelectorAll("button[data-refresh]").forEach(btn=>btn.onclick=async()=>{
     try{ await action("sessions.refresh",{course:btn.dataset.refresh});

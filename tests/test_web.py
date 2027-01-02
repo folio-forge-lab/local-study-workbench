@@ -149,7 +149,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(study["enabled"])
         self.assertTrue(study["auto_enabled"])
         self.assertEqual([tab["id"] for tab in plugins["nav_tabs"]],
-                         ["board", "notes", "recall", "exam"])
+                         ["notes", "recall"])
         self.assertEqual(plugins["studio"]["service"], "note-studio")
 
         status, asset, headers = self._get(
@@ -200,7 +200,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("due_recall", widget_ids)
         self.assertIn("exam_countdown", widget_ids)
         health = json.loads(self._get("/api/health")[1])
-        self.assertEqual(health["tabs"], 7)
+        self.assertEqual(health["tabs"], 5)
         self.assertEqual(health["plugins"]["enabled"], ["study_pack"])
 
     def test_lecture_preview_and_cheatsheet(self) -> None:
@@ -626,14 +626,14 @@ class EmptyOnboardingWebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(payload["plugin"]["enabled"])
         self.assertEqual([tab["id"] for tab in payload["nav_tabs"]],
-                         ["board", "notes", "recall", "exam"])
+                         ["notes", "recall"])
         status, body, _headers = self._get("/api/sprint")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         state = load_json(self.wb / "state" / "plugins.json")
         self.assertTrue(state["plugins"]["study_pack"]["enabled"])
         health = json.loads(self._get("/api/health")[1])
-        self.assertEqual(health["tabs"], 7)
+        self.assertEqual(health["tabs"], 5)
 
         status, payload = self._post("/api/plugins/study_pack/toggle", {})
         self.assertFalse(payload["plugin"]["enabled"])
@@ -809,8 +809,12 @@ process.stdout.write(JSON.stringify(out));
         spaces_js = (ROOT / "src" / "web" / "assets" / "app"
                      / "spaces.js").read_text(encoding="utf-8")
         for token in ("ensureSpaceBody", "renderSpaceBodyHtml", "data-loaded",
-                      "点击课程卡片展开加载资料与讲义"):
+                      "点击课程卡片展开加载资料与快捷入口",
+                      "data-space-shortcut", "阅读笔记", "查看合订本/速查表",
+                      "去复习刷题", "openNotesCourse", "openRecallCourse"):
             self.assertIn(token, spaces_js, token)
+        self.assertNotIn('data-build-sheet', spaces_js)
+        self.assertNotIn('data-sheet=', spaces_js)
         node = shutil.which("node")
         if not node:
             self.skipTest("node 不可用")
@@ -838,7 +842,13 @@ const fn = new Function('state', 'esc', 'badge', 'spaceCategoryBadge',
 const sample = {
   slug: 'calc', name: '微积分',
   items: [{name: 'exam.pdf', category: '真题', year: '2026'}],
-  lectures: [{stem: '01', title: '极限', kind: 'lecture'}],
+  lectures: [{stem: '01', title: '极限', kind: 'lecture'},
+             {stem: '02', title: '导数', kind: 'lecture'}],
+  artifacts: {
+    cheatsheet_md: {exists: true, url: '/api/file?course=calc'},
+    cheatsheet_pdf: {exists: true, url: '/api/file?course=calc&pdf=1'},
+  },
+  compendium: [{prefix: 'CALC', manifest_path: 'x'}],
 };
 const collapsed = fn.renderSpace(sample);
 state.ALL_OPEN = true;
@@ -853,8 +863,18 @@ process.stdout.write(JSON.stringify({collapsed, expanded}));
         self.assertNotIn('class="lecture"', res["collapsed"])
         self.assertIn('data-loaded="0"', res["collapsed"])
         self.assertIn('class="material"', res["expanded"])
-        self.assertIn('class="lecture"', res["expanded"])
         self.assertIn('data-loaded="1"', res["expanded"])
+        for gone in ('class="lecture"', "笔记与讲次", "速查表与合订本",
+                     "artifact-row", "class=\"compendium\"",
+                     "data-build-sheet", "data-sheet="):
+            self.assertNotIn(gone, res["expanded"], gone)
+        self.assertIn("阅读笔记 (2 讲) →", res["expanded"])
+        self.assertIn("查看合订本/速查表 →", res["expanded"])
+        self.assertIn("去复习刷题 →", res["expanded"])
+        self.assertIn('data-space-shortcut="notes"', res["expanded"])
+        self.assertIn('data-space-shortcut="compendiums"', res["expanded"])
+        self.assertIn('data-space-shortcut="recall"', res["expanded"])
+        self.assertIn('data-open-studio="1"', res["collapsed"])
 
 
 class Wave3bSharedAndRichTextTests(unittest.TestCase):

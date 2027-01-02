@@ -65,6 +65,45 @@ window.FolioForge = {
   getUiPref, saveUiPref,
   spaces: ()=>state.SPACES,
   overview: ()=>state.LAST_OVERVIEW,
+  setStudyIntent: (view, course)=>{
+    state.STUDY_VIEW = view === "exam" || view === "board" ? view : "practice";
+    if(course !== undefined && course !== null) state.STUDY_COURSE = String(course || "");
+  },
+  studyView: ()=>state.STUDY_VIEW,
+  takeStudyCourse: ()=>{
+    const slug = String(state.STUDY_COURSE || "");
+    state.STUDY_COURSE = "";
+    return slug;
+  },
+  openRecallCourse: (slug)=>{
+    state.STUDY_VIEW = "practice";
+    state.STUDY_COURSE = String(slug || "");
+    switchTab("recall", {keepStudyView: true});
+  },
+  openExamCourse: (slug)=>{
+    state.STUDY_VIEW = "exam";
+    state.STUDY_COURSE = String(slug || "");
+    switchTab("recall", {keepStudyView: true});
+  },
+  openStudySubview: (view, opts)=>{
+    const target = view === "exam" || view === "board" ? view : "practice";
+    state.STUDY_VIEW = target;
+    if(opts && opts.course !== undefined && opts.course !== null)
+      state.STUDY_COURSE = String(opts.course || "");
+    switchTab("recall", {keepStudyView: true});
+  },
+  openNotesCourse: (slug, opts)=>{
+    state.NOTES_TARGET = {course: String(slug || ""),
+      focus: String((opts && opts.focus) || "")};
+    if(typeof window.FolioForge._openNotesCourseImpl === "function")
+      return window.FolioForge._openNotesCourseImpl(slug, opts);
+    switchTab("notes");
+  },
+  takeNotesTarget: ()=>{
+    const target = state.NOTES_TARGET;
+    state.NOTES_TARGET = null;
+    return target;
+  },
   registerTab: (id, render)=>{ TAB_RENDERERS[id] = render; },
   emptyButton: (kind,label,primary)=>
     `<button class="btn ${primary?"primary":""} small" data-empty="${esc(kind)}">${esc(label)}</button>`,
@@ -810,17 +849,22 @@ document.addEventListener("DOMContentLoaded", async ()=>{
   loadChat(); bindEmptyActions(document);
   Promise.resolve(resumePendingChatPull()).catch(()=>{});
   refreshImportSpaceSelect(); bindImportHub();
-  let initial = (location.hash||"").replace("#","").split("/")[0];
+  let rawHash = (location.hash||"").replace("#","");
+  let [initial, initialSub] = rawHash.split("/");
   if(initial === "ddl") initial = "affairs";
   if(initial === "affairs") state.AFFAIRS_FILTER.status = "pending";
   if(initial && (BASE_TABS[initial] || (state.PLUGIN_META.nav_tabs||[]).some(t=>t.id===initial)
       || PLUGIN_ROUTE_INFO[initial])){
-    switchTab(initial, {skipFetch: initial === "today"});
+    const initialOpts = {skipFetch: initial === "today"};
+    if(initial === "recall" && (initialSub === "exam" || initialSub === "board"))
+      initialOpts.studyView = initialSub;
+    switchTab(initial, initialOpts);
   }else{
     switchTab("today", {skipFetch: true});
   }
   window.addEventListener("hashchange", ()=>{
-    let hashTab = (location.hash||"").replace("#","").split("/")[0];
+    let rawTab = (location.hash||"").replace("#","");
+    let [hashTab, hashSub] = rawTab.split("/");
     if(hashTab === "ddl"){
       state.AFFAIRS_FILTER.status = "pending";
       hashTab = "affairs";
@@ -828,7 +872,10 @@ document.addEventListener("DOMContentLoaded", async ()=>{
     if(!hashTab) return;
     if(BASE_TABS[hashTab] || (state.PLUGIN_META.nav_tabs||[]).some(t=>t.id===hashTab)
        || PLUGIN_ROUTE_INFO[hashTab]){
-      switchTab(hashTab);
+      const opts = {};
+      if(hashTab === "recall" && (hashSub === "exam" || hashSub === "board"))
+        opts.studyView = hashSub;
+      switchTab(hashTab, opts);
     }
   });
   maybeShowSetupWizard();

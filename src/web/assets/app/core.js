@@ -43,6 +43,9 @@ const state = {
   AFFAIRS_FILTER: {status: "pending", course: "", kind: ""},
   SELECTED_DDL_ID: null,
   AFFAIRS_DATA: null,
+  STUDY_VIEW: "practice",
+  STUDY_COURSE: "",
+  NOTES_TARGET: null,
   CALENDAR_RENDERERS: {},
   CALENDAR_SCRIPT: null,
   CALENDAR_MOUNT_OPTIONS: null,
@@ -350,6 +353,25 @@ const TAB_SCRIPTS = {};
 const BASE_TABS = {today: ()=>state.loaders.loadToday(), spaces: ()=>state.loaders.loadSpaces(), affairs: ()=>state.loaders.loadAffairs()};
 const READ_ONLY = ()=>Boolean(state.SEMESTER.current && state.SEMESTER.active &&
   state.SEMESTER.current !== state.SEMESTER.active);
+function canonicalTabId(id){
+  const raw = String(id || "");
+  return raw === "exam" || raw === "board" ? "recall" : raw;
+}
+function resolveTabRoute(name, options){
+  options = options || {};
+  const raw = String(name || "");
+  const aliasView = raw === "exam" || raw === "board" ? raw : "";
+  const tab = aliasView ? "recall" : raw;
+  let view = "";
+  if(aliasView) view = aliasView;
+  else if(tab === "recall"){
+    if(options.studyView)
+      view = options.studyView === "exam" || options.studyView === "board"
+        ? options.studyView : "practice";
+    else if(!options.keepStudyView) view = "practice";
+  }
+  return {tab, view};
+}
 
 function toast(text, options){
   const t = $("#toast");
@@ -1171,7 +1193,7 @@ function hydrateBaseTabIcons(){
 }
 const NAV_GROUPS = [
   {id: "daily", label: "日常", tabs: ["today", "affairs", "info_feed", "clips"]},
-  {id: "study", label: "学习", tabs: ["spaces", "notes", "recall", "exam", "board"]},
+  {id: "study", label: "学习", tabs: ["spaces", "notes", "recall"]},
   {id: "ext", label: "兴趣 / 扩展", tabs: []},
 ];
 const NAV_GROUP_BY_TAB = {};
@@ -1206,7 +1228,7 @@ function renderNavGroups(){
     group.hidden = !group.querySelector(".tab");
   });
 }
-const NAV_PRIORITY = {today:0,affairs:1,info_feed:2,clips:3,spaces:4,notes:5,recall:6,exam:7,board:8,snooker:9,habits:10};
+const NAV_PRIORITY = {today:0,affairs:1,info_feed:2,clips:3,spaces:4,notes:5,recall:6,snooker:7,habits:8};
 function navOrderOf(tabId){
   return Object.prototype.hasOwnProperty.call(NAV_PRIORITY, tabId) ? NAV_PRIORITY[tabId] : 50;
 }
@@ -2189,8 +2211,9 @@ function openPdf(url, title){
 }
 
 function hasTab(id){
-  return Boolean(BASE_TABS[id]) ||
-    (state.PLUGIN_META.nav_tabs||[]).some(tab=>tab.id === id);
+  const canonical = canonicalTabId(id);
+  return Boolean(BASE_TABS[canonical]) ||
+    (state.PLUGIN_META.nav_tabs||[]).some(tab=>tab.id === canonical);
 }
 function pluginEnabled(pluginId){
   return (state.PLUGIN_META.plugins || []).some(plugin=>
@@ -2226,7 +2249,7 @@ export {
   refreshPlugins, ensurePluginMetaPromise, loadScript, setTabBadge, renderTabBadge, rebuildNav, openPluginCenter, togglePlugin,
   readAffairsView, applyAffairsChrome, setAffairsView, affairsHash,
   loadUiPrefs, getUiPref, saveUiPref,
-  switchTab, hasTab, pluginEnabled, deviceBridgeEnabled,
+  switchTab, hasTab, canonicalTabId, resolveTabRoute, pluginEnabled, deviceBridgeEnabled,
   bindEmptyActions, renderOnboarding, maybeShowSetupWizard, openQuickModal, openLecture, ensureLecture,
   notifyDdlChanged, markCompleteButtons, markReopenButtons, ddlTone, renderDdlRow,
   updateResponsiveLayout, scheduleNavOverflow, chatSessionQuery,

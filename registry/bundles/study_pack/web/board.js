@@ -542,7 +542,13 @@
     }
   }
 
-  function render(panel){
+  function render(panel, options){
+    options = options || {};
+    if(options.course){
+      const target = String(options.course || "");
+      if((BOARD.courses || []).some(item=>item.slug === target) || !(BOARD.courses || []).length)
+        heatCourse = target;
+    }
     if(!BASKET_SUB_DONE && typeof document !== "undefined"){
       BASKET_SUB_DONE = true;
       document.addEventListener("study_pack:exam-basket-change", ()=>{
@@ -551,9 +557,10 @@
         }
       });
     }
-    skeleton(panel);
+    if(!panel.querySelector("#sp-board-list")) skeleton(panel);
     load(panel);
   }
 
+  F.mountBoard = render;
   F.registerTab("board", render);
 })();
