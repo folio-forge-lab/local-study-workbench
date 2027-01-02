@@ -30,6 +30,7 @@ from typing import Any, Callable
 
 from src.common.atomic import atomic_write_json, atomic_write_text
 from src.common.locking import FileLock
+from src.common import course_archive
 from src.common import exams as exam_catalog
 from src.common import timetable as timetable_mod
 from src.common.workspace import Workspace
@@ -250,11 +251,30 @@ def _tz_context(tzid: str, fallback_offset: int,
 DDL_TEST_MARKERS = ("演练", "联调", "测试课程")
 
 
-def _ddl_rows(workspace: Workspace, scope: str) -> list[Any]:
+def _archive_hidden(workspace: Workspace, moment: datetime):
+    """与待办列表统一口径：软归档 / 重新激活复习课程的 DDL 默认不进日历。"""
+    archive_now = (moment.astimezone().replace(tzinfo=None)
+                   if moment.tzinfo is not None else moment)
+    states, archive_ws = course_archive.states_for_ddls_path(
+        workspace.root / "ddls.json", archive_now)
+
+    def hidden(item: Any) -> bool:
+        info = course_archive.state_for_course_ref(
+            getattr(item, "course", ""), states, archive_ws)
+        return bool(info and (info.get("archived")
+                              or info.get("review_active")))
+
+    return hidden
+
+
+def _ddl_rows(workspace: Workspace, scope: str, *, now: datetime | None = None,
+              include_archived: bool = False) -> list[Any]:
     path = workspace.root / "ddls.json"
     if not path.is_file():
         return []
     items = load_items(path)
+    moment = now or datetime.now()
+    hidden = None if include_archived else _archive_hidden(workspace, moment)
     active = workspace.active_semester or workspace.semester_id
     mapping = {
         binding.course_slug: (str(binding.semester or "").strip() or active)
@@ -269,6 +289,8 @@ def _ddl_rows(workspace: Workspace, scope: str) -> list[Any]:
             continue
         title = str(item.title or "")
         if any(marker in title for marker in DDL_TEST_MARKERS):
+            continue
+        if hidden is not None and hidden(item):
             continue
         if scope == "active" and active:
             explicit = str(getattr(item, "semester", "") or "").strip()
@@ -480,7 +502,10 @@ def build_ics(workspace: Workspace, config: dict[str, Any], *,
     exam_count = 0
     if sources in ("all", "ddl"):
         emitted_ddl: list[Any] = []
-        for item in _ddl_rows(workspace, str(events.get("scope") or "active")):
+        scope = str(events.get("scope") or "active")
+        include_archived = bool(events.get("include_archived", False))
+        for item in _ddl_rows(workspace, scope, now=moment,
+                              include_archived=include_archived):
             event = _ddl_event(item, stamp, tzid=tzid, alarm_min=alarm_min,
                                warnings=warnings)
             if event:
@@ -533,21 +558,26 @@ def _grid_semester_keep(workspace: Workspace):
     return keep
 
 
-def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
+def _calendar_ddl_rows(workspace: Workspace, *, now: datetime | None = None,
+                       include_archived: bool = False) -> list[dict[str, Any]]:
     """学期范围内的全部待办（含已完成，排除终态与待核验），按截止时间升序。
 
     pending_confirm（待核验）与 dropped/cancelled 同口径不进日历；
-    ignored 与 dropped 同属终态。
+    ignored 与 dropped 同属终态；已软归档课程的 DDL 默认按待办列表同口径隐藏。
     """
     path = workspace.root / "ddls.json"
     if not path.is_file():
         return []
     keep = _grid_semester_keep(workspace)
+    moment = now or datetime.now()
+    hidden = None if include_archived else _archive_hidden(workspace, moment)
     rows: list[dict[str, Any]] = []
     for item in load_items(path):
         if str(item.status or "").strip().lower() in (
                 "dropped", "cancelled", "archived", "deleted",
                 "pending_confirm", "ignored"):
+            continue
+        if hidden is not None and hidden(item):
             continue
         if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
             continue
@@ -611,12 +641,17 @@ def _calendar_ddl_rows(workspace: Workspace) -> list[dict[str, Any]]:
     return rows
 
 
-def _unscheduled_ddl_summary(workspace: Workspace) -> dict[str, int]:
+def _unscheduled_ddl_summary(workspace: Workspace, *,
+                             now: datetime | None = None,
+                             include_archived: bool = False
+                             ) -> dict[str, int]:
     """统计待处理且未明确排期或待确认的 DDL（排除 kind=notice）。"""
     path = workspace.root / "ddls.json"
     if not path.is_file():
         return {"total": 0, "unconfirmed": 0, "unscheduled": 0}
     keep = _grid_semester_keep(workspace)
+    moment = now or datetime.now()
+    hidden = None if include_archived else _archive_hidden(workspace, moment)
     unconfirmed = 0
     unscheduled = 0
     total = 0
@@ -626,6 +661,8 @@ def _unscheduled_ddl_summary(workspace: Workspace) -> dict[str, int]:
                       "deleted", "pending_confirm", "ignored"):
             continue
         if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
+            continue
+        if hidden is not None and hidden(item):
             continue
         title = str(item.title or "")
         if any(marker in title for marker in DDL_TEST_MARKERS):
@@ -753,7 +790,8 @@ def _parse_month(value: Any) -> tuple[int, int] | None:
 
 def build_grid(workspace: Workspace, *, now: datetime | None = None,
                view: str = "week", week: Any = None,
-               month: Any = None, date: Any = None) -> dict[str, Any]:
+               month: Any = None, date: Any = None,
+               include_archived: bool = False) -> dict[str, Any]:
     """教学周推算 + 周 / 月可视化数据聚合（课程、待办、考试）。
 
     * 第 1 教学周从学期 ``start_date`` 当天（周一）开始；
@@ -775,11 +813,13 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
     if start is None:
         warnings.append("当前学期未配置开学日期：课程无法展开，"
                         "仅展示待办与考试。")
-    ddls = _calendar_ddl_rows(workspace)
+    ddls = _calendar_ddl_rows(workspace, now=moment,
+                              include_archived=include_archived)
     exams = _calendar_exam_rows(workspace)
     ddl_by_date = _expand_ddl_days(ddls)
     exam_by_date = _group_by_date(exams)
-    unscheduled_summary = _unscheduled_ddl_summary(workspace)
+    unscheduled_summary = _unscheduled_ddl_summary(
+        workspace, now=moment, include_archived=include_archived)
     view = "month" if str(view or "").strip().lower() == "month" else "week"
 
     def day_row(day: Any, week_no: int | None,
@@ -897,8 +937,11 @@ def get_grid(workspace: Workspace, payload: dict[str, Any] | None = None,
         values = query.get(name) or [""]
         return values[0] if isinstance(values, list) else values
 
+    include_archived = str(first("include_archived") or "").strip().lower() in (
+        "1", "true", "yes", "on")
     return build_grid(workspace, view=first("view"), week=first("week"),
-                      month=first("month"), date=first("date"))
+                      month=first("month"), date=first("date"),
+                      include_archived=include_archived)
 
 
 # ------------------------------------------------------------ Gist 推送 ----

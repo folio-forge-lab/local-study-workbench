@@ -727,6 +727,8 @@ class DdlItem:
     time_precision: str = ""
     source_label: str = ""
     source: str = ""
+    # 上游去重键（如 iaaa_assign:<sha1>）：原样保留，供采集端与工作台双向对齐。
+    item_key: str = ""
     kind: str = ""
     place: str = ""
     # 独立地点/考场字段（空串 = 未填；兼容旧数据只填 place 的条目）。
@@ -780,6 +782,7 @@ class DdlItem:
             time_precision=_text(src.get("time_precision")),
             source_label=_text(src.get("source_label")),
             source=_text(src.get("source")),
+            item_key=_text(src.get("item_key")),
             kind=_text(src.get("kind")),
             place=_text(src.get("place")),
             location=_text(src.get("location")),
@@ -852,6 +855,7 @@ class DdlItem:
             "time_precision": self.time_precision,
             "source_label": self.source_label,
             "source": self.source,
+            "item_key": self.item_key,
             "kind": self.kind,
             "place": self.place,
             "location": self.location,

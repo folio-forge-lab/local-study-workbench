@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..common.atomic import atomic_write_bytes, atomic_write_json, atomic_write_text
+from ..common import course_archive
 from ..common.workspace import Workspace
 from .ddl import PlannerError, load_items, parse_due, parse_start
 
@@ -240,10 +241,18 @@ def build_calendar(workspace: Workspace, *, now: datetime | None = None,
     ddl_count = 0
     ddls_path = workspace.root / "ddls.json"
     if ddls_path.is_file():
+        archive_now = (now.astimezone().replace(tzinfo=None)
+                       if now.tzinfo is not None else now)
+        states, archive_ws = course_archive.states_for_ddls_path(
+            ddls_path, archive_now)
         for item in load_items(ddls_path):
             if item.status != "pending":
                 continue
             if str(getattr(item, "kind", "") or "").strip().lower() == "notice":
+                continue
+            info = course_archive.state_for_course_ref(
+                getattr(item, "course", ""), states, archive_ws)
+            if info and (info.get("archived") or info.get("review_active")):
                 continue
             events = _ddl_event(item, stamp, warnings)
             if events:
