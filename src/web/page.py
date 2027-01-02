@@ -164,9 +164,18 @@ PAGE = r"""<!doctype html>
     <div><b>FolioForge</b></div>
   </div>
   <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="today">概览</button>
-    <button class="tab" data-tab="spaces" title="空间与资料">空间</button>
-    <button class="tab" data-tab="affairs" title="事务与监控">事务</button>
+    <div class="nav-group" data-nav-group="daily">
+      <div class="nav-group-title" data-nav-group-title="daily">日常</div>
+      <button class="tab active" data-tab="today">概览</button>
+      <button class="tab" data-tab="affairs" title="事务与监控">事务</button>
+    </div>
+    <div class="nav-group" data-nav-group="study">
+      <div class="nav-group-title" data-nav-group-title="study">学习</div>
+      <button class="tab" data-tab="spaces" title="空间与资料">空间</button>
+    </div>
+    <div class="nav-group" data-nav-group="ext" hidden>
+      <div class="nav-group-title" data-nav-group-title="ext">兴趣 / 扩展</div>
+    </div>
     <div class="nav-more" id="nav-more">
       <button type="button" class="btn ghost small nav-more-btn" id="nav-more-btn"
         aria-haspopup="true" aria-expanded="false" aria-controls="nav-more-menu">更多 ▾</button>
@@ -336,13 +345,14 @@ PAGE = r"""<!doctype html>
         <div class="actions" style="margin-left:auto">
           <span id="affairs-shortcuts"></span>
           <button class="btn ghost small mobile-only" id="affairs-aside-toggle"
-            aria-controls="affairs-side" aria-expanded="false">监控 / 课表</button>
+            aria-haspopup="dialog">课表管理</button>
           <button class="btn ghost" id="calendar-subscribe">日历订阅</button>
           <div class="menu" id="affairs-more">
             <button class="btn ghost" id="affairs-more-toggle"
               aria-haspopup="true" aria-expanded="false">更多操作 ▾</button>
             <div class="menu-list" id="affairs-more-list" role="menu">
               <button class="menu-item" role="menuitem" id="smart-parse-menu">智能解析待办</button>
+              <button class="menu-item" role="menuitem" id="timetable-manage-menu">课表管理</button>
               <a class="menu-item" role="menuitem" href="/api/calendar.ics"
                 download="calendar.ics">导出 .ics</a>
               <button class="menu-item" role="menuitem" id="watch-run">预览监控结果</button>
@@ -354,55 +364,25 @@ PAGE = r"""<!doctype html>
         </div>
       </div>
     </div>
-    <div class="affairs-workspace" id="affairs-list-mode">
-      <div class="affairs-main" id="affairs-body"></div>
-      <aside class="affairs-side" id="affairs-side">
-        <div class="mobile-aside-head">
-          <b>监控 / 课表 / 简报</b><span class="spacer"></span>
-          <button class="btn ghost small" id="affairs-aside-close">关闭</button>
-        </div>
-        <div class="card side-card" id="monitor-sync-card">
-          <div class="card-hd"><h2>外部采集 / 同步摘要</h2>
-            <div class="actions" style="margin-left:auto"><span id="monitor-read-slot"></span></div>
-          </div>
-          <div class="meta">汇总外部连接器与内置监控源的最近同步状态与通知事件。</div>
+    <details class="card affairs-status-bar" id="affairs-status-bar">
+      <summary>
+        <span class="asb-title">同步 / 晨报 / 监控</span>
+        <span class="meta asb-summary" id="affairs-status-summary">外部采集与简报状态</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost small asb-info-link" id="affairs-info-link">去资讯页查看 →</button>
+      </summary>
+      <div class="asb-body" id="affairs-status-body">
+        <div class="asb-section">
+          <div class="asb-sec-hd"><h3>外部采集 / 同步摘要</h3>
+            <span class="hint">汇总外部连接器与内置监控源的最近同步状态与通知事件</span></div>
           <div class="sync-cards" id="monitor-sync-entries"></div>
           <div class="sync-watch" id="monitor-watch"></div>
-          <div class="event-list-head"><h3>最新监控事件</h3>
-            <span class="hint" id="monitor-events-count"></span></div>
-          <div id="monitor-events"></div>
         </div>
-        <div class="card acc-card" id="timetable-wrap">
-          <div class="acc-head-bar">
-            <button type="button" class="acc-head-toggle" id="timetable-toggle"
-              aria-expanded="false" aria-controls="timetable-card">
-              <span>
-                <h2>周期课表</h2>
-                <span class="sub" id="tt-acc-summary">按学期隔离的每周固定课程；展开后管理</span>
-              </span>
-            </button>
-            <div class="actions">
-              <button class="btn small primary" id="tt-add">新增课程</button>
-              <button class="btn ghost small" id="tt-import">JSON / ICS 导入</button>
-            </div>
-          </div>
-          <details class="acc-inner" id="timetable-card">
-            <summary class="sr-only-summary">周期课表</summary>
-            <div id="timetable-body" class="acc-body">
-              <div class="empty">展开后加载…</div>
-            </div>
-          </details>
-        </div>
-        <details class="card acc-card" id="brief-card">
-          <summary>
-            <div>
-              <h2>今日简报与监控规则</h2>
-              <span class="sub" id="brief-acc-summary">折叠晨报正文、通知队列与监控规则</span>
-            </div>
-          </summary>
-          <div id="brief-body" class="acc-body"></div>
-        </details>
-      </aside>
+        <div class="asb-section" id="brief-body"></div>
+      </div>
+    </details>
+    <div class="affairs-workspace list-mode" id="affairs-list-mode">
+      <div class="affairs-main" id="affairs-body"></div>
     </div>
     <div class="affairs-workspace calendar-mode" id="affairs-calendar-mode" style="display:none">
       <div id="calendar-mount"></div>
@@ -460,8 +440,6 @@ PAGE = r"""<!doctype html>
   </header>
   <div class="mobile-sheet-body" id="mobile-sheet-body"></div>
 </aside>
-<div class="mobile-aside-mask" id="affairs-aside-mask"></div>
-
 <div class="drawer-mask" id="drawer-mask"></div>
 <aside class="drawer" id="drawer">
   <header>

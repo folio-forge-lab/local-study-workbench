@@ -73,6 +73,13 @@ button{font:inherit}
 .sidebar-brand{padding:2px 8px 6px}
 .sidebar .tabs{display:flex;flex-direction:column;align-items:stretch;gap:2px;
   flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 0;scrollbar-width:thin}
+.sidebar .nav-group{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sidebar .nav-group[hidden]{display:none!important}
+.sidebar .nav-group-title{font-size:10.5px;font-weight:600;letter-spacing:.07em;
+  color:var(--faint);padding:10px 10px 3px;line-height:1.25;user-select:none;white-space:nowrap}
+.sidebar .nav-group:first-child .nav-group-title{padding-top:3px}
+.topbar .tabs .nav-group{display:contents}
+.topbar .tabs .nav-group-title{display:none!important}
 .sidebar .tab{width:100%;justify-content:flex-start;padding:7px 10px;min-height:34px;
   font-size:13px;border:0;background:transparent;color:var(--muted);border-radius:8px}
 .sidebar .tab:hover{background:var(--hover-bg);color:var(--ink)}

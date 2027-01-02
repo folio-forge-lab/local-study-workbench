@@ -595,6 +595,15 @@ def notify_detail(workspace, *, limit: int = 60) -> dict[str, Any]:
     return {"counts": counts, "items": rows[:max(0, limit)]}
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _normalize_sync_entry(raw: Mapping[str, Any]) -> dict[str, Any]:
     highlights = raw.get("highlights") or raw.get("alerts") or []
     if isinstance(highlights, str):
@@ -606,6 +615,9 @@ def _normalize_sync_entry(raw: Mapping[str, Any]) -> dict[str, Any]:
                           or raw.get("last_poll_at") or ""),
         "next_run_at": str(raw.get("next_run_at") or ""),
         "items_found": int(raw.get("items_found") or 0),
+        "new_items": _optional_int(
+            raw.get("new_items", raw.get("new_count", raw.get("fresh")))),
+        "unread": _optional_int(raw.get("unread")),
         "summary": str(raw.get("summary") or raw.get("message") or ""),
         "highlights": [str(item)[:200] for item in highlights][:8],
     }

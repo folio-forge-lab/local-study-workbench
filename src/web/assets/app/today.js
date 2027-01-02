@@ -204,8 +204,8 @@ function renderExamCard(overview){
   const examActionLabel = (link, type)=>{
     const raw = String((link && link.label) || "").trim();
     if(type === "pdf") return "速查 PDF";
-    if(type === "recall") return "Recall";
-    if(type === "mock") return raw || "Mock";
+    if(type === "recall") return "复习";
+    if(type === "mock") return "模考";
     return raw || type;
   };
   const renderExamActionLinks = row => (row.links || []).map(link=>{

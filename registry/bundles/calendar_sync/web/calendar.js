@@ -458,6 +458,7 @@
       <div class="seg cal-mode-switch">${modeButtons}</div>
       <label class="chk cal-completed-toggle"><input type="checkbox" id="cal-show-completed"
         ${SHOW_COMPLETED ? "checked" : ""}> 显示已完成</label>
+      <button type="button" class="btn ghost small cal-timetable-btn" id="cal-manage-timetable">课表管理</button>
       ${MODE === "week" ? `<button type="button" class="btn ghost small cal-opts-toggle" id="cal-opts-toggle" aria-expanded="${MOBILE_OPTS_OPEN ? "true" : "false"}">筛选</button>` : ""}
       <div class="cal-nav">${nav}</div>
       ${unschedBtn}
@@ -532,6 +533,13 @@
       completedChk.addEventListener("change", () => {
         SHOW_COMPLETED = Boolean(completedChk.checked);
         reload();
+      });
+    }
+    const timetableBtn = ROOT.querySelector("#cal-manage-timetable");
+    if(timetableBtn){
+      timetableBtn.addEventListener("click", () => {
+        if(typeof F.openTimetableManager === "function") F.openTimetableManager();
+        else if(typeof F.switchTab === "function") F.switchTab("affairs");
       });
     }
     const unschedJump = ROOT.querySelector("#cal-unsched-jump");

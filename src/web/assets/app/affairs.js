@@ -107,6 +107,8 @@ function renderDdl(d, tone){
       <span class="d-due">${esc(fmtDdlWindow(d))}${precisionHint?`<span class="d-precision-hint">（${esc(precisionHint)}）</span>`:""}</span>
       ${placeText?`<span class="d-place">@${esc(placeText)}</span>`:""}
       <span class="meta">#${d.id}${d.course?" · "+esc(d.course):""}</span>
+      <button type="button" class="ddl-summary-ignore" data-ddl-ignore="${esc(d.id)}"
+        title="忽略该条目" aria-label="忽略该条目"${isReadOnly?" disabled":""}>忽略</button>
     </summary>
     <div class="d-body">
       ${(d.summary||d.note||d.quote)?`<div class="md" style="margin-bottom:8px">${mdToHtml([d.summary,d.note,d.quote].filter(Boolean).join("\n\n"))}</div>`:""}
@@ -241,7 +243,7 @@ function renderAffairsList(data){
       <div class="card-hd">
         <div><h2>待办清单</h2>
           <p class="sub">共 ${pending.length} 条未完成${completed.length
-            ? ` · ${completed.length} 条已完成` : ""}；勾选左侧方块可直接标记完成。</p></div>
+            ? ` · ${completed.length} 条已完成` : ""}；勾选左侧方块可批量选择，再用上方「批量完成」一键标记完成。</p></div>
       </div>
       <div class="ddl-filter-bar">
         <div class="seg status" id="ddl-status-filter">${statusPills}</div>
@@ -545,10 +547,40 @@ async function submitDdlAttachment(btn){
   picker.click();
 }
 
+function _syncCount(value){
+  if(value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+}
+function syncEntryBadge(entry){
+  entry = entry || {};
+  const summary = String(entry.summary || "");
+  const source = String(entry.source || "");
+  let fresh = _syncCount(entry.new_items);
+  if(fresh === null) fresh = _syncCount(entry.new_count);
+  if(fresh === null){
+    const match = summary.match(/本轮新处理\s*(\d+)/);
+    if(match) fresh = Number(match[1]);
+  }
+  let unread = _syncCount(entry.unread);
+  if(unread === null){
+    const match = summary.match(/未读\s*(\d+)\s*封/);
+    if(match) unread = Number(match[1]);
+  }
+  const isMail = /邮箱|邮件|mail/i.test(source) ||
+    /未读\s*\d+\s*封/.test(summary) || /本轮新处理/.test(summary);
+  if(isMail){
+    if(fresh !== null && fresh > 0) return badge("blue", "新增 " + fresh);
+    return badge("slate", "未读 " + (unread === null ? 0 : unread));
+  }
+  if(fresh !== null && fresh > 0) return badge("blue", "新增 " + fresh);
+  const found = _syncCount(entry.items_found);
+  return found && found > 0 ? badge("blue", "新增 " + found) : "";
+}
+
 function renderAffairsSideCards(data){
   const sync = data.sync || {entries:[],
     watch:{enabled:false,targets:0,recent_events:0}, hint:""};
-  const events = data.events || [];
   const syncBox = $("#monitor-sync-entries");
   if(syncBox){
     syncBox.innerHTML = (sync.entries||[]).map(entry=>`
@@ -556,7 +588,7 @@ function renderAffairsSideCards(data){
         <div class="sync-card-hd">
           ${badge(entry.status==="ok"?"green":entry.status==="error"?"red":"amber", entry.source)}
           ${whenHtml(entry.last_run_at)}
-          ${entry.items_found?badge("blue","新增 "+entry.items_found):""}
+          ${syncEntryBadge(entry)}
         </div>
         <div class="sync-card-sum">${esc(entry.summary||"")}</div>
         ${(entry.highlights||[]).map(text=>`<div class="sync-high">· ${esc(text)}</div>`).join("")}
@@ -567,46 +599,12 @@ function renderAffairsSideCards(data){
   if(watchBox) watchBox.innerHTML = `
     ${badge(sync.watch.enabled?"green":"slate", sync.watch.enabled?"网页监控已启用":"网页监控未启用")}
     <span class="meta">${sync.watch.targets} 条规则 · 最近事件 ${sync.watch.recent_events} 条</span>`;
-  const eventBox = $("#monitor-events");
-  if(eventBox){
-    eventBox.innerHTML = events.slice(0, 10).map(e=>`
-      <div class="side-event ${e.is_new?"event-new":""}">
-        <div class="se-main">
-          <div class="se-title">${esc(e.title)} ${e.is_new?badge("red","NEW"):""}</div>
-          <div class="meta">${esc(e.target||"")} · ${whenHtml(e.detected_at)}
-            ${e.due?" · 截止 "+esc(e.due):""} · ${badge("slate",e.status)}</div>
-          ${e.url?`<div class="meta"><a href="${esc(e.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
-        </div>
-      </div>`).join("")
-      || `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
-  }
-  const count = $("#monitor-events-count");
-  if(count){
-    count.textContent = `${events.length} 条` +
-      (data.events_new ? ` · ${data.events_new} 条 NEW` : "");
-  }
-  const readSlot = $("#monitor-read-slot");
-  if(readSlot){
-    readSlot.innerHTML = "";
-    if(data.events_new){
-      readSlot.innerHTML = `<button class="btn ghost small" id="events-read">标记已读（${data.events_new}）</button>`;
-      const readBtn = readSlot.querySelector("#events-read");
-      if(readBtn) readBtn.onclick = async ()=>{
-        try{
-          await api("/api/v1/affairs/events/read",
-            {method:"POST", body:JSON.stringify({all:true})});
-          toast("监控事件已标记已读");
-          loadAffairs();
-        }catch(err){ toast(err.message); }
-      };
-    }
-  }
   const brief = data.brief || {};
   const detail = data.notify_detail || {counts:{},items:[]};
   const briefBox = $("#brief-body");
   if(briefBox){
     briefBox.innerHTML = `
-      <h3>今日晨间简报</h3>
+      <h3>今日简报与监控规则</h3>
       ${brief.exists ? `
         <div class="meta">${esc(brief.name||"")} · 生成于 ${esc(brief.generated_at||"")}</div>
         <div class="brief-text">${esc((brief.markdown||"").slice(0,2400))}</div>`
@@ -630,9 +628,14 @@ function renderAffairsSideCards(data){
       <div class="meta">${(data.watch||{}).enabled?"已启用":"未启用"} ·
         ${((data.watch||{}).targets||[]).map(t=>esc(t)).join("、")||"还没有监控规则"}</div>`;
   }
-  const briefSummary = $("#brief-acc-summary");
-  if(briefSummary){
-    briefSummary.textContent = `晨报 ${brief.exists?"已生成":"未生成"} · 待发 ${(detail.counts||{}).queued||0} · 规则 ${((data.watch||{}).targets||[]).length}`;
+  const statusSummary = $("#affairs-status-summary");
+  if(statusSummary){
+    const entries = sync.entries || [];
+    const okCount = entries.filter(entry=>entry.status === "ok").length;
+    const queued = Number((detail.counts||{}).queued || 0);
+    const rules = (data.watch || {}).targets || [];
+    const watchState = (data.watch || {}).enabled ? "已启用" : "未启用";
+    statusSummary.textContent = `外部同步 ${entries.length} 项${entries.length ? `（正常 ${okCount}）` : ""} · 晨报 ${brief.exists ? "已生成" : "未生成"} · 待发 ${queued} · 监控${watchState} ${rules.length} 条`;
   }
 }
 
@@ -1276,10 +1279,36 @@ function openTimetableEditor(entry){
         {method:"POST", body:JSON.stringify({entry:payload})});
       closeModal();
       state.TIMETABLE = data;
-      renderTodayTimetable(); renderTimetableBody();
+      renderTodayTimetable();
       toast("周期课程已保存");
+      openTimetableManager();
     }catch(err){ toast(err.message); }
   };
+}
+async function openTimetableManager(){
+  showModal("课表管理", `
+    <div class="tt-manager">
+      <div class="tt-manager-hd">
+        <div><b>周期课表</b>
+          <div class="meta" id="tt-acc-summary">按学期隔离的每周固定课程</div></div>
+        <div class="actions">
+          <button type="button" class="btn primary small" id="tt-add"
+            ${READ_ONLY() ? "disabled" : ""}>新增课程</button>
+          <button type="button" class="btn ghost small" id="tt-import"
+            ${READ_ONLY() ? "disabled" : ""}>JSON / ICS 导入</button>
+        </div>
+      </div>
+      <div id="timetable-body" class="tt-manager-body"><div class="empty">加载中…</div></div>
+    </div>`);
+  const addBtn = $("#tt-add");
+  if(addBtn) addBtn.onclick = ()=>openTimetableEditor(null);
+  const importBtn = $("#tt-import");
+  if(importBtn) importBtn.onclick = openTimetableImport;
+  if(!state.TIMETABLE){
+    try{ state.TIMETABLE = await api("/api/timetable"); }
+    catch(err){ state.TIMETABLE = null; }
+  }
+  renderTimetableBody();
 }
 function openTimetableImport(){
   if(READ_ONLY()){ toast("历史学期为只读视图：请先切回活跃学期"); return; }
@@ -1316,26 +1345,12 @@ function openTimetableImport(){
           replace: $("#tt-replace").checked})});
       closeModal();
       state.TIMETABLE = data;
-      renderTodayTimetable(); renderTimetableBody();
+      renderTodayTimetable();
       const info = data.import || {};
       toast(`导入完成：新增 ${info.added || 0} / 更新 ${info.updated || 0}`);
+      openTimetableManager();
     }catch(err){ toast(err.message); }
   };
-}
-$("#tt-add").onclick = ()=>openTimetableEditor(null);
-$("#tt-import").onclick = openTimetableImport;
-const ttCard = $("#timetable-card");
-const ttWrap = $("#timetable-wrap");
-const ttToggle = $("#timetable-toggle");
-if(ttToggle && ttCard){
-  ttToggle.onclick = ()=>{ ttCard.open = !ttCard.open; };
-}
-if(ttCard){
-  ttCard.addEventListener("toggle", ()=>{
-    if(ttWrap) ttWrap.classList.toggle("is-open", ttCard.open);
-    if(ttToggle) ttToggle.setAttribute("aria-expanded", ttCard.open ? "true" : "false");
-    if(ttCard.open) renderTimetableBody();
-  });
 }
 
 /* ---------- 概览 / 事务视图接线 ---------- */
@@ -1348,6 +1363,17 @@ const smartParseMenuBtn = $("#smart-parse-menu");
 if(smartParseMenuBtn) smartParseMenuBtn.onclick = ()=>{
   closeAffairsMenu();
   openSmartParse();
+};
+const timetableMenuBtn = $("#timetable-manage-menu");
+if(timetableMenuBtn) timetableMenuBtn.onclick = ()=>{
+  closeAffairsMenu();
+  openTimetableManager();
+};
+const affairsInfoLink = $("#affairs-info-link");
+if(affairsInfoLink) affairsInfoLink.onclick = ev=>{
+  if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+  if(hasTab("info_feed")) switchTab("info_feed");
+  else toast("请先在插件中心启用「资讯」插件");
 };
 const openWeekBtn = $("#open-week-calendar");
 if(openWeekBtn) openWeekBtn.onclick = openCalendarWeek;
@@ -1378,10 +1404,10 @@ state.loaders.findDdlRecord = findDdlRecord;
 export {
   computeQuickReschedule,
   renderDdl, renderPendingConfirmInbox, renderAffairsList, submitDdlAttachment,
-  renderAffairsSideCards, loadAffairs,
+  renderAffairsSideCards, syncEntryBadge, loadAffairs,
   registerCalendarView, ensureCalendarRenderer, renderFallbackCalendar, mountAffairsCalendar,
   openCalendarWeek, openAffairsList, openCalendarSubscribe,
   openDdlQuickAdd, findDdlRecord, openDdlEdit,
   ttWeeksText, ttParseWeeks, renderTodayTimetable, renderTimetableBody, loadTimetable,
-  openTimetableEditor, openTimetableImport,
+  openTimetableManager, openTimetableEditor, openTimetableImport,
 };

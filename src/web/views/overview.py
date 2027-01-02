@@ -106,7 +106,7 @@ def _exam_review_summary(workspace: Workspace, slug: str, mode: str
     if has_sprint_pdf:
         links.append({"type": "pdf", "label": "冲刺 PDF"})
     if sprint or core_questions is not None or mode in ("written", "memorization"):
-        links.append({"type": "recall", "label": "Recall"})
+        links.append({"type": "recall", "label": "复习"})
     if core_questions is not None or mode == "coding":
         links.append({"type": "mock", "label": "模考"})
     return review, links

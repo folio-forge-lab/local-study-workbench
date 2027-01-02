@@ -82,6 +82,14 @@
 .ddl-card[open]>summary::before{transform:rotate(90deg)}
 .ddl-card .d-title{font-weight:600;font-size:13px;flex:1 1 200px;min-width:0;color:var(--ink)}
 .ddl-card .d-due{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ddl-card>summary .ddl-summary-ignore{flex:none;border:0;background:transparent;color:var(--faint);
+  font-size:11px;line-height:1.4;padding:2px 6px;border-radius:6px;cursor:pointer;
+  opacity:0;transition:opacity .12s ease,background .12s ease,color .12s ease;white-space:nowrap}
+.ddl-card>summary:hover .ddl-summary-ignore,
+.ddl-card>summary .ddl-summary-ignore:focus-visible{opacity:1}
+.ddl-card>summary .ddl-summary-ignore:hover:not(:disabled){background:var(--soft);color:var(--ink)}
+.ddl-card>summary .ddl-summary-ignore:disabled{opacity:.35;cursor:not-allowed}
+@media (hover:none){.ddl-card>summary .ddl-summary-ignore{opacity:1}}
 .ddl-card .d-body{border-top:1px solid var(--line);padding:11px 13px 13px;background:var(--surface-subtle)}
 .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:7px;margin:4px 0 9px}
 .meta-grid div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:12px}
@@ -676,6 +684,11 @@ html[data-theme="dark"] .pill.active .pill-counts i.p-green{background:var(--car
 .tt-manage-row:first-of-type{border-top:0}
 .tt-manage-row .actions{margin-left:auto}
 .tt-manage-row .tt-title{min-width:120px}
+.tt-manager{display:flex;flex-direction:column;gap:10px}
+.tt-manager-hd{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.tt-manager-hd .actions{margin-left:auto;margin-top:0}
+.tt-manager-body{max-height:min(58vh,520px);overflow:auto;border-top:1px solid var(--line);
+  padding-top:6px}
 
 /* ---------- Calendar Sync 配置面板 ---------- */
 .cal-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:4px 0}
@@ -816,11 +829,30 @@ html[data-theme="dark"] .pill.active .pill-counts i.p-green{background:var(--car
   -webkit-backdrop-filter:saturate(180%) blur(14px)}
 .affairs-topbar .card-hd{margin-bottom:0;align-items:center}
 .view-switch button{display:inline-flex;align-items:center;gap:5px}
-.affairs-workspace{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
+.affairs-workspace{display:grid;grid-template-columns:minmax(0,1fr);
   gap:14px;align-items:start;margin-top:14px}
 .affairs-workspace.calendar-mode{grid-template-columns:minmax(0,1fr)}
 .affairs-main{min-width:0;display:flex;flex-direction:column;gap:14px}
 .affairs-main>.card{margin-bottom:0}
+.affairs-status-bar{padding:0;overflow:hidden}
+.affairs-status-bar>summary{list-style:none;display:flex;align-items:center;gap:8px;
+  flex-wrap:wrap;cursor:pointer;padding:8px 12px;min-height:38px;font-size:12.5px}
+.affairs-status-bar>summary::-webkit-details-marker{display:none}
+.affairs-status-bar>summary::before{content:"▸";color:var(--faint);font-size:12px;
+  transition:transform .15s ease;flex:none}
+.affairs-status-bar[open]>summary::before{transform:rotate(90deg)}
+.affairs-status-bar .asb-title{font-weight:600;color:var(--ink);font-size:12.5px}
+.affairs-status-bar .asb-summary{flex:1;min-width:160px;font-size:11.5px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.affairs-status-bar .asb-info-link{flex:none;font-size:11.5px;min-height:26px;padding:2px 8px}
+.affairs-status-bar .asb-body{border-top:1px solid var(--line);padding:10px 12px 12px;
+  display:flex;flex-direction:column;gap:8px}
+.asb-section h3{font-size:12.5px;margin:0 0 4px}
+.asb-sec-hd{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.asb-sec-hd .hint{font-size:11.5px;color:var(--muted)}
+.affairs-status-bar .sync-cards{margin:6px 0 4px}
+.affairs-status-bar .sync-watch{margin:4px 0 0}
+.affairs-status-bar #brief-body{display:flex;flex-direction:column;gap:4px}
 .affairs-side{position:sticky;top:104px;display:flex;flex-direction:column;gap:12px;
   min-width:0;max-height:calc(100vh - 122px);overflow:auto;scrollbar-width:thin}
 .affairs-side>.card{margin-bottom:0;flex:none}

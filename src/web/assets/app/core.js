@@ -1169,12 +1169,73 @@ function hydrateBaseTabIcons(){
     btn.insertBefore(span, btn.firstChild);
   });
 }
-const NAV_PRIORITY = {today:0,spaces:1,notes:2,recall:3,exam:4,affairs:5,info_feed:6,board:7,clips:8,snooker:9};
+const NAV_GROUPS = [
+  {id: "daily", label: "日常", tabs: ["today", "affairs", "info_feed", "clips"]},
+  {id: "study", label: "学习", tabs: ["spaces", "notes", "recall", "exam", "board"]},
+  {id: "ext", label: "兴趣 / 扩展", tabs: []},
+];
+const NAV_GROUP_BY_TAB = {};
+NAV_GROUPS.forEach(group => group.tabs.forEach(id => { NAV_GROUP_BY_TAB[id] = group.id; }));
+function navGroupOf(tabId){
+  return NAV_GROUP_BY_TAB[tabId] || "ext";
+}
+function ensureNavGroups(){
+  const tabsEl = $("#tabs");
+  if(!tabsEl || tabsEl.querySelector(".nav-group")) return;
+  const existing = Array.from(tabsEl.querySelectorAll(".tab"));
+  const moreAnchor = $("#nav-more");
+  NAV_GROUPS.forEach(def=>{
+    const group = document.createElement("div");
+    group.className = "nav-group";
+    group.dataset.navGroup = def.id;
+    const title = document.createElement("div");
+    title.className = "nav-group-title";
+    title.dataset.navGroupTitle = def.id;
+    title.textContent = def.label;
+    group.appendChild(title);
+    existing.filter(tab => navGroupOf(tab.dataset.tab) === def.id)
+      .forEach(tab => group.appendChild(tab));
+    if(moreAnchor) tabsEl.insertBefore(group, moreAnchor);
+    else tabsEl.appendChild(group);
+  });
+}
+function renderNavGroups(){
+  const tabsEl = $("#tabs");
+  if(!tabsEl) return;
+  tabsEl.querySelectorAll(".nav-group").forEach(group=>{
+    group.hidden = !group.querySelector(".tab");
+  });
+}
+const NAV_PRIORITY = {today:0,affairs:1,info_feed:2,clips:3,spaces:4,notes:5,recall:6,exam:7,board:8,snooker:9,habits:10};
 function navOrderOf(tabId){
   return Object.prototype.hasOwnProperty.call(NAV_PRIORITY, tabId) ? NAV_PRIORITY[tabId] : 50;
 }
+function navGroupElement(tabId){
+  const tabsEl = $("#tabs");
+  if(!tabsEl) return null;
+  const groupId = navGroupOf(tabId);
+  let group = tabsEl.querySelector(`.nav-group[data-nav-group="${groupId}"]`);
+  if(group) return group;
+  ensureNavGroups();
+  group = tabsEl.querySelector(`.nav-group[data-nav-group="${groupId}"]`);
+  if(group) return group;
+  group = document.createElement("div");
+  group.className = "nav-group";
+  group.dataset.navGroup = groupId;
+  const def = NAV_GROUPS.find(item => item.id === groupId) || {label: groupId};
+  const title = document.createElement("div");
+  title.className = "nav-group-title";
+  title.dataset.navGroupTitle = groupId;
+  title.textContent = def.label;
+  group.appendChild(title);
+  const moreAnchor = $("#nav-more");
+  if(moreAnchor) tabsEl.insertBefore(group, moreAnchor);
+  else tabsEl.appendChild(group);
+  return group;
+}
 function rebuildNav(){
   hydrateBaseTabIcons();
+  ensureNavGroups();
   $$("#tabs .tab[data-plugin-id]").forEach(el=>el.remove());
   $$("#tabs .tab-sep").forEach(el=>el.remove());
   $$("main > .panel[data-plugin-id]").forEach(el=>el.remove());
@@ -1192,14 +1253,13 @@ function rebuildNav(){
     btn.dataset.pluginId = tab.plugin_id;
     btn.innerHTML = `<span class="tab-icon">${svgIcon(tab.id)}</span>${esc(tab.label)}${renderTabBadge(tab)}`;
     btn.onclick = ()=>switchTab(tab.id);
-    const tabsEl = $("#tabs");
-    const moreAnchor = $("#nav-more");
-    if(tabsEl){
-      const existing = Array.from(tabsEl.querySelectorAll(".tab"));
+    const group = navGroupElement(tab.id);
+    if(group){
+      const existing = Array.from(group.querySelectorAll(".tab"));
       const myOrder = navOrderOf(tab.id);
-      const insertBeforeEl = existing.find(el=>navOrderOf(el.dataset.tab) > myOrder) || moreAnchor;
-      if(insertBeforeEl) tabsEl.insertBefore(btn, insertBeforeEl);
-      else tabsEl.appendChild(btn);
+      const insertBeforeEl = existing.find(el=>navOrderOf(el.dataset.tab) > myOrder);
+      if(insertBeforeEl) group.insertBefore(btn, insertBeforeEl);
+      else group.appendChild(btn);
     }
     const panel = document.createElement("section");
     panel.className = "panel";
@@ -1207,17 +1267,7 @@ function rebuildNav(){
     panel.dataset.pluginId = tab.plugin_id;
     $("main").appendChild(panel);
   });
-  const tabsEl = $("#tabs");
-  if(tabsEl){
-    const firstExt = Array.from(tabsEl.querySelectorAll(".tab"))
-      .find(el=>navOrderOf(el.dataset.tab) >= 6);
-    if(firstExt){
-      const sep = document.createElement("span");
-      sep.className = "tab-sep";
-      sep.setAttribute("aria-hidden", "true");
-      tabsEl.insertBefore(sep, firstExt);
-    }
-  }
+  renderNavGroups();
   const active = document.querySelector("#tabs .tab.active");
   if(active && !BASE_TABS[active.dataset.tab] &&
      !(state.PLUGIN_META.nav_tabs||[]).some(t=>t.id===active.dataset.tab)){

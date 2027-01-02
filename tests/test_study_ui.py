@@ -117,12 +117,20 @@ class PageWiringTests(unittest.TestCase):
     def test_host_page_has_new_surfaces(self) -> None:
         probes = (
             'id="affairs-more-toggle"', "更多操作 ▾", 'id="affairs-shortcuts"',
-            'id="events-read"', "sync-cards", "fmtWhen", "math-block",
+            'id="affairs-status-bar"', 'id="affairs-info-link"',
+            "去资讯页查看 →", 'id="timetable-manage-menu"', "课表管理",
+            "sync-cards", "fmtWhen", "math-block",
             "mdInline", "registerSettings", "openPluginSettings",
             "data-plugin-settings", "+ 添加待办", "汇总外部连接器与内置监控源的最近同步状态与通知事件",
+            "勾选左侧方块可批量选择",
         )
         for probe in probes:
             self.assertIn(probe, PAGE, probe)
+        for gone in ('id="events-read"', 'id="monitor-events"',
+                     'id="monitor-sync-card"', 'id="timetable-wrap"',
+                     'id="brief-card"', 'id="affairs-side"',
+                     "最新监控事件", "勾选左侧方块可直接标记完成"):
+            self.assertNotIn(gone, PAGE, gone)
         self.assertNotIn("<h3>日历导出</h3>", PAGE)
         self.assertNotIn("标准 Schema", PAGE)
         for action_id in ("watch-run", "notify-preview", "brief-build"):

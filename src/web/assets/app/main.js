@@ -25,6 +25,7 @@ import { loadToday } from "./today.js";
 import { refreshImportSpaceSelect, bindImportHub } from "./spaces.js";
 import {
   renderAffairsList, loadAffairs, registerCalendarView, openDdlQuickAdd, openCalendarWeek,
+  openTimetableManager,
 } from "./affairs.js";
 import {
   renderAssistantMeta, askAssistant, loadChat, resumePendingChatPull, wakeChatPull,
@@ -46,6 +47,7 @@ window.FolioForge = {
   openPluginSettings, registerSettings, setTabBadge, loadScript, pluginAssetVer,
   registerCalendarView, hasTab, notifyDdlChanged,
   openDdlQuickAdd, openCalendarWeek,
+  openTimetableManager,
   openAffairsUnconfirmed: ()=>{
     state.AFFAIRS_VIEW = "list";
     state.AFFAIRS_FILTER.status = "pending";
@@ -121,7 +123,7 @@ function openMobileMenu(){
     <div class="mobile-sheet-grid">
       <button type="button" class="mobile-sheet-item" data-mobile-action="search"><i>${ico("search")}</i><span>搜索</span></button>
       <button type="button" class="mobile-sheet-item" data-mobile-action="plugins"><i>${ico("plugins")}</i><span>插件中心</span></button>
-      <button type="button" class="mobile-sheet-item" data-mobile-action="affairs-panel"><i>${ico("spaces")}</i><span>监控 / 课表</span></button>
+      <button type="button" class="mobile-sheet-item" data-mobile-action="timetable"><i>${ico("calendar")}</i><span>课表管理</span></button>
       <button type="button" class="mobile-sheet-item" data-mobile-action="calendar-subscribe"><i>${ico("calendar")}</i><span>日历订阅</span></button>
       <button type="button" class="mobile-sheet-item" data-mobile-action="settings"><i>${ico("settings")}</i><span>设置</span></button>
       <button type="button" class="mobile-sheet-item" data-mobile-action="theme"><i>${ico(isDark ? "sun" : "moon")}</i><span>${isDark ? "浅色模式" : "深色模式"}</span></button>
@@ -152,9 +154,8 @@ function openMobileMenu(){
         }catch(e){ location.href = "?layout=desktop"; }
         return;
       }
-      if(action === "affairs-panel"){
-        switchTab("affairs");
-        setTimeout(openAffairsAside, 40);
+      if(action === "timetable"){
+        setTimeout(()=>openTimetableManager(), 40);
         return;
       }
       const targets = {
@@ -211,18 +212,9 @@ if(mobileSheetMask) mobileSheetMask.onclick = closeMobileMenu;
 const affairsAsideToggle = $("#affairs-aside-toggle");
 function openAffairsAside(){
   closeMobileMenu();
-  if(typeof state.AFFAIRS_VIEW !== "undefined" && state.AFFAIRS_VIEW !== "list"){
-    setAffairsView("list");
-  }
-  document.body.classList.add("aside-open");
-  const toggle = $("#affairs-aside-toggle");
-  if(toggle) toggle.setAttribute("aria-expanded", "true");
+  openTimetableManager();
 }
 if(affairsAsideToggle) affairsAsideToggle.onclick = openAffairsAside;
-const affairsAsideClose = $("#affairs-aside-close");
-if(affairsAsideClose) affairsAsideClose.onclick = closeAffairsAside;
-const affairsAsideMask = $("#affairs-aside-mask");
-if(affairsAsideMask) affairsAsideMask.onclick = closeAffairsAside;
 document.addEventListener("keydown", event=>{
   if(event.key === "Escape") closeMobilePanels();
 });
