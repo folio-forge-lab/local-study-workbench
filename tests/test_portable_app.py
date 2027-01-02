@@ -50,13 +50,13 @@ class StudioDualPathTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name)
+        self.tmp = Path(self._tmp.name).resolve()
 
     def _write_launcher(self, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "app_launcher.py"
         path.write_text("# fake launcher\n", encoding="utf-8")
-        return path
+        return path.resolve()
 
     def _env(self, value: str | None):
         old = os.environ.get(studio.STUDIO_HOME_ENV)
@@ -80,7 +80,8 @@ class StudioDualPathTests(unittest.TestCase):
         sibling = self.tmp / "local-study-core"
         self._write_launcher(bundled)
         self._write_launcher(sibling)
-        self.assertEqual(studio.find_launcher(repo), bundled / "app_launcher.py")
+        self.assertEqual(studio.find_launcher(repo),
+                         (bundled / "app_launcher.py").resolve())
         self.assertEqual(studio.studio_home(repo), bundled.resolve())
         self.assertEqual(studio.studio_candidates(repo)[0], bundled.resolve())
 
@@ -90,7 +91,8 @@ class StudioDualPathTests(unittest.TestCase):
         repo.mkdir()
         sibling = self.tmp / "local-study-core"
         self._write_launcher(sibling)
-        self.assertEqual(studio.find_launcher(repo), sibling / "app_launcher.py")
+        self.assertEqual(studio.find_launcher(repo),
+                         (sibling / "app_launcher.py").resolve())
         self.assertEqual(studio.studio_home(repo), sibling.resolve())
         # 都不存在时返回 None，首选候选仍是内置 studio/
         other = self.tmp / "other"

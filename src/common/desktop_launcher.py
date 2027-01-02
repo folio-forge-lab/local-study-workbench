@@ -235,14 +235,14 @@ def find_app_browser(platform: str | None = None,
                  env.get("PROGRAMFILES") or "",
                  env.get("LOCALAPPDATA") or ""]
         relative = (
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"Google\Chrome\Application\chrome.exe",
+            ("Microsoft", "Edge", "Application", "msedge.exe"),
+            ("Google", "Chrome", "Application", "chrome.exe"),
         )
-        for tail in relative:
+        for parts in relative:
             for root in roots:
                 if not root:
                     continue
-                candidate = Path(root) / tail
+                candidate = Path(root).joinpath(*parts)
                 if exists(candidate):
                     return str(candidate)
         for name in ("msedge.exe", "chrome.exe"):
