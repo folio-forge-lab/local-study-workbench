@@ -9,6 +9,7 @@
 .cal-nav-label{font-size:13.5px;color:var(--ink);white-space:nowrap}
 .cal-ghost-toggle{margin-left:4px;white-space:nowrap}
 .cal-compact-toggle{margin-left:2px;white-space:nowrap}
+.cal-completed-toggle{margin-left:2px;white-space:nowrap}
 .cal-opts-toggle{display:none}
 .cal-unsched-btn{margin-left:auto;display:inline-flex;align-items:center;gap:5px;
   border:1px solid var(--amber-line);background:var(--amber-bg);color:var(--amber);

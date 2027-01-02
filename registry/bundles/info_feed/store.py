@@ -1316,6 +1316,41 @@ def _action_due(item: dict[str, Any],
     return _resolve_ddl_schedule(item, auto=True, now=now)[0]
 
 
+def _due_match_key(value: Any) -> str:
+    """规范化截止时间用于判重：YYYY-MM-DD 与 YYYY-MM-DD 23:59 视为同一截止日。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    parsed = parse_due(raw)
+    if parsed is None:
+        return raw
+    return parsed.strftime("%Y-%m-%d %H:%M")
+
+
+def _course_is_archived(workspace: Workspace, course: Any,
+                        now: datetime | None = None) -> bool:
+    course_text = str(course or "").strip()
+    if not course_text:
+        return False
+    moment = now or _now()
+    if isinstance(moment, datetime) and moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    try:
+        from src.common import course_archive
+        states, archive_ws = course_archive.states_for_ddls_path(
+            Path(workspace.root) / "ddls.json", moment)
+        if archive_ws is None:
+            archive_ws = workspace
+            states = course_archive.resolve_course_states(
+                workspace, now=moment)
+        info = course_archive.state_for_course_ref(
+            course_text, states, archive_ws)
+    except Exception:  # noqa: BLE001 - 归档探测失败按未归档处理
+        return False
+    return bool(info and info.get("archived")
+                and not info.get("review_active"))
+
+
 def _find_matching_ddl(workspace: Workspace, item: dict[str, Any],
                        due: str) -> int:
     """工作台里已有同课程 / 同标题 / 同截止的待办时直接关联，避免重复建 DDL。"""
@@ -1326,11 +1361,11 @@ def _find_matching_ddl(workspace: Workspace, item: dict[str, Any],
         return 0
     title_key = normalize_title_key(item.get("title"), item.get("course"))
     course_key = normalize_course(item.get("course"))
-    due_text = str(due or "").strip()
+    due_key = _due_match_key(due)
     for row in rows:
         if row.status not in ("pending", "pending_confirm"):
             continue
-        if str(row.due or "").strip() != due_text:
+        if _due_match_key(row.due) != due_key:
             continue
         if normalize_title_key(row.title, row.course) != title_key:
             continue
@@ -1354,12 +1389,15 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
     item = _find_item(workspace, item_id)
     if item is None:
         raise FeedError("未找到对应的资讯条目。")
+    course_archived = _course_is_archived(
+        workspace, item.get("course"), now=now)
     added = load_added(workspace)
     existing = added.get(item["id"])
     if existing:
         return {"ok": True, "already": True, "item_id": item["id"],
                 "ddl_id": int(existing.get("ddl_id") or 0),
                 "added_at": str(existing.get("added_at") or ""),
+                "course_archived": course_archived,
                 "auto": bool(existing.get("auto"))}
     due, start_at, time_precision, kind = _resolve_ddl_schedule(
         item, auto=auto, now=now)
@@ -1380,7 +1418,8 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
         return {"ok": True, "already": True, "linked": True,
                 "item_id": item["id"], "ddl_id": matched, "due": due,
                 "start_at": start_at, "time_precision": time_precision,
-                "title": item["title"]}
+                "title": item["title"],
+                "course_archived": course_archived}
     api = host_api or host_api_for(workspace.root)
     location = str(item.get("location") or "").strip()
     if api is not None and hasattr(api, "add_ddl"):
@@ -1408,6 +1447,7 @@ def add_to_todo(workspace: Workspace, item_id: str, *, host_api: Any = None,
     return {"ok": True, "already": False, "item_id": item["id"],
             "ddl_id": ddl_id, "due": due, "start_at": start_at,
             "time_precision": time_precision, "title": item["title"],
+            "course_archived": course_archived,
             "auto": bool(auto)}
 
 

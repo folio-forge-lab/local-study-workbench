@@ -559,11 +559,13 @@ def _grid_semester_keep(workspace: Workspace):
 
 
 def _calendar_ddl_rows(workspace: Workspace, *, now: datetime | None = None,
-                       include_archived: bool = False) -> list[dict[str, Any]]:
-    """学期范围内的全部待办（含已完成，排除终态与待核验），按截止时间升序。
+                       include_archived: bool = False,
+                       include_completed: bool = False) -> list[dict[str, Any]]:
+    """学期范围内的全部待办（排除终态与待核验），按截止时间升序。
 
     pending_confirm（待核验）与 dropped/cancelled 同口径不进日历；
-    ignored 与 dropped 同属终态；已软归档课程的 DDL 默认按待办列表同口径隐藏。
+    ignored 与 dropped 同属终态；已软归档课程的 DDL 默认按待办列表同口径隐藏；
+    completed 默认不进日历，仅在 ``include_completed=True`` 时返回。
     """
     path = workspace.root / "ddls.json"
     if not path.is_file():
@@ -573,9 +575,12 @@ def _calendar_ddl_rows(workspace: Workspace, *, now: datetime | None = None,
     hidden = None if include_archived else _archive_hidden(workspace, moment)
     rows: list[dict[str, Any]] = []
     for item in load_items(path):
-        if str(item.status or "").strip().lower() in (
+        status = str(item.status or "").strip().lower()
+        if status in (
                 "dropped", "cancelled", "archived", "deleted",
                 "pending_confirm", "ignored"):
+            continue
+        if status == "completed" and not include_completed:
             continue
         if hidden is not None and hidden(item):
             continue
@@ -791,7 +796,8 @@ def _parse_month(value: Any) -> tuple[int, int] | None:
 def build_grid(workspace: Workspace, *, now: datetime | None = None,
                view: str = "week", week: Any = None,
                month: Any = None, date: Any = None,
-               include_archived: bool = False) -> dict[str, Any]:
+               include_archived: bool = False,
+               include_completed: bool = False) -> dict[str, Any]:
     """教学周推算 + 周 / 月可视化数据聚合（课程、待办、考试）。
 
     * 第 1 教学周从学期 ``start_date`` 当天（周一）开始；
@@ -814,7 +820,8 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
         warnings.append("当前学期未配置开学日期：课程无法展开，"
                         "仅展示待办与考试。")
     ddls = _calendar_ddl_rows(workspace, now=moment,
-                              include_archived=include_archived)
+                              include_archived=include_archived,
+                              include_completed=include_completed)
     exams = _calendar_exam_rows(workspace)
     ddl_by_date = _expand_ddl_days(ddls)
     exam_by_date = _group_by_date(exams)
@@ -857,6 +864,7 @@ def build_grid(workspace: Workspace, *, now: datetime | None = None,
         "view": view,
         "warnings": warnings,
         "unscheduled_summary": unscheduled_summary,
+        "include_completed": bool(include_completed),
         "week": None,
         "month": None,
     }
@@ -939,9 +947,12 @@ def get_grid(workspace: Workspace, payload: dict[str, Any] | None = None,
 
     include_archived = str(first("include_archived") or "").strip().lower() in (
         "1", "true", "yes", "on")
+    include_completed = str(first("include_completed") or "").strip().lower() in (
+        "1", "true", "yes", "on")
     return build_grid(workspace, view=first("view"), week=first("week"),
                       month=first("month"), date=first("date"),
-                      include_archived=include_archived)
+                      include_archived=include_archived,
+                      include_completed=include_completed)
 
 
 # ------------------------------------------------------------ Gist 推送 ----

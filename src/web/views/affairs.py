@@ -10,6 +10,7 @@ import re
 import urllib.error
 import urllib.parse
 
+from ...common import course_archive
 from ...common import exams as exam_catalog
 from ...common.net import is_local_host
 from .. import affairs_tools
@@ -237,9 +238,19 @@ def affairs_view(workspace: Workspace, *, now: datetime | None = None,
                                 now=now)
                       if item.get("status") == "completed"]
     completed_ddls = [row for row in completed_ddls if keep(row)]
+
+    def _completed_due_key(row: dict[str, Any]) -> datetime:
+        for field_name in ("due", "start_at"):
+            raw = str(row.get(field_name) or "").strip()
+            if not raw:
+                continue
+            moment = course_archive.parse_local_dt(raw, end_of_day=True)
+            if moment is not None:
+                return moment
+        return datetime.min
+
     completed_ddls.sort(
-        key=lambda row: (str(row.get("completed_at") or ""),
-                         str(row.get("due") or ""), int(row.get("id") or 0)),
+        key=lambda row: (_completed_due_key(row), int(row.get("id") or 0)),
         reverse=True)
     # 待核验收件箱：pending_confirm 不进提醒分桶/日历，但列表 API 必须返回，
     # 供前端「待确认（N 条）」条栏渲染；ignored 与 dropped 同属终态不返回。

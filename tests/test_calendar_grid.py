@@ -121,9 +121,13 @@ class CalendarGridTests(unittest.TestCase):
         self.assertEqual(week["monday"], "2026-09-14")
         self.assertFalse(week["is_current"])
         monday = week["days"][0]
-        self.assertEqual([row["title"] for row in monday["ddls"]],
+        self.assertEqual(monday["ddls"], [])
+        completed = self.grid(view="week", week=2,
+                              include_completed=True)["week"]
+        done_rows = completed["days"][0]["ddls"]
+        self.assertEqual([row["title"] for row in done_rows],
                          ["Problem Set 1（演示）"])
-        self.assertTrue(monday["ddls"][0]["done"])
+        self.assertTrue(done_rows[0]["done"])
         wednesday = week["days"][2]
         course_b = next(item for item in wednesday["courses"]
                         if item["title"] == "Demo Course B")
@@ -145,6 +149,11 @@ class CalendarGridTests(unittest.TestCase):
         self.assertGreaterEqual(monday["course_count"], 1)
         self.assertTrue(all(item["in_week"] for item in monday["courses"]))
         completed = days["2026-09-14"]
+        self.assertEqual(completed["ddl_count"], 0)
+        all_month = self.grid(view="month", month="2026-09",
+                              include_completed=True)["month"]
+        all_days = {day["date"]: day for day in all_month["days"]}
+        completed = all_days["2026-09-14"]
         self.assertEqual(completed["ddl_count"], 1)
         self.assertTrue(completed["ddls"][0]["done"])
         pending = days["2026-09-28"]
@@ -170,7 +179,7 @@ class CalendarGridTests(unittest.TestCase):
         self.assertEqual(grid["week"]["days"][0]["courses"], [])
         month = self.grid(view="month", month="2026-09")["month"]
         days = {day["date"]: day for day in month["days"]}
-        self.assertEqual(days["2026-09-14"]["ddl_count"], 1)
+        self.assertEqual(days["2026-09-14"]["ddl_count"], 0)
         self.assertEqual(days["2026-09-30"]["exam_count"], 1)
 
     def test_ddl_place_passed_and_normalized(self) -> None:
@@ -209,6 +218,12 @@ class CalendarGridTests(unittest.TestCase):
         self.assertEqual(month["month"]["month"], 10)
         default = plugin.get_grid(workspace, None, {})
         self.assertEqual(default["view"], "week")
+        done_week = plugin.get_grid(
+            workspace, None,
+            {"view": ["week"], "week": ["2"], "include_completed": ["1"]})
+        monday = done_week["week"]["days"][0]
+        self.assertEqual([row["title"] for row in monday["ddls"]],
+                         ["Problem Set 1（演示）"])
 
 
 class CalendarGridWebTests(unittest.TestCase):
@@ -248,6 +263,15 @@ class CalendarGridWebTests(unittest.TestCase):
         month = json.loads(body.decode("utf-8"))["month"]
         self.assertEqual(month["month"], 9)
         self.assertEqual(len(month["days"]), 30)
+        default_days = {day["date"]: day for day in month["days"]}
+        self.assertEqual(default_days["2026-09-14"]["ddl_count"], 0)
+        status, body = self._get(
+            "/api/plugins/calendar_sync/grid?view=month&month=2026-09"
+            "&include_completed=1")
+        done_month = json.loads(body.decode("utf-8"))["month"]
+        done_days = {day["date"]: day for day in done_month["days"]}
+        self.assertEqual(done_days["2026-09-14"]["ddl_count"], 1)
+        self.assertTrue(done_days["2026-09-14"]["ddls"][0]["done"])
 
 
 class CalendarPageWiringTests(unittest.TestCase):
@@ -279,7 +303,9 @@ class CalendarPageWiringTests(unittest.TestCase):
             self.assertNotIn(b"\r\n", payload, name)
             self.assertGreater(len(payload.decode("utf-8")), 1000, name)
         calendar = (BUNDLE / "web" / "calendar.js").read_text(encoding="utf-8")
-        for token in ("显示非本周课程", "第 ${week.number} 教学周",
+        for token in ("显示非本周课程", "显示已完成", "cal-show-completed",
+                      "include_completed=1", "SHOW_COMPLETED",
+                      "第 ${week.number} 教学周",
                       "registerCalendarView", "data-ddl-complete",
                       "data-quick-add", "/api/plugins/calendar_sync/grid?",
                       "cal-now-line", "ddlPlace", "ddlMetaText",

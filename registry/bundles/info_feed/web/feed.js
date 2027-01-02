@@ -930,7 +930,11 @@
         item.added_at = new Date().toISOString();
       }
       btn.textContent = "已转 DDL";
-      F.toast(data.already ? "该条目已关联 DDL" : "已转为 DDL 并写入近期紧急 DDL");
+      if(data.course_archived){
+        F.toast("已转 DDL（所属课程已归档，默认在待办中隐藏）");
+      }else{
+        F.toast(data.already ? "该条目已关联 DDL" : "已转为 DDL 并写入近期紧急 DDL");
+      }
     }catch(err){
       btn.disabled = false;
       btn.textContent = old;

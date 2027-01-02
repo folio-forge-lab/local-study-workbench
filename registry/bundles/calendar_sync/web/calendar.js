@@ -37,6 +37,7 @@
   let MONTH = null;
   let FOCUS_DATE = "";
   let SHOW_OFFWEEK = false;
+  let SHOW_COMPLETED = false;
   let COMPACT_HOURS = false;
   let MOBILE_OPTS_OPEN = false;
   try{ COMPACT_HOURS = localStorage.getItem(COMPACT_STORAGE_KEY) === "1"; }catch(err){}
@@ -361,6 +362,7 @@
     if(MODE === "week" && WEEK) params.push("week=" + encodeURIComponent(WEEK));
     else if(MODE === "week" && FOCUS_DATE) params.push("date=" + encodeURIComponent(FOCUS_DATE));
     if(MODE === "month" && MONTH) params.push("month=" + encodeURIComponent(MONTH));
+    if(SHOW_COMPLETED) params.push("include_completed=1");
     return F.api("/api/plugins/calendar_sync/grid?" + params.join("&"));
   }
 
@@ -454,6 +456,8 @@
       未排期/待确认 ${esc(unschedTotal)} 件</button>`;
     return `<div class="cal-toolbar${MOBILE_OPTS_OPEN ? " show-mobile-opts" : ""}">
       <div class="seg cal-mode-switch">${modeButtons}</div>
+      <label class="chk cal-completed-toggle"><input type="checkbox" id="cal-show-completed"
+        ${SHOW_COMPLETED ? "checked" : ""}> 显示已完成</label>
       ${MODE === "week" ? `<button type="button" class="btn ghost small cal-opts-toggle" id="cal-opts-toggle" aria-expanded="${MOBILE_OPTS_OPEN ? "true" : "false"}">筛选</button>` : ""}
       <div class="cal-nav">${nav}</div>
       ${unschedBtn}
@@ -521,6 +525,13 @@
           bindWeek();
           updateNowLine();
         }
+      });
+    }
+    const completedChk = ROOT.querySelector("#cal-show-completed");
+    if(completedChk){
+      completedChk.addEventListener("change", () => {
+        SHOW_COMPLETED = Boolean(completedChk.checked);
+        reload();
       });
     }
     const unschedJump = ROOT.querySelector("#cal-unsched-jump");
@@ -1101,6 +1112,7 @@
     FOCUS_DATE = String(OPTIONS.date || "").trim().slice(0, 10);
     MONTH = OPTIONS.month || null;
     SHOW_OFFWEEK = Boolean(OPTIONS.showOffWeek);
+    SHOW_COMPLETED = Boolean(OPTIONS.showCompleted || OPTIONS.includeCompleted);
     if(typeof F.getUiPref === "function"){
       const prefCompact = F.getUiPref("cal_compact_hours", null);
       if(typeof prefCompact === "boolean"){

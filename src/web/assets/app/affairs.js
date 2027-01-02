@@ -123,6 +123,8 @@ function renderDdl(d, tone){
           ${isReadOnly?"disabled":""}>转为通知</button>` : ""}
         ${(isNotice && d.status==="pending") ? `<button type="button" class="btn ghost small" data-ddl-unnotice="${d.id}"
           ${isReadOnly?"disabled":""}>恢复为待办</button>` : ""}
+        <button type="button" class="btn ghost small" data-ddl-ignore="${d.id}"
+          ${isReadOnly?"disabled":""}>忽略</button>
         ${quickResched}
         ${sourceStem ? `<button type="button" class="btn small" data-ddl-lecture="${esc(d.course||"")}|${esc(sourceStem)}">定位到讲义</button>` : ""}
         ${(typeof state !== "undefined" ? state.DDL_SUBMIT_ENABLED : (typeof DDL_SUBMIT_ENABLED !== "undefined" && DDL_SUBMIT_ENABLED)) ? `<button class="btn small" data-ddl-submit="${d.id}"
@@ -364,6 +366,24 @@ function renderAffairsList(data){
       try{
         await action("ddl.confirm_pending", {id: ddlId});
         toast("已确认，转入待办");
+        notifyDdlChanged("host");
+        loadToday();
+        loadAffairs();
+      }catch(err){
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  });
+  box.querySelectorAll("[data-ddl-ignore]").forEach(btn=>{
+    btn.onclick = async ev=>{
+      if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+      if(READ_ONLY()){ toast("历史学期为只读视图，请先切回活跃学期再写入。"); return; }
+      const ddlId = Number(btn.dataset.ddlIgnore);
+      btn.disabled = true;
+      try{
+        await action("ddl.update", {id: ddlId, status: "ignored"});
+        toast("已忽略，不再显示");
         notifyDdlChanged("host");
         loadToday();
         loadAffairs();
