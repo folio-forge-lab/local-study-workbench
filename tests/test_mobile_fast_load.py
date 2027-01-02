@@ -43,7 +43,7 @@ class FastLoadWiringTests(unittest.TestCase):
         self.assertIn("fetchTodayBundle()", load_today)
         self.assertIn("applyTodayBundle(", load_today)
         fast = self._slice("async function refreshHomeFastData(",
-                           "function renderHealthStrip(data){")
+                           "async function openHealthDrawer(){")
         for endpoint in ("checkService()", "refreshInfoFeedUnread(reason)",
                          "loadDaemonHeartbeats()", "loadWeaknessSummary()",
                          "refreshTodayCore()"):
@@ -107,7 +107,8 @@ const elements = {
   '#weakness-body': {style: {}, innerHTML: '', textContent: '',
     querySelectorAll: () => []},
   '#weakness-sub': {textContent: ''},
-  '#weakness-toggle': {textContent: '', attrs: {}, setAttribute(k, v){this.attrs[k] = v;}}
+  '#weakness-toggle': {textContent: '', attrs: {}, onclick: null,
+    setAttribute(k, v){this.attrs[k] = v;}}
 };
 const $ = sel => elements[sel] || null;
 function writeHomeSnapshot(){}
@@ -122,8 +123,27 @@ eval(src.slice(start, end));
   const sub = elements['#weakness-sub'].textContent;
   const phrase = '暂无模考或错题薄弱点数据';
   const count = (body + sub).split(phrase).length - 1;
+  const initial = {
+    display: elements['#weakness-body'].style.display,
+    toggleText: elements['#weakness-toggle'].textContent,
+    aria: elements['#weakness-toggle'].attrs['aria-expanded'],
+    clickable: typeof elements['#weakness-toggle'].onclick === 'function'
+  };
+  elements['#weakness-toggle'].onclick();
+  const expanded = {
+    display: elements['#weakness-body'].style.display,
+    toggleText: elements['#weakness-toggle'].textContent,
+    aria: elements['#weakness-toggle'].attrs['aria-expanded'],
+    body: elements['#weakness-body'].innerHTML
+  };
+  elements['#weakness-toggle'].onclick();
+  const collapsed = {
+    display: elements['#weakness-body'].style.display,
+    toggleText: elements['#weakness-toggle'].textContent,
+    aria: elements['#weakness-toggle'].attrs['aria-expanded']
+  };
   process.stdout.write(JSON.stringify({
-    body, sub, count, toggle: elements['#weakness-toggle'].attrs['aria-expanded']
+    body, sub, count, initial, expanded, collapsed
   }));
 })().catch(err => { console.error(err); process.exit(1); });
 """
@@ -141,7 +161,17 @@ eval(src.slice(start, end));
         self.assertEqual(result["count"], 1, result)
         self.assertIn("暂无模考或错题薄弱点数据", result["body"])
         self.assertNotIn("暂无模考或错题薄弱点数据", result["sub"])
-        self.assertEqual(result["toggle"], "true")
+        self.assertEqual(result["initial"], {
+            "display": "none", "toggleText": "展开",
+            "aria": "false", "clickable": True,
+        })
+        self.assertEqual(result["expanded"]["display"], "")
+        self.assertEqual(result["expanded"]["toggleText"], "收起")
+        self.assertEqual(result["expanded"]["aria"], "true")
+        self.assertIn("暂无模考或错题薄弱点数据", result["expanded"]["body"])
+        self.assertEqual(result["collapsed"], {
+            "display": "none", "toggleText": "展开", "aria": "false",
+        })
 
     def test_swr_cache_hydrates_today_timetable_sync_and_refreshes_parallel(self) -> None:
         if not NODE:
@@ -150,7 +180,7 @@ eval(src.slice(start, end));
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('const HOME_SNAPSHOT_KEY =');
-const end = src.indexOf('function renderHealthStrip(data){', start);
+const end = src.indexOf('async function openHealthDrawer(){', start);
 if (start < 0 || end < 0) throw new Error('cache block missing');
 let DAEMON_HEARTBEATS = null;
 let WEAKNESS_SUMMARY = null;
@@ -164,7 +194,6 @@ const renderTodayTimetable = () => rendered.push('timetable');
 const renderTimetableBody = () => rendered.push('timetableBody');
 const renderDaemonHeartbeatCards = () => rendered.push('heartbeats');
 const renderWeaknessCard = () => rendered.push('weakness');
-const renderHealthBrief = () => rendered.push('health');
 const setTabBadge = (id, count) => rendered.push('badge:' + id + ':' + count);
 let checkCalls = 0;
 const checkService = () => { checkCalls += 1; return Promise.resolve({ok: true}); };
@@ -177,7 +206,7 @@ const state = {
   TIMETABLE: null,
   loaders: {
     renderOverviewKpis, renderSprintCard, renderExamCard, renderTodayDdls,
-    renderTodayTimetable, renderTimetableBody, renderHealthBrief,
+    renderTodayTimetable, renderTimetableBody,
     checkService, refreshInfoFeedUnread,
   },
 };
@@ -273,9 +302,10 @@ const savedBeforeRefresh = JSON.parse(localStorage._data['folioforge_home_snapsh
                          ["folioforge:info-feed-refresh:cache"])
         for item in ("onboarding", "kpis", "sprint", "exam", "ddls",
                      "timetable", "timetableBody",
-                     "heartbeats", "weakness", "health",
+                     "heartbeats", "weakness",
                      "badge:info_feed:4"):
             self.assertIn(item, result["before"])
+        self.assertNotIn("health", result["before"])
         self.assertTrue(result["savedWeakness"])
         self.assertTrue(result["savedToday"])
         self.assertFalse(result["savedOverview"])

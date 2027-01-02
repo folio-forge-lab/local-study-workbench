@@ -414,6 +414,17 @@
 .triage-main{flex:1;min-width:180px}
 .triage-main .title{font-weight:600;font-size:13px}
 .triage-actions{display:flex;gap:5px;flex-wrap:wrap}
+.import-hub{padding:0}
+.import-hub>summary{list-style:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:12px 16px;cursor:pointer;user-select:none}
+.import-hub>summary::-webkit-details-marker{display:none}
+.import-hub>summary::before{content:"▸";color:var(--faint);font-size:12px;transition:transform .15s}
+.import-hub[open]>summary::before{transform:rotate(90deg)}
+.import-hub>summary .ih-title{font-weight:650;font-size:14px;color:var(--ink)}
+.import-hub>summary .ih-hint{color:var(--muted);font-size:12px}
+.import-hub>summary .actions{margin-left:auto;margin-top:0;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.import-hub[open]>summary{border-bottom:1px solid var(--line)}
+.import-hub>.import-drop{margin:12px 16px 16px}
 .import-drop{border:1.5px dashed var(--line-2);border-radius:10px;padding:12px 14px;
   display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--surface-subtle);
   transition:border-color .15s,background .15s}

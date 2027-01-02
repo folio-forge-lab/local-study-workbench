@@ -1384,11 +1384,6 @@ if(startSprintBtn) startSprintBtn.onclick = ()=>{
   if(hasTab("recall")) switchTab("recall");
   else toast("请先在插件中心启用 Study Pack，再开始今日冲刺");
 };
-const healthCard = $("#overview-health");
-if(healthCard) healthCard.onclick = event=>{
-  if(event.target.closest("button")) return;
-  switchTab("affairs");
-};
 
 
 state.loaders.loadAffairs = loadAffairs;

@@ -268,10 +268,9 @@ function slice(a, b){
   return src.slice(i, j);
 }
 const code = [
-  slice('const HOME_SNAPSHOT_KEY = ', 'function renderHealthStrip(data){'),
+  slice('const HOME_SNAPSHOT_KEY = ', 'async function openHealthDrawer(){'),
   slice('const DAEMON_HEARTBEAT_LABEL_SUFFIXES = [', 'let WEAKNESS_SUMMARY = null;'),
-  slice('function renderHealthBrief(){', 'function renderWidgets(overview){'),
-  slice('async function loadHealth(){', 'function bindHealthMonitorDom('),
+  slice('async function openHealthDrawer(){', 'function bindHealthMonitorDom('),
   slice('async function loadToday(){', '/* ---------- 空间与资料 ---------- */'),
   slice('async function loadAffairs(){', '$("#watch-run").onclick'),
   slice('async function api(path, options){', 'async function action(name,args){'),
@@ -373,6 +372,8 @@ const localStorage = {
 const window = {};
 const toastCalls = [];
 function toast(text){ toastCalls.push(String(text)); }
+const DRAWER_CALLS = [];
+function openDrawer(title, html){ DRAWER_CALLS.push({title: String(title), html: String(html)}); }
 function esc(value){
   return String(value == null ? '' : value).replace(/[&<>"']/g,
     ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -380,7 +381,6 @@ function esc(value){
 function badge(cls, text){ return '<span class="badge ' + cls + '">' + esc(text) + '</span>'; }
 function fmtWhen(value){ return String(value || ''); }
 let WEAKNESS_SUMMARY = null;
-function renderHealthStrip(data){ if(data) state.HEALTH = data; renderHealthBrief(); }
 function renderTodayDdls(affairs){
   const box = DOM['#today-ddls'];
   if(!box) return;
@@ -413,7 +413,6 @@ const state = {
   loaders: {
     renderOverviewKpis, renderSprintCard, renderExamCard, renderTodayDdls,
     renderTodayTimetable, renderTimetableBody,
-    renderHealthBrief: (...args)=>renderHealthBrief(...args),
     mountAffairsCalendar, loadTimetable, checkService, refreshInfoFeedUnread,
   },
 };
@@ -458,6 +457,7 @@ function reset(snap){
   DOM = {}; DOC_LIST = {};
   localStorage._data = {};
   toastCalls.length = 0;
+  DRAWER_CALLS.length = 0;
   FETCH_CALLS.length = 0;
   state.LAST_OVERVIEW = null; state.LAST_AFFAIRS = null; state.TIMETABLE = null; WEAKNESS_SUMMARY = null;
   state.HEALTH = null; state.HEALTH_STATE = 'loading'; state.AFFAIRS_DATA = null;
@@ -517,38 +517,38 @@ function hintTexts(card){ return card.actions.children.map(n => n.textContent); 
   await loadAffairs();
   out.affairs = { html: affairsBody.innerHTML, hints: hintTexts(affairs) };
 
-  // 健康简报 /api/v1/health 401：保留快照健康值并展示未鉴权重连提示
+  // 健康接口 /api/v1/health 401：保留快照健康值，顶栏状态降级为未鉴权，健康抽屉仍可打开
+  function statusClasses(){ return Array.from(DOM['#service-status'].classList._set || []).sort(); }
   reset(snapshot());
-  const health = makeCard();
-  const healthBody = makeNode('div');
-  DOM['#overview-health'] = health.card;
-  DOM['#health-brief-body'] = healthBody;
   DOM['#service-status'] = makeNode('span');
   DOM['#service-status-text'] = makeNode('span');
   hydrateHomeFromCache();
   await loadHealth();
+  await openHealthDrawer();
   out.healthCached = {
     stateValue: state.HEALTH_STATE,
     healthy: state.HEALTH && state.HEALTH.healthy,
-    html: healthBody.innerHTML,
-    hints: hintTexts(health),
-    statusText: DOM['#service-status-text'].textContent
+    statusText: DOM['#service-status-text'].textContent,
+    statusClasses: statusClasses(),
+    drawers: DRAWER_CALLS.map(call => ({
+      title: call.title, hasHealth: /正常 2\/2/.test(call.html)
+    }))
   };
 
-  // 无快照健康值时 401：退出「读取中…」，显示未鉴权
+  // 无快照健康值时 401：退出「读取中…」，顶栏显示未鉴权，健康抽屉提示暂不可用
   reset((() => { const s = snapshot(); delete s.health; return s; })());
-  const health2 = makeCard();
-  const healthBody2 = makeNode('div');
-  DOM['#overview-health'] = health2.card;
-  DOM['#health-brief-body'] = healthBody2;
   DOM['#service-status'] = makeNode('span');
   DOM['#service-status-text'] = makeNode('span');
   hydrateHomeFromCache();
   await loadHealth();
+  await openHealthDrawer();
   out.healthEmpty = {
     stateValue: state.HEALTH_STATE,
-    html: healthBody2.innerHTML,
-    hints: hintTexts(health2)
+    hasHealth: Boolean(state.HEALTH),
+    statusText: DOM['#service-status-text'].textContent,
+    statusClasses: statusClasses(),
+    drawers: DRAWER_CALLS.length,
+    toast: toastCalls[toastCalls.length - 1] || ''
   };
 
   // /api/daemons/heartbeats 401：保留快照心跳并显示未鉴权重连提示
@@ -602,16 +602,18 @@ function hintTexts(card){ return card.actions.children.map(n => n.textContent); 
         self.assertIn("未鉴权 / 点击自动重连", result["affairs"]["hints"])
         self.assertEqual(result["healthCached"]["stateValue"], "auth")
         self.assertEqual(result["healthCached"]["healthy"], 2)
-        self.assertIn("2/2 正常", result["healthCached"]["html"])
-        self.assertNotIn("读取中", result["healthCached"]["html"])
-        self.assertIn("未鉴权 / 点击自动重连",
-                      result["healthCached"]["hints"])
         self.assertEqual(result["healthCached"]["statusText"], "未鉴权")
+        self.assertIn("offline", result["healthCached"]["statusClasses"])
+        self.assertIn("auth-required", result["healthCached"]["statusClasses"])
+        self.assertEqual(result["healthCached"]["drawers"],
+                         [{"title": "系统健康监控", "hasHealth": True}])
         self.assertEqual(result["healthEmpty"]["stateValue"], "auth")
-        self.assertIn("未鉴权", result["healthEmpty"]["html"])
-        self.assertNotIn("读取中", result["healthEmpty"]["html"])
-        self.assertIn("未鉴权 / 点击自动重连",
-                      result["healthEmpty"]["hints"])
+        self.assertFalse(result["healthEmpty"]["hasHealth"])
+        self.assertEqual(result["healthEmpty"]["statusText"], "未鉴权")
+        self.assertIn("offline", result["healthEmpty"]["statusClasses"])
+        self.assertIn("auth-required", result["healthEmpty"]["statusClasses"])
+        self.assertEqual(result["healthEmpty"]["drawers"], 0)
+        self.assertIn("健康数据暂不可用", result["healthEmpty"]["toast"])
         self.assertEqual(result["daemons"]["resultSource"], "file")
         self.assertTrue(result["daemons"]["sameRef"])
         self.assertTrue(result["daemons"]["authFlag"])

@@ -14,7 +14,8 @@ function applySemesterChrome(){
   const select = $("#semester-select");
   select.innerHTML = (state.SEMESTER.list||[]).map(item=>`
     <option value="${esc(item.id)}" ${item.id===state.SEMESTER.current?"selected":""}>
-      ${esc(item.display_name||item.id)}${item.active?"（活跃）":""}</option>`).join("");
+      ${esc(item.display_name||item.id)}${item.active?"（活跃）":""}</option>`).join("") +
+    `<option value="__manage__">管理学期…</option>`;
   const entry = currentSemesterEntry();
   const week = entry ? entry.teaching_week : null;
   const badgeEl = $("#teaching-week");
@@ -355,9 +356,15 @@ async function loadPluginTab(name){
 }
 function bindSemestersNavDom(){
   const sel = $("#semester-select");
-  if(sel) sel.onchange = event=>switchSemester(event.target.value);
-  const cfg = $("#semester-config");
-  if(cfg) cfg.onclick = openSemesterConfig;
+  if(sel) sel.onchange = event=>{
+    const value = event.target.value;
+    if(value === "__manage__"){
+      event.target.value = state.SEMESTER.current;
+      openSemesterConfig();
+      return;
+    }
+    switchSemester(value);
+  };
   $$("#tabs .tab").forEach(btn=>btn.onclick=()=>switchTab(btn.dataset.tab));
 }
 

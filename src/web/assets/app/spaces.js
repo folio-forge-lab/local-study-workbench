@@ -242,6 +242,13 @@ async function uploadFilesToSpace(files, slug){
 }
 function bindImportHub(){
   const drop = $("#import-drop");
+  const hub = $("#import-hub");
+  if(hub && !hub._dragBound){
+    hub._dragBound = true;
+    ["dragenter", "dragover"].forEach(name=>hub.addEventListener(name, ()=>{
+      if(!hub.open) hub.open = true;
+    }));
+  }
   const input = $("#import-file-input");
   const select = $("#import-space-select");
   if(!drop || drop._bound) return;
@@ -250,8 +257,14 @@ function bindImportHub(){
   const openBtn = $("#upload-files-open");
   const bindBtn = $("#bind-folder-open");
   if(browse) browse.onclick = openUploadPicker;
-  if(openBtn) openBtn.onclick = openUploadPicker;
-  if(bindBtn) bindBtn.onclick = ()=>openBindFolderModal(select ? select.value : "");
+  if(openBtn) openBtn.onclick = ev=>{
+    if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+    openUploadPicker();
+  };
+  if(bindBtn) bindBtn.onclick = ev=>{
+    if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+    openBindFolderModal(select ? select.value : "");
+  };
   if(input){
     input.onchange = ()=>{
       const files = input.files;

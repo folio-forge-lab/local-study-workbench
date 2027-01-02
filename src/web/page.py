@@ -143,7 +143,6 @@ PAGE = r"""<!doctype html>
   <div class="top-actions" id="top-actions">
     <select class="semester-select" id="semester-select" title="切换学期（历史学期只读）"></select>
     <span class="badge blue week-badge" id="teaching-week" style="display:none"></span>
-    <button class="btn ghost small" id="semester-config" title="配置开学日期 / 活跃学期">学期</button>
     <button class="svc" id="service-status" title="点击查看系统健康监控"><i></i><span id="service-status-text">本地</span></button>
     <button class="btn ghost small pairing-entry" id="pairing-toggle" type="button"
       style="display:none" aria-hidden="true"
@@ -253,31 +252,11 @@ PAGE = r"""<!doctype html>
             <div><h2>考前速查 / 薄弱点</h2><span class="sub" id="weakness-sub"></span></div>
             <div class="actions" style="margin-left:auto">
               <button class="btn ghost small" type="button" id="weakness-toggle"
-                aria-expanded="true" aria-controls="weakness-body">收起</button>
+                aria-expanded="false" aria-controls="weakness-body">展开</button>
             </div>
           </div>
-          <div id="weakness-body" class="weakness-body"></div>
+          <div id="weakness-body" class="weakness-body" style="display:none"></div>
         </div>
-        <div class="card dash-card link-card" id="overview-health"
-          title="点击进入事务与监控">
-          <div class="card-hd"><h2>后台健康简报</h2>
-            <span class="actions" style="margin-left:auto">
-              <span class="meta">事务与监控 →</span></span></div>
-          <div id="health-brief-body"></div>
-        </div>
-      </div>
-    </div>
-    <div class="grid2">
-      <div class="card">
-        <div class="card-hd"><h2>活跃空间</h2>
-          <div class="actions" style="margin-left:auto">
-            <button class="btn ghost small" data-empty="spaces">打开空间</button>
-          </div></div>
-        <div id="today-spaces"></div>
-      </div>
-      <div class="card">
-        <div class="card-hd"><h2>监控提醒</h2><span class="sub">网页变动与公告事件</span></div>
-        <div id="today-events"></div>
       </div>
     </div>
     <div class="grid2" id="plugin-widgets" style="display:none"></div>
@@ -295,7 +274,6 @@ PAGE = r"""<!doctype html>
         <div class="actions">
           <button class="btn primary" id="open-studio">Note Studio</button>
           <button class="btn small" data-empty="space">新建空间</button>
-          <button class="btn small" data-empty="ddl">添加待办</button>
         </div>
       </div>
       <div class="toolbar">
@@ -314,15 +292,15 @@ PAGE = r"""<!doctype html>
         </div>
       </div>
     </div>
-    <div class="card import-hub" id="import-hub">
-      <div class="card-hd">
-        <div><h2>导入资料</h2>
-          <span class="sub">拖拽 PDF / Markdown / TXT / 图片 / 音视频到下方区域，自动归档到所选空间</span></div>
-        <div class="actions" style="margin-left:auto">
-          <button class="btn small" id="bind-folder-open">绑定本地文件夹</button>
-          <button class="btn small primary" id="upload-files-open">选择文件上传</button>
-        </div>
-      </div>
+    <details class="card import-hub" id="import-hub">
+      <summary>
+        <span class="ih-title">导入资料</span>
+        <span class="sub ih-hint">拖拽或上传 PDF / Markdown / 音视频到空间</span>
+        <span class="actions">
+          <button class="btn small" type="button" id="bind-folder-open">绑定本地文件夹</button>
+          <button class="btn small primary" type="button" id="upload-files-open">选择文件上传</button>
+        </span>
+      </summary>
       <div class="import-drop" id="import-drop">
         <input type="file" id="import-file-input" multiple hidden
           accept=".pdf,.md,.markdown,.txt,.mp4,.webm,.mkv,.mov,.m4v,.mp3,.wav,.m4a,.ogg,.flac,.aac,.png,.jpg,.jpeg,.webp">
@@ -331,7 +309,7 @@ PAGE = r"""<!doctype html>
           <button type="button" class="btn small" id="import-drop-browse">浏览文件</button></span>
         <div class="meta" id="import-status"></div>
       </div>
-    </div>
+    </details>
     <div id="spaces-body"></div>
   </section>
 

@@ -125,7 +125,7 @@ document.addEventListener("click", event=>{
 });
 let WEAKNESS_SUMMARY = null;
 let WEAKNESS_SUBJECT = "";
-let WEAKNESS_COLLAPSED = false;
+let WEAKNESS_COLLAPSED = true;
 function weaknessFallback(message){
   return {ok:true, available:false, source:"fallback", subjects:[],
     summary:{subjects:0, weak_points:0}, message: message || "暂无薄弱点数据"};
@@ -381,7 +381,6 @@ function hydrateHomeFromCache(){
   if(snap.info_feed && typeof snap.info_feed === "object"){
     try{ applyInfoFeedSummary(snap.info_feed, "cache"); }catch(err){}
   }
-  try{ state.loaders.renderHealthBrief(); }catch(err){}
   return true;
 }
 let TODAY_BUNDLE_PROMISE = null;
@@ -429,11 +428,10 @@ function applyTodayBundle(bundle){
     today: {ok: true, overview: state.LAST_OVERVIEW, affairs: state.LAST_AFFAIRS, timetable: state.TIMETABLE}
   });
   try{ if(state.LAST_OVERVIEW){ renderOnboarding(state.LAST_OVERVIEW); state.loaders.renderSprintCard(state.LAST_OVERVIEW); state.loaders.renderExamCard(state.LAST_OVERVIEW); if(typeof state.loaders.syncStudySummaryCard === "function") state.loaders.syncStudySummaryCard(state.LAST_OVERVIEW); } }catch(err){}
-  try{ if(typeof state.loaders.renderTodayExtras === "function") state.loaders.renderTodayExtras(state.LAST_OVERVIEW, state.LAST_AFFAIRS); }catch(err){}
+  try{ if(typeof state.loaders.renderTodayExtras === "function") state.loaders.renderTodayExtras(state.LAST_OVERVIEW); }catch(err){}
   try{ if(state.LAST_AFFAIRS) state.loaders.renderTodayDdls(state.LAST_AFFAIRS); }catch(err){}
   try{ if(state.TIMETABLE){ state.loaders.renderTodayTimetable(); state.loaders.renderTimetableBody(); } }catch(err){}
   try{ state.loaders.renderOverviewKpis(); }catch(err){}
-  try{ state.loaders.renderHealthBrief(); }catch(err){}
   if(data.affairs){ try{ hideAuthHint(ddlTodayCard()); }catch(err){} }
   return data;
 }
@@ -450,10 +448,6 @@ async function refreshHomeFastData(reason){
     refreshTodayCore()
   ].map(task=>Promise.resolve(task).catch(()=>null));
   return Promise.allSettled(tasks);
-}
-function renderHealthStrip(data){
-  if(data) state.HEALTH = data;
-  state.loaders.renderHealthBrief();
 }
 async function openHealthDrawer(){
   if(!state.HEALTH){ try{ await loadHealth(); }catch(err){} }
@@ -488,14 +482,14 @@ async function loadHealth(){
   try{
     state.HEALTH = await api("/api/v1/health");
     state.HEALTH_STATE = "ok";
-    hideAuthHint($("#overview-health"));
     const status = $("#service-status");
     const text = $("#service-status-text");
-    status.classList.toggle("warn", state.HEALTH.status === "degraded");
-    status.classList.toggle("error", state.HEALTH.status === "error");
-    status.classList.remove("offline");
-    text.textContent = `${state.HEALTH.label||"系统"} · ${state.HEALTH.healthy}/${state.HEALTH.total}`;
-    renderHealthStrip(state.HEALTH);
+    if(status){
+      status.classList.toggle("warn", state.HEALTH.status === "degraded");
+      status.classList.toggle("error", state.HEALTH.status === "error");
+      status.classList.remove("offline", "auth-required");
+    }
+    if(text) text.textContent = `${state.HEALTH.label||"系统"} · ${state.HEALTH.healthy}/${state.HEALTH.total}`;
   }catch(err){
     const status = $("#service-status");
     const text = $("#service-status-text");
@@ -506,8 +500,6 @@ async function loadHealth(){
     }
     if(text) text.textContent = authFailed ? "未鉴权" : "本地";
     state.HEALTH_STATE = authFailed ? "auth" : "offline";
-    if(authFailed) showAuthHint($("#overview-health"), "health");
-    state.loaders.renderHealthBrief();
   }
 }
 function bindHealthMonitorDom(){

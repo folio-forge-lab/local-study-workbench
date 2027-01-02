@@ -74,7 +74,6 @@ const state = {
     renderTodayTimetable: ()=>{},
     renderTimetableBody: ()=>{},
     renderOverviewKpis: ()=>{},
-    renderHealthBrief: ()=>{},
     renderAffairsList: ()=>{},
     mountAffairsCalendar: async ()=>{},
     openDdlQuickAdd: ()=>{},
@@ -1767,12 +1766,15 @@ $("#settings-toggle").onclick = async ()=>{
     ${llmFormHtml("settings", payload.llm || {})}
     <div class="actions" style="margin-top:12px">
       <button class="btn primary" id="settings-llm-save">保存设置</button>
+      <button class="btn small" id="settings-semester-open" type="button">学期设置</button>
       <span class="meta">保存后即时生效，无需重启网关。</span>
     </div>
     ${daemonHeartbeatsHtml(heartbeats)}
     ${channelSettingsHtml(network)}`);
   bindLlmForm("settings");
   bindChannelSettings();
+  const semesterSettingsBtn = $("#settings-semester-open");
+  if(semesterSettingsBtn) semesterSettingsBtn.onclick = ()=>openSemesterConfig();
   $("#settings-llm-save").onclick = async ()=>{
     try{
       await saveLlmForm("settings");

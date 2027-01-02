@@ -1,8 +1,8 @@
 import {
-  state, $, esc, badge, SPACE_CAT_BADGE, STATUS_CLS, fmtWhen,
-  api, action, toast, openPdf, openLecture, switchTab, hasTab, pluginEnabled,
-  bindEmptyActions, renderOnboarding, hydrateHomeFromCache, fetchTodayBundle, applyTodayBundle,
-  loadWeaknessSummary, loadHealth, isAuthError, showAuthHint, ddlTodayCard, hasCachedAffairs,
+  state, $, esc, badge, STATUS_CLS, api, action, toast, openPdf, openLecture,
+  switchTab, hasTab, pluginEnabled, bindEmptyActions, renderOnboarding,
+  hydrateHomeFromCache, fetchTodayBundle, applyTodayBundle, loadWeaknessSummary,
+  loadHealth, isAuthError, showAuthHint, ddlTodayCard, hasCachedAffairs,
   readHomeSnapshot, markCompleteButtons, ddlTone, renderDdlRow,
 } from "./core.js";
 
@@ -141,7 +141,7 @@ function renderSprintCard(overview){
   }
   if(!courses.length){
     box.innerHTML = `<div class="empty">${studyOn
-      ? "还没有知识砖；可在「看板」导入或生成后开始冲刺。"
+      ? "还没有知识砖；可在「复习 → 掌握度看板」导入或生成后开始冲刺。"
       : "启用 Study Pack 后，这里会展示各科红 / 黄分布与冲刺进度。"}</div>`;
   }else{
     box.innerHTML = courses.map(row=>{
@@ -301,35 +301,9 @@ function renderExamCard(overview){
   }).join("");
   bindExamActions(box);
 }
-function renderHealthBrief(){
-  const box = $("#health-brief-body");
-  if(!box) return;
-  const sem = (state.LAST_OVERVIEW && state.LAST_OVERVIEW.semester) || {};
-  const sync = (state.LAST_AFFAIRS && state.LAST_AFFAIRS.sync) || {};
-  let lastSync = String(sync.updated_at || "");
-  if(!lastSync){
-    lastSync = ((sync.entries || []).map(entry=>String(entry.last_run_at || ""))
-      .filter(Boolean).sort().pop()) || "";
-  }
-  const healthState = state.HEALTH ? "ok" : state.HEALTH_STATE;
-  const healthText = state.HEALTH ? `${state.HEALTH.healthy}/${state.HEALTH.total} 正常`
-    : healthState === "auth" ? "未鉴权"
-    : healthState === "offline" ? "暂不可用" : "读取中…";
-  const healthCls = state.HEALTH
-    ? (state.HEALTH.status === "healthy" ? "green"
-      : state.HEALTH.status === "error" ? "red" : "amber")
-    : healthState === "auth" ? "amber"
-    : healthState === "offline" ? "red" : "slate";
-  const weekText = (sem.teaching_week !== null && sem.teaching_week !== undefined)
-    ? ` · 第 ${sem.teaching_week} 教学周` : "";
-  box.innerHTML = `
-    <div class="hb-line"><span>活跃学期</span>
-      <b>${esc(sem.display_name || sem.id || "—")}${esc(weekText)}</b></div>
-    <div class="hb-line"><span>同步 / 聚合健康</span>
-      <b>最近同步 ${lastSync ? esc(fmtWhen(lastSync)) : "暂无记录"} · ${badge(healthCls, healthText)}</b></div>`;
-}
 function renderWidgets(overview){
   const box = $("#plugin-widgets");
+  if(!box) return;
   const widgets = (overview.widgets || []).filter(item=>!item.hidden);
   if(!widgets.length){ box.style.display = "none"; box.innerHTML = ""; return; }
   box.style.display = "";
@@ -363,11 +337,10 @@ async function loadToday(){
     renderOverviewKpis();
     renderTodayDdls(affairs);
     syncStudySummaryCard(overview);
-    renderHealthBrief();
     loadWeaknessSummary();
-    renderTodayExtras(overview, affairs);
+    renderTodayExtras(overview);
     state.loaders.loadTriage();
-    if(state.HEALTH) renderHealthBrief(); else loadHealth();
+    if(!state.HEALTH) loadHealth();
     if(state.TIMETABLE){ state.loaders.renderTodayTimetable(); state.loaders.renderTimetableBody(); }
     else state.loaders.loadTimetable();
   }catch(err){
@@ -402,33 +375,8 @@ function syncStudySummaryCard(overview){
     const startSprint = $("#start-sprint"); if(startSprint) startSprint.disabled = true;
   }
 }
-function renderTodayExtras(overview, affairs){
+function renderTodayExtras(overview){
   const ov = overview || state.LAST_OVERVIEW || {};
-  const af = affairs || state.LAST_AFFAIRS || {};
-  const spacesBox = $("#today-spaces");
-  if(spacesBox){
-    const spaces = ov.spaces || [];
-    spacesBox.innerHTML = spaces.length ? spaces.slice(0,6).map(space=>`
-      <div class="item"><div class="title">${esc(space.name)} ${badge((SPACE_CAT_BADGE[space.category]||["slate","通用"])[0], space.category_label||"通用")}</div>
-        <div class="meta">资料 ${space.items} 份 · 笔记 ${space.notes} 篇
-          ${space.domain?" · "+esc(space.domain):""}</div>
-      </div>`).join("") : state.ONBOARDING_ACTIVE
-      ? `<div class="empty">还没有空间；先按上方三步引导创建一个。</div>`
-      : `<div class="empty">还没有空间。
-        <div class="empty-actions"><button class="btn primary small" data-empty="space">新建空间</button>
-        <button class="btn small" data-empty="demo">加载演示数据</button></div></div>`;
-  }
-  const eventBox = $("#today-events");
-  if(eventBox){
-    const events = (af.events||[]).slice(0,4);
-    eventBox.innerHTML = events.length ? events.map(event=>`
-      <div class="item"><div class="title">${esc(event.title)}</div>
-        <div class="meta">${esc(event.target||"")} · ${esc(event.detected_at||"")}
-          ${event.due?" · 截止 "+esc(event.due):""} · ${badge("slate",event.status)}</div>
-        ${event.url?`<div class="meta"><a href="${esc(event.url)}" target="_blank" rel="noreferrer">来源链接</a></div>`:""}
-      </div>`).join("")
-      : `<div class="empty">暂无监控事件。启用监控规则后，新公告会出现在这里。</div>`;
-  }
   renderWidgets(ov);
   bindEmptyActions($("#tab-today"));
 }
@@ -439,12 +387,11 @@ state.loaders.renderOverviewKpis = renderOverviewKpis;
 state.loaders.renderTodayDdls = renderTodayDdls;
 state.loaders.renderSprintCard = renderSprintCard;
 state.loaders.renderExamCard = renderExamCard;
-state.loaders.renderHealthBrief = renderHealthBrief;
 state.loaders.syncStudySummaryCard = syncStudySummaryCard;
 state.loaders.renderTodayExtras = renderTodayExtras;
 
 export {
   renderOverviewKpis, renderTodayDdls, loadFirstPassGuide,
   renderSprintCard, examReviewText, renderExamCard,
-  renderHealthBrief, renderWidgets, loadToday,
+  renderWidgets, loadToday,
 };

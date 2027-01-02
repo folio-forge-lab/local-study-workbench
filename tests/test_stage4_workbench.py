@@ -239,7 +239,7 @@ class WorkbenchStage4ApiTests(unittest.TestCase):
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.indexOf('let WEAKNESS_SUMMARY = null;');
-const end = src.indexOf('function renderHealthStrip(data){', start);
+const end = src.indexOf('const HOME_SNAPSHOT_KEY =', start);
 if (start < 0 || end < 0) throw new Error('weakness renderer block missing');
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
